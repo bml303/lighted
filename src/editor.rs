@@ -128,28 +128,30 @@ impl Editor {
         self.lines.join("\n")
     }
 
-    /// Insert a string at the cursor. If `extend` is true, keep the anchor
-    /// (extending the selection); otherwise, collapse the selection.
-    pub fn insert_text(&mut self, text: &str, extend: bool) {
-        if !extend {
-            self.anchor = self.cursor;
+    /// Insert a string at the cursor, replacing an active selection first
+    /// (VSCode behavior: typing over a selection replaces it).
+    pub fn insert_text(&mut self, text: &str) {
+        // If there's a selection, delete it first (VSCode: typing over a selection replaces it).
+        if self.has_selection() {
+            self.delete_selection();
         }
-        // If there's a selection, delete it first.
-        self.delete_selection();
 
         let line = &mut self.lines[self.cursor.line];
         let idx = self.cursor.index;
         line.insert_str(idx, text);
         self.cursor.index += text.len();
+        // Collapse the anchor to the cursor: typing always leaves a collapsed
+        // caret afterwards (VSCode behavior).
+        self.anchor = self.cursor;
         self.dirty = true;
     }
 
     /// Insert a newline at the cursor, splitting the current line.
-    pub fn insert_newline(&mut self, extend: bool) {
-        if !extend {
-            self.anchor = self.cursor;
+    pub fn insert_newline(&mut self) {
+        // If there's a selection, delete it first.
+        if self.has_selection() {
+            self.delete_selection();
         }
-        self.delete_selection();
 
         let idx = self.cursor.index;
         let line = self.lines.remove(self.cursor.line);
@@ -159,19 +161,21 @@ impl Editor {
         self.lines.insert(self.cursor.line + 1, after);
         self.cursor.line += 1;
         self.cursor.index = 0;
+        // Collapse the anchor to the cursor.
+        self.anchor = self.cursor;
         self.dirty = true;
     }
 
     /// Delete the character before the cursor (backspace). If there's a
-    /// selection, delete the selection instead.
-    pub fn backspace(&mut self, extend: bool) {
-        if !extend {
-            self.anchor = self.cursor;
-        }
+    /// selection, delete the selection instead — the anchor must NOT be
+    /// collapsed first, or the selection would vanish un-deleted.
+    pub fn backspace(&mut self) {
         if self.has_selection() {
             self.delete_selection();
             return;
         }
+        // No selection: collapse the anchor to the cursor.
+        self.anchor = self.cursor;
 
         if self.cursor.index > 0 {
             // Delete the previous character.
@@ -201,10 +205,7 @@ impl Editor {
 
     /// Delete the character after the cursor (forward delete). If there's a
     /// selection, delete the selection instead.
-    pub fn delete_forward(&mut self, extend: bool) {
-        if !extend {
-            self.anchor = self.cursor;
-        }
+    pub fn delete_forward(&mut self) {
         if self.has_selection() {
             self.delete_selection();
             return;
@@ -230,6 +231,40 @@ impl Editor {
         }
     }
 
+    /// Delete an arbitrary region (used by e.g. Ctrl+Backspace: delete the
+    /// word left of the cursor). Collapses the selection to `start`.
+    pub fn delete_between(&mut self, from: Cursor, to: Cursor) {
+        self.delete_selection_between(from, to);
+    }
+
+    /// Select the whole document (Ctrl+A).
+    pub fn select_all(&mut self) {
+        let last = self.lines.len() - 1;
+        self.anchor = Cursor::new(0, 0);
+        self.cursor = Cursor::new(last, self.lines[last].len());
+    }
+
+    /// Move the current line up (-1) or down (+1), like VSCode's Alt+Up/Down.
+    /// Returns false when the line cannot move. The cursor follows the line
+    /// (column preserved, clamped to the new line length); an anchor on the
+    /// moved line follows too.
+    pub fn move_line(&mut self, delta: i32) -> bool {
+        let old = self.cursor.line;
+        let target = old as i64 + i64::from(delta);
+        if target < 0 || target >= self.lines.len() as i64 {
+            return false;
+        }
+        let line = self.lines.remove(old);
+        self.lines.insert(target as usize, line);
+        self.cursor.line = target as usize;
+        self.cursor.index = self.cursor.index.min(self.lines[target as usize].len());
+        if self.anchor.line == old {
+            self.anchor.line = target as usize;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Check if there's an active selection.
     pub fn has_selection(&self) -> bool {
         self.cursor != self.anchor
@@ -241,12 +276,17 @@ impl Editor {
         if !self.has_selection() {
             return;
         }
-
         let (start, end) = if self.anchor < self.cursor {
             (self.anchor, self.cursor)
         } else {
             (self.cursor, self.anchor)
         };
+        self.delete_selection_between(start, end);
+    }
+
+    /// Delete an explicit region, collapsing the selection to its start.
+    fn delete_selection_between(&mut self, a: Cursor, b: Cursor) {
+        let (start, end) = if a < b { (a, b) } else { (b, a) };
 
         if start.line == end.line {
             // Selection within a single line.
@@ -292,7 +332,7 @@ mod tests {
         assert_eq!(ed.title(), "untitled");
         assert_eq!(ed.label(), "untitled ×");
 
-        ed.insert_text("hello", false);
+        ed.insert_text("hello");
         assert!(ed.dirty);
         assert_eq!(ed.label(), "untitled ● ×");
     }
@@ -307,16 +347,86 @@ mod tests {
     #[test]
     fn insert_and_backspace_roundtrip() {
         let mut ed = Editor::new_empty();
-        ed.insert_text("hello", false);
+        ed.insert_text("hello");
         assert_eq!(ed.text(), "hello");
-        ed.backspace(false);
+        ed.backspace();
         assert_eq!(ed.text(), "hell");
     }
 
     #[test]
     fn no_op_backspace_does_not_dirty() {
         let mut ed = Editor::new_empty();
-        ed.backspace(false); // nothing to delete
+        ed.backspace(); // nothing to delete
         assert!(!ed.dirty);
+    }
+
+    #[test]
+    fn backspace_joins_lines() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("ab");
+        ed.insert_newline();
+        // Cursor is now at start of line 1. Backspace should join with line 0.
+        ed.backspace();
+        assert_eq!(ed.text(), "ab");
+        assert_eq!(ed.cursor, Cursor::new(0, 2));
+    }
+
+    #[test]
+    fn typing_replaces_selection() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("hello world");
+        // Select "world" (bytes 6..11).
+        ed.anchor = Cursor::new(0, 6);
+        ed.cursor = Cursor::new(0, 11);
+        ed.insert_text("there");
+        assert_eq!(ed.text(), "hello there");
+        // The selection collapsed after the replacement.
+        assert!(!ed.has_selection());
+    }
+
+    #[test]
+    fn backspace_deletes_selection_not_one_char() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("hello world");
+        ed.anchor = Cursor::new(0, 0);
+        ed.cursor = Cursor::new(0, 5);
+        ed.backspace();
+        assert_eq!(ed.text(), " world");
+        assert_eq!(ed.cursor, Cursor::new(0, 0));
+    }
+
+    #[test]
+    fn delete_between_removes_word_range() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("hello world");
+        ed.cursor = Cursor::new(0, 11);
+        ed.delete_between(Cursor::new(0, 6), Cursor::new(0, 11));
+        assert_eq!(ed.text(), "hello ");
+    }
+
+    #[test]
+    fn select_all_covers_document() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("one");
+        ed.insert_newline();
+        ed.insert_text("two");
+        ed.select_all();
+        assert!(ed.has_selection());
+        assert_eq!(ed.anchor, Cursor::new(0, 0));
+        assert_eq!(ed.cursor, Cursor::new(1, 3));
+    }
+
+    #[test]
+    fn move_line_swaps_and_clamps() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("a");
+        ed.insert_newline();
+        ed.insert_text("b");
+        // Cursor on "b" (line 1); moving up swaps the lines.
+        ed.move_line(-1);
+        assert_eq!(ed.text(), "b\na");
+        assert_eq!(ed.cursor.line, 0);
+        // Moving the first line up again is a no-op.
+        assert!(!ed.move_line(-1));
     }
 }

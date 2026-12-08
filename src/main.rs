@@ -464,6 +464,88 @@ impl Application {
         self.ensure_lsp();
     }
 
+    // --- editor keyboard actions ---------------------------------------------
+
+    /// Ctrl+A: select the whole document.
+    fn select_all(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let editor = &mut self.editors[active];
+        editor.select_all();
+        state.sync_text_buffer(editor);
+        state.update_gutter(editor);
+        state.window.request_redraw();
+    }
+
+    /// Ctrl+Backspace: delete the word left of the cursor (VSCode binding).
+    fn delete_word_left(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let extend = state.modifiers.shift_key();
+        let active = state.active;
+        let cursor = self.editors[active].cursor;
+        let (new_cursor, _) = match state.text_buffer.cursor_motion(
+            &mut state.font_system,
+            cursor,
+            None,
+            glyphon::cosmic_text::Motion::LeftWord,
+        ) {
+            Some(pair) => pair,
+            None => return,
+        };
+        let editor = &mut self.editors[active];
+        editor.delete_between(new_cursor, editor.cursor);
+        editor.anchor = editor.cursor;
+        self.sync_active_after_edit();
+        let _ = extend; // extend unused: the deletion collapses anyway
+    }
+
+    /// Ctrl+Left / Ctrl+Right / Ctrl+Home / Ctrl+End: word and document
+    /// motions. These need the shaped buffer, so they go through
+    /// `cursor_motion` like the plain arrow keys — but with Shift held they
+    /// extend the selection instead of collapsing it.
+    fn layout_motion(&mut self, motion: glyphon::cosmic_text::Motion) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let extend = state.modifiers.shift_key();
+        let active = state.active;
+        let cursor = self.editors[active].cursor;
+        let (new_cursor, _) =
+            match state
+                .text_buffer
+                .cursor_motion(&mut state.font_system, cursor, None, motion)
+            {
+                Some(pair) => pair,
+                None => return,
+            };
+        let editor = &mut self.editors[active];
+        editor.cursor = new_cursor;
+        if !extend {
+            editor.anchor = editor.cursor;
+        }
+        self.sync_active_after_edit();
+    }
+
+    /// Post-edit bookkeeping shared by the keyboard editing actions: refresh
+    /// the shaped buffer, gutter and the language server, and redraw.
+    fn sync_active_after_edit(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let editor = &self.editors[active];
+        state.sync_text_buffer(editor);
+        state.rebuild_tabs(&self.editors);
+        state.update_gutter(editor);
+        state.update_title(editor);
+        state.window.request_redraw();
+        self.notify_doc_change();
+    }
+
     // --- language server (Phase 3d) ------------------------------------------
 
     /// Which language server handles a file extension? For the spike: just
@@ -621,15 +703,30 @@ impl Application {
         // Ctrl shortcuts (tab management; more arrive in later phases).
         // (Ctrl+Q is handled in `window_event`, which has the event loop
         // handle needed to exit.)
-        let (ctrl, shift) = self.window_state.as_ref().map_or((false, false), |s| {
-            (s.modifiers.control_key(), s.modifiers.shift_key())
-        });
+        let (ctrl, shift, alt) = self
+            .window_state
+            .as_ref()
+            .map_or((false, false, false), |s| {
+                (
+                    s.modifiers.control_key(),
+                    s.modifiers.shift_key(),
+                    s.modifiers.alt_key(),
+                )
+            });
         if ctrl {
             match key_code {
                 KeyCode::KeyN => self.new_tab(),
                 KeyCode::KeyW => self.close_tab(),
                 KeyCode::KeyB => self.toggle_sidebar(),
                 KeyCode::KeyS => self.save_active(),
+                KeyCode::KeyA => self.select_all(),
+                KeyCode::Backspace => self.delete_word_left(),
+                // Word / document motions need the text layout: they run
+                // through the shaped buffer, so they live in helpers below.
+                KeyCode::ArrowLeft => self.layout_motion(glyphon::cosmic_text::Motion::LeftWord),
+                KeyCode::ArrowRight => self.layout_motion(glyphon::cosmic_text::Motion::RightWord),
+                KeyCode::Home => self.layout_motion(glyphon::cosmic_text::Motion::BufferStart),
+                KeyCode::End => self.layout_motion(glyphon::cosmic_text::Motion::BufferEnd),
                 KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
                 _ => {}
             }
@@ -649,8 +746,9 @@ impl Application {
             return;
         }
 
-        // Sidebar navigation intercepts Up/Down/Enter while it's focused.
-        if self.sidebar_key(key_code) {
+        // Sidebar navigation intercepts Up/Down/Enter while it's focused
+        // (unless Alt is held: Alt+Up/Down moves the line instead).
+        if !alt && self.sidebar_key(key_code) {
             return;
         }
 
@@ -677,7 +775,7 @@ impl Application {
         }
     }
 
-    fn on_click(&mut self, event_loop: &ActiveEventLoop, mx: f32, my: f32) {
+    fn on_click(&mut self, event_loop: &ActiveEventLoop, mx: f32, my: f32, clicks: u16) {
         // 0. An open dropdown menu? Decide: item click, menu-bar click
         //    (toggle/switch), or dismiss.
         if self
@@ -777,6 +875,7 @@ impl Application {
         }
 
         // 4. Document area: position the cursor via cosmic-text hit-testing.
+        //    Double-click selects the word; triple-click selects the line.
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -784,8 +883,25 @@ impl Application {
         let (ox, oy) = state.text_origin();
         if let Some(cursor) = state.text_buffer.hit(mx - ox, my - oy) {
             let editor = &mut self.editors[state.active];
-            editor.cursor = cursor;
-            editor.anchor = cursor;
+
+            match clicks {
+                2 => {
+                    // Double-click: select the word under the cursor.
+                    select_word(editor, cursor);
+                }
+                3 => {
+                    // Triple-click: select the entire line.
+                    editor.anchor = Cursor::new(cursor.line, 0);
+                    let line_len = editor.lines()[cursor.line].len();
+                    editor.cursor = Cursor::new(cursor.line, line_len);
+                }
+                _ => {
+                    // Single click: just position the cursor.
+                    editor.cursor = cursor;
+                    editor.anchor = cursor;
+                }
+            }
+
             state.sync_cursor(editor);
             // Keep the cursor in view after a click (only scrolls if needed).
             let cursor = Cursor::new(state.cursor_line, state.cursor_index);
@@ -806,6 +922,34 @@ impl Application {
             MenuAction::Quit => event_loop.exit(),
         }
     }
+}
+
+/// Select the word under `pos` (double-click behavior). A "word" is a run of
+/// alphanumeric characters or underscores; if `pos` isn't on a word, the
+/// selection collapses to `pos`.
+fn select_word(editor: &mut Editor, pos: Cursor) {
+    let line = &editor.lines()[pos.line];
+    let bytes = line.as_bytes();
+    let is_word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+    if pos.index >= bytes.len() || !is_word_char(bytes[pos.index]) {
+        // Not on a word: fall back to a collapsed cursor.
+        editor.cursor = pos;
+        editor.anchor = pos;
+        return;
+    }
+
+    let mut start = pos.index;
+    while start > 0 && is_word_char(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = pos.index + 1;
+    while end < bytes.len() && is_word_char(bytes[end]) {
+        end += 1;
+    }
+
+    editor.anchor = Cursor::new(pos.line, start);
+    editor.cursor = Cursor::new(pos.line, end);
 }
 
 impl winit::application::ApplicationHandler for Application {
@@ -887,10 +1031,26 @@ impl winit::application::ApplicationHandler for Application {
             } => {
                 if button == MouseButton::Left
                     && button_state == ElementState::Pressed
-                    && let Some(state) = self.window_state.as_ref()
+                    && let Some(state) = self.window_state.as_mut()
                     && let Some((x, y)) = state.last_mouse
                 {
-                    self.on_click(event_loop, x, y);
+                    // winit 0.30 doesn't report click counts, so we track them:
+                    // a press within 400 ms and ~5 px of the previous press
+                    // counts as the next click in a sequence.
+                    let now = std::time::Instant::now();
+                    let consecutive = state.last_click.is_some_and(|(t, px, py)| {
+                        now.duration_since(t).as_millis() < 400
+                            && (x - px).abs() < 5.0
+                            && (y - py).abs() < 5.0
+                    });
+                    state.last_click_count = if consecutive {
+                        (state.last_click_count % 3) + 1
+                    } else {
+                        1
+                    };
+                    state.last_click = Some((now, x, y));
+                    let clicks = state.last_click_count;
+                    self.on_click(event_loop, x, y, clicks);
                 }
             }
 
@@ -1019,6 +1179,12 @@ struct WindowState {
 
     /// Last mouse position in physical pixels (for click handling).
     last_mouse: Option<(f32, f32)>,
+
+    /// Timestamp + position of the last left press, for click-count tracking
+    /// (winit 0.30 doesn't report click counts itself).
+    last_click: Option<(std::time::Instant, f32, f32)>,
+    /// Current click count: 1 = single, 2 = double, 3 = triple.
+    last_click_count: u16,
 
     /// Bottom status bar: the message of the diagnostic under the cursor
     /// (Phase 3d). Rebuilt only when the message changes.
@@ -1170,7 +1336,16 @@ impl WindowState {
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
             create_rect_pipeline(&device, swapchain_format);
 
-        Self {
+        // The sidebar starts open, rooted at the first document's directory
+        // (or the working directory for untitled documents).
+        let sidebar_root = editor
+            .source
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent().map(|p| p.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+        let mut state = Self {
             theme: theme.clone(),
             instance,
             device,
@@ -1186,10 +1361,10 @@ impl WindowState {
             highlighter,
             line_height: editor.line_height,
             active: 0,
-            sidebar_open: false,
+            sidebar_open: true,
             sidebar_focused: false,
             sidebar_selected: 0,
-            sidebar_root: None,
+            sidebar_root: Some(sidebar_root),
             sidebar_entries: Vec::new(),
             sidebar_buffer,
             tab_buffers: Vec::new(),
@@ -1207,6 +1382,8 @@ impl WindowState {
             anchor_index: editor.anchor.index,
             modifiers: ModifiersState::empty(),
             last_mouse: None,
+            last_click: None,
+            last_click_count: 0,
             status_message: String::new(),
             status_buffer,
             gutter_lines: Vec::new(),
@@ -1215,7 +1392,10 @@ impl WindowState {
             rect_uniform_buffer,
             rect_vertex_buffer,
             window,
-        }
+        };
+        // Populate the sidebar's entries + shaped buffer (open by default).
+        state.rebuild_sidebar();
+        state
     }
 
     /// Top-left corner of the document text area, in physical pixels.
@@ -1548,26 +1728,39 @@ impl WindowState {
     ) -> bool {
         // Shift is the conventional modifier for extending a selection.
         let extend = modifiers.shift_key();
+        let alt = modifiers.alt_key();
 
         match key {
-            // Printable text -> insert it.
+            // Printable text -> insert it (replaces any selection, VSCode-style).
             _ if text.is_some() => {
                 if let Some(s) = text {
-                    editor.insert_text(&s, extend);
+                    editor.insert_text(&s);
                 }
                 true
             }
 
             KeyCode::Enter => {
-                editor.insert_newline(extend);
+                editor.insert_newline();
                 true
             }
             KeyCode::Backspace => {
-                editor.backspace(extend);
+                editor.backspace();
                 true
             }
             KeyCode::Delete => {
-                editor.delete_forward(extend);
+                editor.delete_forward();
+                true
+            }
+
+            // VSCode-compatible editing shortcuts that don't need the buffer
+            // for layout information (the word/doc motions below do).
+            // Alt+Up/Down: move the current line (VSCode binding).
+            KeyCode::ArrowUp if alt => {
+                editor.move_line(-1);
+                true
+            }
+            KeyCode::ArrowDown if alt => {
+                editor.move_line(1);
                 true
             }
 
@@ -1688,18 +1881,9 @@ impl WindowState {
                 custom_glyphs: &[],
             });
         }
-        // Dropdown items (only while a menu is open).
-        if let (Some((bx, by, _, _)), _) = self.dropdown_geometry() {
-            areas.push(TextArea {
-                buffer: &self.dropdown_buffer,
-                left: bx + MENU_PADDING_X,
-                top: by + 4.0,
-                scale: 1.0,
-                bounds,
-                default_color: fg,
-                custom_glyphs: &[],
-            });
-        }
+        // Dropdown items are rendered in a *second* glyphon pass (see the
+        // render pass below), on top of the dropdown's background rect; the
+        // area itself is built there to keep borrows short.
 
         let label_top = MENU_BAR_HEIGHT + (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
         for (i, buf) in self.tab_buffers.iter().enumerate() {
@@ -1851,25 +2035,6 @@ impl WindowState {
             }
         }
 
-        // Dropdown menu (when open): background box + border, then a hover
-        // highlight. Drawn after the tab/sidebar rects so it sits on top; the
-        // item text rides the glyphon pass (behind this range's cursor only).
-        if let (Some((bx, by, bw, bh)), items) = self.dropdown_geometry() {
-            push_rect(&mut vertices, bx, by, bw, bh, chrome);
-            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
-            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
-            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
-            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
-            if let Some((mx, my)) = self.last_mouse
-                && let Some(i) = items.iter().position(|(ix, iy, iw, ih)| {
-                    mx >= *ix && mx < ix + iw && my >= *iy && my < iy + ih
-                })
-            {
-                let (ix, iy, iw, ih) = items[i];
-                push_rect(&mut vertices, ix, iy, iw, ih, tab_active);
-            }
-        }
-
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
@@ -1906,9 +2071,9 @@ impl WindowState {
         for (rx, ry, rw, rh, color) in &diag_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, *color);
         }
-        let behind_text = vertices.len();
 
-        // Status bar background (bottom strip) + top border.
+        // Status bar background (bottom strip) + top border. Behind the text
+        // range: the status message rides the glyphon pass on top of it.
         let h = self.surface_config.height as f32;
         push_rect(
             &mut vertices,
@@ -1920,6 +2085,11 @@ impl WindowState {
         );
         push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, 1.0, separator);
 
+        // Everything above is drawn *behind* the text; everything below is
+        // drawn *in front of* it (and, for the dropdown, above the text but
+        // below the dropdown's own item text).
+        let behind_text = vertices.len();
+
         // The cursor bar (drawn in front of the text), in the theme's
         // foreground so it stays visible on light themes too.
         push_rect(
@@ -1930,6 +2100,25 @@ impl WindowState {
             self.line_height,
             rgba(self.theme.foreground),
         );
+
+        // Dropdown menu (when open): background box + border + hover highlight,
+        // on top of the document text; its item text rides a second glyphon
+        // pass after this range.
+        if let (Some((bx, by, bw, bh)), items) = self.dropdown_geometry() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+            if let Some((mx, my)) = self.last_mouse
+                && let Some(i) = items.iter().position(|(ix, iy, iw, ih)| {
+                    mx >= *ix && mx < ix + iw && my >= *iy && my < iy + ih
+                })
+            {
+                let (ix, iy, iw, ih) = items[i];
+                push_rect(&mut vertices, ix, iy, iw, ih, tab_active);
+            }
+        }
 
         // Upload this frame's geometry + viewport uniforms.
         self.ensure_vertex_capacity(vertices.len());
@@ -2008,26 +2197,73 @@ impl WindowState {
             pass.set_bind_group(0, &self.rect_bind_group, &[]);
             pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
 
-            // 1) Tab bar + selections (behind the text).
+            // 1) Chrome, selections, gutter, diagnostics (behind the text).
             pass.draw(0..behind_text as u32, 0..1);
 
-            // 2) The text: document + tab labels, via glyphon.
+            // 2) The text: document + chrome labels + status message.
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .expect("failed to render text");
 
-            // 3) The cursor (in front of the text).
+            // 3) Cursor + dropdown background (in front of the text). The
+            //    glyphon render above swapped the pipeline/buffers, so they
+            //    must be re-bound before drawing our own rects again.
+            pass.set_pipeline(&self.rect_pipeline);
+            pass.set_bind_group(0, &self.rect_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
             pass.draw(behind_text as u32..vertices.len() as u32, 0..1);
+
+            // 4) Dropdown item text, on top of the dropdown background.
+            //    (prepare() rebuilds the glyph vertex list, so this second
+            //    pass must follow the first render.)
+            if let (Some((bx, by, _, _)), _) = self.dropdown_geometry() {
+                let dropdown_areas = [TextArea {
+                    buffer: &self.dropdown_buffer,
+                    left: bx + MENU_PADDING_X,
+                    top: by + 4.0,
+                    scale: 1.0,
+                    bounds,
+                    default_color: fg,
+                    custom_glyphs: &[],
+                }];
+                self.text_renderer
+                    .prepare(
+                        &self.device,
+                        &self.queue,
+                        &mut self.font_system,
+                        &mut self.atlas,
+                        &self.viewport,
+                        dropdown_areas,
+                        &mut self.swash_cache,
+                    )
+                    .expect("failed to prepare dropdown text");
+                self.text_renderer
+                    .render(&self.atlas, &self.viewport, &mut pass)
+                    .expect("failed to render dropdown text");
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
-        self.atlas.trim();
+        // NOTE: no `atlas.trim()` here. Trim advances the atlas generation
+        // counter, making this frame's glyphs eviction candidates while the
+        // submitted commands may still be in flight on the GPU; a later frame
+        // needing atlas space would then overwrite rects those draws sample
+        // (solid black boxes over text). Atlas growth is bounded by the
+        // glyph/color variants we actually use, so not trimming is safe here.
     }
 
     /// Compute selection highlight rectangles in screen space. Each entry is
     /// (x, y, w, h) in physical pixels. Returns empty if there is no selection.
     fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        // A collapsed cursor has no selection. cosmic-text's
+        // `LayoutRun::highlight` assumes a non-empty range: with anchor ==
+        // cursor on line L, its per-glyph test short-circuits on
+        // `cursor.line != line_i` and reports *every* line except L as fully
+        // selected. Bail out before asking it anything.
+        if self.anchor_line == self.cursor_line && self.anchor_index == self.cursor_index {
+            return Vec::new();
+        }
         let (ox, oy) = self.text_origin();
         let anchor = Cursor::new(self.anchor_line, self.anchor_index);
         let head = Cursor::new(self.cursor_line, self.cursor_index);
