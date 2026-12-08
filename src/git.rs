@@ -36,6 +36,25 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
     root.is_dir().then_some(root)
 }
 
+/// The files of the repository at `root` that are tracked, or untracked
+/// but not ignored, as paths relative to `root`. `None` if `root` is not in
+/// a repository (or git is missing).
+pub fn list_files(root: &Path) -> Option<Vec<String>> {
+    let out = git(
+        root,
+        &[
+            // Plain UTF-8 paths rather than quoted octal escapes.
+            "-c",
+            "core.quotepath=off",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    Some(out.lines().map(String::from).collect())
+}
+
 /// One-line summary of a file's change state, derived from the two status
 /// columns of `git status --porcelain` (index, worktree).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

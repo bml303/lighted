@@ -8,7 +8,7 @@
 //! - `view` — `WindowState`: GPU resources, shaped text buffers, layout and
 //!   the per-frame render.
 //! - `editor` — the document model: text, cursor, selection, undo, editing.
-//! - `find`, `git`, `highlight`, `lsp`, `theme` — self-contained helpers
+//! - `find`, `git`, `highlight`, `lsp`, `project`, `theme` — self-contained helpers
 //!   (search matching, git CLI parsing, tree-sitter highlighting, the LSP
 //!   client, Zed theme loading).
 //!
@@ -39,6 +39,7 @@ mod find;
 mod git;
 mod highlight;
 mod lsp;
+mod project;
 mod theme;
 mod view;
 

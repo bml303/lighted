@@ -22,6 +22,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::NewTab,
             Command::OpenFile,
             Command::OpenFolder,
+            Command::FindFile,
             Command::Save,
             Command::SaveAs,
             Command::CloseTab,

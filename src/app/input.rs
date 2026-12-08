@@ -325,6 +325,7 @@ impl Application {
             Command::ReplaceAll => {}
             Command::ToggleSidebar => self.toggle_sidebar(),
             Command::ShowPalette => self.toggle_palette(),
+            Command::FindFile => self.toggle_file_finder(),
             Command::OpenKeymap => self.open_keymap_file(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
