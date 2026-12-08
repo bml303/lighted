@@ -10,25 +10,30 @@ use crate::view::layout::{
 };
 
 impl WindowState {
-    /// Scroll the document vertically by `d_lines` logical lines (positive =
+    /// Scroll the active document (see `scroll_view_by`).
+    pub(crate) fn scroll_by(&mut self, d_lines: f32) {
+        self.scroll_view_by(self.active, d_lines);
+    }
+
+    /// Scroll view `idx` vertically by `d_lines` logical lines (positive =
     /// toward the end of the document). Sub-line deltas accumulate in
     /// `wheel_accum` so trackpad scrolling is smooth. Clamped to the
     /// view's scroll range.
-    pub(crate) fn scroll_by(&mut self, d_lines: f32) {
-        self.views[self.active].wheel_accum += d_lines;
-        let whole = self.views[self.active].wheel_accum.trunc();
-        self.views[self.active].wheel_accum -= whole;
+    pub(crate) fn scroll_view_by(&mut self, idx: usize, d_lines: f32) {
+        let view = &mut self.views[idx];
+        view.wheel_accum += d_lines;
+        let whole = view.wheel_accum.trunc();
+        view.wheel_accum -= whole;
         if whole == 0.0 {
             return; // not a full line yet — wait for more delta
         }
-        let mut scroll = self.views[self.active].text_buffer.scroll();
-        let max_line = self.views[self.active].max_scroll as i64;
+        let mut scroll = view.text_buffer.scroll();
+        let max_line = view.max_scroll as i64;
         let new_line = (scroll.line as i64 + whole as i64).clamp(0, max_line);
         scroll.line = new_line as usize;
         scroll.vertical = 0.0; // wheel scrolling snaps to line boundaries
-        self.views[self.active].text_buffer.set_scroll(scroll);
-        self.views[self.active]
-            .text_buffer
+        view.text_buffer.set_scroll(scroll);
+        view.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
     }
 
@@ -63,15 +68,20 @@ impl WindowState {
         self.sync_cursor(editor);
     }
 
-    /// Scrollbar geometry in absolute screen coordinates:
+    /// Geometry of view `idx`'s scrollbar in absolute screen coordinates:
     /// (column x, track top, thumb top, thumb height), or `None` when the
     /// document fits the viewport and no scrollbar is needed.
-    pub(crate) fn scrollbar_geometry(&self, n_lines: usize) -> Option<(f32, f32, f32, f32)> {
-        let track_x = self.width() - SCROLLBAR_WIDTH;
+    pub(crate) fn scrollbar_geometry(
+        &self,
+        idx: usize,
+        n_lines: usize,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let (pane_x, pane_w) = self.pane_rect(self.panes.of(idx));
+        let track_x = pane_x + pane_w - SCROLLBAR_WIDTH;
         let track_y = TOP_BAR_HEIGHT;
         let track_h = self.doc_viewport_height();
-        let scroll_line = self.views[self.active].text_buffer.scroll().line;
-        let max_scroll = self.views[self.active].max_scroll;
+        let scroll_line = self.views[idx].text_buffer.scroll().line;
+        let max_scroll = self.views[idx].max_scroll;
         let (thumb_y, thumb_h) = scrollbar_thumb(track_h, n_lines, max_scroll, scroll_line)?;
         Some((track_x, track_y, track_y + thumb_y, thumb_h))
     }
@@ -104,58 +114,68 @@ impl WindowState {
         }
     }
 
-    /// Jump the document scroll to `line` at the top of the viewport
+    /// Jump view `idx`'s scroll to `line` at the top of the viewport
     /// (snapped to whole lines, like wheel scrolling). Used by the scrollbar.
-    pub(crate) fn set_scroll_line(&mut self, line: usize) {
-        let mut scroll = self.views[self.active].text_buffer.scroll();
+    pub(crate) fn set_scroll_line(&mut self, idx: usize, line: usize) {
+        let view = &mut self.views[idx];
+        let mut scroll = view.text_buffer.scroll();
         if scroll.line == line {
             return;
         }
         scroll.line = line;
         scroll.vertical = 0.0;
-        self.views[self.active].text_buffer.set_scroll(scroll);
-        self.views[self.active]
-            .text_buffer
+        view.text_buffer.set_scroll(scroll);
+        view.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
     }
 
-    /// Left press inside the scrollbar column: on the thumb, begin a drag
-    /// (recording where inside the thumb the grab happened, so it doesn't
-    /// jump to the cursor); on the track, jump so the clicked spot lands at
-    /// the same place in the viewport. Returns true when the press was
-    /// consumed by the scrollbar.
-    pub(crate) fn scrollbar_press(&mut self, x: f32, y: f32, n_lines: usize) -> bool {
-        let Some((track_x, track_y, thumb_y, thumb_h)) = self.scrollbar_geometry(n_lines) else {
+    /// Left press inside a pane's scrollbar column: on the thumb, begin a
+    /// drag (recording where inside the thumb the grab happened, so it
+    /// doesn't jump to the cursor); on the track, jump so the clicked spot
+    /// lands at the same place in the viewport. Returns true when the press
+    /// was consumed by the scrollbar. The pane need not be the focused one.
+    pub(crate) fn scrollbar_press(&mut self, x: f32, y: f32, editors: &[Editor]) -> bool {
+        let Some(pane) = self.pane_at(x, y) else {
+            return false;
+        };
+        let idx = self.panes.list[pane].current;
+        let n_lines = editors[idx].lines().len();
+        let Some((track_x, track_y, thumb_y, thumb_h)) = self.scrollbar_geometry(idx, n_lines)
+        else {
             return false; // no overflow — the column is just empty space
         };
         let track_h = self.doc_viewport_height();
-        if x < track_x || y < track_y || y > track_y + track_h {
+        if x < track_x || x >= track_x + SCROLLBAR_WIDTH || y < track_y || y > track_y + track_h {
             return false;
         }
         if y >= thumb_y && y <= thumb_y + thumb_h {
             // Grabbed the thumb: remember the offset inside it.
-            self.scrollbar_drag = Some(y - thumb_y);
+            self.scrollbar_drag = Some((idx, y - thumb_y));
         } else {
             // Track click: center the clicked position in the viewport.
             let rel = (y - track_y - thumb_h / 2.0).max(0.0);
-            let max_scroll = self.views[self.active].max_scroll;
+            let max_scroll = self.views[idx].max_scroll;
             if let Some(line) = scroll_line_for_thumb_y(track_h, n_lines, max_scroll, rel) {
-                self.set_scroll_line(line);
+                self.set_scroll_line(idx, line);
             }
         }
         true
     }
 
     /// While dragging: move the thumb so its top follows `y - grab_offset`.
-    pub(crate) fn scrollbar_drag_to(&mut self, y: f32, n_lines: usize) {
-        let Some(grab) = self.scrollbar_drag else {
+    pub(crate) fn scrollbar_drag_to(&mut self, y: f32, editors: &[Editor]) {
+        let Some((idx, grab)) = self.scrollbar_drag else {
             return;
         };
+        let Some(editor) = editors.get(idx) else {
+            return;
+        };
+        let n_lines = editor.lines().len();
         let track_h = self.doc_viewport_height();
         let thumb_y = (y - grab - TOP_BAR_HEIGHT).clamp(0.0, track_h);
-        let max_scroll = self.views[self.active].max_scroll;
+        let max_scroll = self.views[idx].max_scroll;
         if let Some(line) = scroll_line_for_thumb_y(track_h, n_lines, max_scroll, thumb_y) {
-            self.set_scroll_line(line);
+            self.set_scroll_line(idx, line);
         }
     }
 }

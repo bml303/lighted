@@ -239,8 +239,17 @@ impl Application {
             return;
         }
 
-        // 4. Document area: position the cursor via cosmic-text hit-testing.
-        //    Double-click selects the word; triple-click selects the line.
+        // 4. Document area. A click in a pane that is not focused focuses
+        //    it first, then counts as a click in its document.
+        let other_pane = self.window_state.as_ref().and_then(|s| {
+            let doc = s.panes.list[s.pane_at(mx, my)?].current;
+            (doc != s.active).then_some(doc)
+        });
+        if let Some(doc) = other_pane {
+            self.activate_tab(doc);
+        }
+        //    Position the cursor via cosmic-text hit-testing. Double-click
+        //    selects the word; triple-click selects the line.
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -334,6 +343,11 @@ impl Application {
             Command::CloseTab => self.close_tab(),
             Command::NextTab => self.cycle_tab(1),
             Command::PrevTab => self.cycle_tab(-1),
+            Command::SplitRight => self.split_right(),
+            Command::FocusNextPane => self.focus_pane(1),
+            Command::FocusPrevPane => self.focus_pane(-1),
+            Command::MoveTabRight => self.move_tab_to_pane(1),
+            Command::MoveTabLeft => self.move_tab_to_pane(-1),
             Command::OpenFile => self.request_dialog(DialogKind::OpenFile),
             Command::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
             Command::Save => self.save_active(),

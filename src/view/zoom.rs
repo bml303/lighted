@@ -55,24 +55,22 @@ impl WindowState {
         let metrics = Metrics::new(self.font_size, self.line_height);
 
         // Measure one monospace digit at the new size; the line-number
-        // column width derives from it. (This borrows the line-number
-        // buffer, so its cache key is cleared to force a rebuild.)
-        self.line_number_buffer.set_metrics(metrics);
-        self.line_number_buffer
-            .set_text("0", &base_attrs(&self.theme), Shaping::Advanced, None);
-        self.line_number_buffer
-            .shape_until_scroll(&mut self.font_system, false);
-        self.char_width = self
-            .line_number_buffer
+        // column width derives from it.
+        let mut probe = glyphon::Buffer::new(&mut self.font_system, metrics);
+        probe.set_size(None, None);
+        probe.set_text("0", &base_attrs(&self.theme), Shaping::Advanced, None);
+        probe.shape_until_scroll(&mut self.font_system, false);
+        self.char_width = probe
             .layout_runs()
             .next()
             .map(|run| run.line_w)
             .filter(|w| *w > 0.0)
             .unwrap_or(self.font_size * 0.6);
-        self.line_number_key = (Vec::new(), usize::MAX);
 
         for view in &mut self.views {
             view.text_buffer.set_metrics(metrics);
+            view.line_number_buffer.set_metrics(metrics);
+            view.line_number_key = (Vec::new(), usize::MAX);
             view.line_number_width =
                 view.line_number_digits as f32 * self.char_width + LINE_NUMBER_GAP;
         }

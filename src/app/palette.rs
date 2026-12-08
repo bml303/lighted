@@ -123,7 +123,7 @@ impl Application {
         let top = line
             .saturating_sub(visible / 3)
             .min(state.views[state.active].max_scroll);
-        state.set_scroll_line(top);
+        state.set_scroll_line(state.active, top);
         state.sync_cursor(editor);
         state.views[state.active].text_buffer.shape_until_cursor(
             &mut state.font_system,

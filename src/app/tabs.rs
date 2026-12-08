@@ -61,8 +61,14 @@ impl Application {
         } else {
             self.editors.remove(idx);
             if let Some(state) = self.window_state.as_mut() {
-                state.remove_view(idx);
-                state.active = idx.min(self.editors.len() - 1);
+                // Closing the active document moves on to the tab shown in
+                // its place; closing another leaves the active one active.
+                let next = state.remove_view(idx);
+                state.active = match state.active {
+                    active if active == idx => next,
+                    active if active > idx => active - 1,
+                    active => active,
+                };
             }
         }
         self.sync_active_tab();
@@ -70,15 +76,56 @@ impl Application {
 
     /// Ctrl+Tab / Ctrl+Shift+Tab. `dir` is +1 or -1; wraps around.
     pub(crate) fn cycle_tab(&mut self, dir: i32) {
-        let n = self.editors.len();
-        if n <= 1 {
-            return;
-        }
         if let Some(state) = self.window_state.as_mut() {
-            let cur = state.active as i32;
-            state.active = ((cur + dir).rem_euclid(n as i32)) as usize;
+            // Through the tabs of the focused pane.
+            let tabs = &state.panes.list[state.focused_pane()].tabs;
+            let Some(at) = tabs.iter().position(|d| *d == state.active) else {
+                return;
+            };
+            state.active = tabs[(at as i32 + dir).rem_euclid(tabs.len() as i32) as usize];
         }
         self.sync_active_tab();
+    }
+
+    /// Ctrl+\: open a pane right of the focused one, and move the active
+    /// tab into it — or, if that is its pane's only tab, start a new
+    /// document there.
+    pub(crate) fn split_right(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        if state.panes.list[state.focused_pane()].tabs.len() < 2 {
+            self.editors.push(Editor::new_empty());
+            state.add_view(&self.editors[self.editors.len() - 1]);
+            state.active = self.editors.len() - 1;
+        }
+        state.panes.split(state.active);
+        state.reflow_text();
+        self.sync_active_tab();
+    }
+
+    /// Give the keyboard to the pane left (−1) or right (+1) of the
+    /// focused one, wrapping around.
+    pub(crate) fn focus_pane(&mut self, dir: i32) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let n = state.panes.list.len() as i32;
+        let pane = (state.focused_pane() as i32 + dir).rem_euclid(n) as usize;
+        state.active = state.panes.list[pane].current;
+        state.sidebar_focused = false;
+        self.sync_active_tab();
+    }
+
+    /// Move the active tab to the pane left (−1) or right (+1) of its own.
+    pub(crate) fn move_tab_to_pane(&mut self, dir: i32) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        if state.panes.move_to_neighbor(state.active, dir) {
+            state.reflow_text();
+            self.sync_active_tab();
+        }
     }
 
     /// Open a file from the sidebar: switch to its tab if already open,
@@ -135,7 +182,7 @@ impl Application {
         debug_assert_eq!(state.views.len(), self.editors.len());
         let active = state.active;
         state.sync_cursor(&self.editors[active]);
-        state.line_number_key.1 = usize::MAX; // different document: rebuild
+        state.panes.show(active);
         state.find_refresh(&self.editors[active]);
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[active]);

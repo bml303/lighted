@@ -268,8 +268,7 @@ impl winit::application::ApplicationHandler for Application {
                         winit::window::CursorIcon::Default
                     });
                     if dragging {
-                        let n_lines = self.editors[state.active].lines().len();
-                        state.scrollbar_drag_to(y, n_lines);
+                        state.scrollbar_drag_to(y, &self.editors);
                         state.window.request_redraw();
                     } else if state.selecting {
                         let active = state.active;
@@ -300,8 +299,7 @@ impl winit::application::ApplicationHandler for Application {
                 {
                     // The scrollbar column owns its presses: thumb drag or
                     // track jump instead of an editor click.
-                    let n_lines = self.editors[state.active].lines().len();
-                    if state.scrollbar_press(x, y, n_lines) {
+                    if state.scrollbar_press(x, y, &self.editors) {
                         state.window.request_redraw();
                     } else {
                         // winit 0.30 doesn't report click counts, so we track
@@ -360,7 +358,13 @@ impl winit::application::ApplicationHandler for Application {
                         state.sidebar_wheel -= rows;
                         state.sidebar_scroll_by(rows as i32);
                     } else {
-                        state.scroll_by(d_lines);
+                        // The wheel scrolls the pane it is over, focused
+                        // or not.
+                        let view = state
+                            .last_mouse
+                            .and_then(|(x, y)| state.pane_at(x, y))
+                            .map_or(state.active, |p| state.panes.list[p].current);
+                        state.scroll_view_by(view, d_lines);
                     }
                     state.window.request_redraw();
                 }
@@ -390,9 +394,7 @@ impl winit::application::ApplicationHandler for Application {
 
             WindowEvent::RedrawRequested => {
                 if let Some(state) = self.window_state.as_mut() {
-                    let active = state.active;
-                    let editor = &self.editors[active];
-                    state.render(editor);
+                    state.render(&self.editors);
                 }
             }
 

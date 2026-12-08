@@ -9,6 +9,7 @@ pub(crate) mod layout;
 mod line_numbers;
 pub(crate) mod menu;
 pub(crate) mod palette;
+pub(crate) mod panes;
 pub(crate) mod rects;
 mod render;
 mod scroll;
@@ -70,8 +71,12 @@ pub(crate) struct WindowState {
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
 
-    /// Index of the active tab (into `Application::editors`).
+    /// Index of the active document (into `Application::editors`): the
+    /// one that has the keyboard.
     pub(crate) active: usize,
+    /// The panes the document area is divided into, and which documents
+    /// are tabs of which (see `view::panes`).
+    pub(crate) panes: panes::Panes,
 
     /// File-tree sidebar state (Phase 3c).
     pub(crate) sidebar_open: bool,
@@ -134,18 +139,12 @@ pub(crate) struct WindowState {
     /// Width of the open dropdown (widest item + padding).
     pub(crate) dropdown_width: f32,
 
-    /// Scrollbar drag state: while `Some`, the left button is held on the
-    /// scrollbar thumb; the value is the grab offset (px from the thumb's
-    /// top edge), so the thumb doesn't jump to the cursor on pickup.
-    pub(crate) scrollbar_drag: Option<f32>,
+    /// Scrollbar drag state: while `Some`, the left button is held on a
+    /// scrollbar thumb; the values are the view being scrolled and the
+    /// grab offset (px from the thumb's top edge), so the thumb doesn't
+    /// jump to the cursor on pickup.
+    pub(crate) scrollbar_drag: Option<(usize, f32)>,
 
-    /// Line numbers: a small text buffer holding one row per *visible* layout
-    /// row (blank for wrapped continuation rows), rebuilt only when
-    /// `line_number_key` — the visible rows + cursor line — changes.
-    pub(crate) line_number_buffer: Buffer,
-    pub(crate) line_number_key: (Vec<Option<usize>>, usize),
-    /// Screen y offset (relative to the text origin) of the first row.
-    pub(crate) line_number_top: f32,
     /// Advance width of one monospace digit at the editor font size.
     pub(crate) char_width: f32,
 
@@ -249,14 +248,6 @@ impl WindowState {
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
-        // Line numbers: same metrics as the document so rows line up 1:1
-        // (`set_font_size` below sets them and measures the digit width).
-        let mut line_number_buffer = Buffer::new(
-            &mut font_system,
-            Metrics::new(DEFAULT_FONT_SIZE, line_height_for(DEFAULT_FONT_SIZE)),
-        );
-        line_number_buffer.set_size(None, None);
-
         // Sidebar text buffer (empty until the sidebar is opened).
         let sidebar_buffer = Buffer::new(
             &mut font_system,
@@ -350,6 +341,7 @@ impl WindowState {
             font_size: DEFAULT_FONT_SIZE,
             line_height: line_height_for(DEFAULT_FONT_SIZE),
             active: 0,
+            panes: panes::Panes::default(),
             sidebar_open: true,
             sidebar_focused: false,
             sidebar_selected: 0,
@@ -378,9 +370,6 @@ impl WindowState {
             dropdown_buffer,
             dropdown_width: 0.0,
             scrollbar_drag: None,
-            line_number_buffer,
-            line_number_key: (Vec::new(), usize::MAX),
-            line_number_top: 0.0,
             char_width: 0.0,
             find: None,
             notice: None,
@@ -413,8 +402,17 @@ impl WindowState {
     /// Top-left corner of the document text area, in physical pixels.
     /// Shifted right when the sidebar is open; sits below the menu + tab bars.
     pub(crate) fn text_origin(&self) -> (f32, f32) {
-        let width = self.views[self.active].line_number_width;
-        (self.text_origin_x_for(width), TOP_BAR_HEIGHT + PADDING)
+        self.text_origin_of(self.active)
+    }
+
+    /// The same for any view: inside its pane, right of the padding and
+    /// its line-number column.
+    pub(crate) fn text_origin_of(&self, idx: usize) -> (f32, f32) {
+        let (x, _) = self.pane_rect(self.panes.of(idx));
+        (
+            x + PADDING + self.views[idx].line_number_width,
+            TOP_BAR_HEIGHT + PADDING,
+        )
     }
 
     /// The window's size in logical pixels (see `ui_scale`).
@@ -426,23 +424,12 @@ impl WindowState {
         self.surface_config.height as f32 / self.ui_scale
     }
 
-    /// Left edge of the document text for a line-number column of the given
-    /// width: right of the sidebar (when open), the padding and the column.
-    fn text_origin_x_for(&self, line_number_width: f32) -> f32 {
-        let sx = if self.sidebar_open {
-            self.sidebar_width
-        } else {
-            0.0
-        };
-        sx + PADDING + line_number_width
-    }
-
-    /// Width available to the document text for a line-number column of the
-    /// given width. Reserves the scrollbar column so text never flows
-    /// underneath it.
-    pub(crate) fn text_width_for(&self, line_number_width: f32) -> f32 {
-        let ox = self.text_origin_x_for(line_number_width);
-        (self.width() - ox - SCROLLBAR_WIDTH).max(1.0)
+    /// Width available to a document's text in pane `pane`, for a
+    /// line-number column of the given width. Reserves the scrollbar
+    /// column so text never flows underneath it.
+    pub(crate) fn text_width_in(&self, pane: usize, line_number_width: f32) -> f32 {
+        let (_, w) = self.pane_rect(pane);
+        (w - PADDING - line_number_width - SCROLLBAR_WIDTH).max(1.0)
     }
 
     /// Height of the visible document area: the window minus the top chrome
@@ -466,7 +453,7 @@ impl WindowState {
     pub(crate) fn reflow_text(&mut self) {
         let h = self.text_viewport_height();
         for i in 0..self.views.len() {
-            let w = self.text_width_for(self.views[i].line_number_width);
+            let w = self.text_width_in(self.panes.of(i), self.views[i].line_number_width);
             self.views[i].text_buffer.set_size(Some(w), Some(h));
             self.views[i]
                 .text_buffer
@@ -480,7 +467,7 @@ impl WindowState {
     /// what is visible. Afterwards cosmic-text is asked to keep the cursor
     /// in view (it only scrolls when the cursor is off-screen).
     pub(crate) fn sync_text_buffer(&mut self, editor: &Editor) {
-        self.update_line_number_width(editor.lines().len());
+        self.update_line_number_width(self.active, editor.lines().len());
         self.find_refresh(editor);
         self.sync_view_text(self.active, editor);
         self.sync_cursor(editor);

@@ -48,6 +48,10 @@ pub(crate) const MENUS: &[MenuDef] = &[
         items: &[
             Command::ShowPalette,
             Command::ToggleSidebar,
+            Command::SplitRight,
+            Command::FocusNextPane,
+            Command::MoveTabRight,
+            Command::MoveTabLeft,
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ZoomReset,
