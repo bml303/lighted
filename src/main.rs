@@ -1,4 +1,4 @@
-//! lighted — Phase 3: a native, GPU-rendered editor in Rust.
+//! lighted — Phase 3b: a native, GPU-rendered editor in Rust.
 //!
 //! Rendering pipeline (this file):
 //!
@@ -14,6 +14,11 @@
 //! Syntax highlighting (see `highlight.rs`) parses the document with
 //! tree-sitter and feeds colored spans to cosmic-text via `set_rich_text`, so
 //! colors ride along with the normal shaping pipeline — no extra passes.
+//!
+//! Phase 3b adds tabs: `Application` owns a `Vec<Editor>` (one document per
+//! tab); each tab gets its own small cosmic-text `Buffer` for its label, drawn
+//! as an extra glyphon `TextArea`. The tab bar and document share one render
+//! pass; rectangles are drawn in two ranges (behind / in front of the text).
 
 mod editor;
 mod highlight;
@@ -23,20 +28,29 @@ use std::sync::Arc;
 
 use editor::{Editor, PADDING};
 use glyphon::{
-    Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+    Attrs, Buffer, Cache, Color, Cursor, Family, FontSystem, Metrics, Resolution, Shaping,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 use highlight::{Highlighter, Span};
 use winit::{
     dpi::LogicalSize,
-    event::WindowEvent,
+    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{KeyCode, ModifiersState},
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::Window,
 };
 
 /// Width of the cursor bar, in physical pixels.
 const CURSOR_WIDTH: f32 = 3.0;
+
+/// Height of the tab bar, in physical pixels.
+const TAB_BAR_HEIGHT: f32 = 28.0;
+/// Horizontal padding inside a tab.
+const TAB_PADDING_X: f32 = 10.0;
+/// Width of the close (×) hit zone at the right edge of a tab.
+const CLOSE_ZONE: f32 = 18.0;
+/// Font size for tab labels.
+const TAB_LABEL_FONT: f32 = 13.0;
 
 /// A rectangle drawn as two triangles: (x, y, w, h) in screen space, with a color.
 #[repr(C)]
@@ -44,6 +58,14 @@ const CURSOR_WIDTH: f32 = 3.0;
 struct RectVertex {
     pos: [f32; 2],
     color: [f32; 4],
+}
+
+/// A clickable tab in the tab bar (recomputed each render for hit-testing).
+#[derive(Copy, Clone)]
+struct TabHit {
+    index: usize,
+    x: f32,
+    w: f32,
 }
 
 /// Base text attributes: monospace, the default light-gray foreground.
@@ -86,7 +108,7 @@ fn main() {
 
     let event_loop = EventLoop::new().expect("failed to create event loop");
     let mut app = Application {
-        editor,
+        editors: vec![editor],
         window_state: None,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
@@ -95,9 +117,160 @@ fn main() {
     }
 }
 
+/// The app: owns all documents (tabs) and the single window's GPU state.
 struct Application {
-    editor: Editor,
+    editors: Vec<Editor>,
     window_state: Option<WindowState>,
+}
+
+impl Application {
+    // --- tab management ------------------------------------------------------
+
+    fn activate_tab(&mut self, idx: usize) {
+        if idx >= self.editors.len() {
+            return;
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            state.active = idx;
+        }
+        self.sync_active_tab();
+    }
+
+    fn new_tab(&mut self) {
+        self.editors.push(Editor::new_empty());
+        if let Some(state) = self.window_state.as_mut() {
+            state.active = self.editors.len() - 1;
+        }
+        self.sync_active_tab();
+    }
+
+    fn close_tab(&mut self) {
+        let active = self.window_state.as_ref().map_or(0, |s| s.active);
+        self.close_tab_at(active);
+    }
+
+    fn close_tab_at(&mut self, idx: usize) {
+        if self.editors.len() == 1 {
+            // Never end up with zero tabs: reset the only document instead.
+            self.editors[0] = Editor::new_empty();
+            if let Some(state) = self.window_state.as_mut() {
+                state.active = 0;
+            }
+        } else {
+            self.editors.remove(idx);
+            if let Some(state) = self.window_state.as_mut() {
+                state.active = idx.min(self.editors.len() - 1);
+            }
+        }
+        self.sync_active_tab();
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab. `dir` is +1 or -1; wraps around.
+    fn cycle_tab(&mut self, dir: i32) {
+        let n = self.editors.len();
+        if n <= 1 {
+            return;
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            let cur = state.active as i32;
+            state.active = ((cur + dir).rem_euclid(n as i32)) as usize;
+        }
+        self.sync_active_tab();
+    }
+
+    /// Re-sync everything that depends on the active tab: highlighter language,
+    /// text buffer, tab labels, window title. Called after any tab change.
+    fn sync_active_tab(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        // The highlighter's grammar depends on the file being edited.
+        state.highlighter = Highlighter::new(self.editors[active].source.as_deref());
+        state.sync_text_buffer(&self.editors[active]);
+        state.rebuild_tabs(&self.editors);
+        state.update_title(&self.editors[active]);
+        state.window.request_redraw();
+    }
+
+    // --- input ----------------------------------------------------------------
+
+    fn on_key(&mut self, key_event: KeyEvent) {
+        if key_event.state != ElementState::Pressed {
+            return;
+        }
+        let PhysicalKey::Code(key_code) = key_event.physical_key else {
+            return;
+        };
+
+        // Ctrl shortcuts (tab management; more arrive in later phases).
+        let (ctrl, shift) = self
+            .window_state
+            .as_ref()
+            .map_or((false, false), |s| (s.modifiers.control_key(), s.modifiers.shift_key()));
+        if ctrl {
+            match key_code {
+                KeyCode::KeyN => self.new_tab(),
+                KeyCode::KeyW => self.close_tab(),
+                KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
+                _ => {}
+            }
+            return;
+        }
+
+        let text = key_event.text.map(|s| s.to_string());
+        let changed = {
+            let Some(state) = self.window_state.as_mut() else {
+                return;
+            };
+            let active = state.active;
+            state.handle_key(&mut self.editors[active], key_code, text, state.modifiers)
+        };
+        if changed {
+            let Some(state) = self.window_state.as_mut() else {
+                return;
+            };
+            let active = state.active;
+            state.sync_text_buffer(&self.editors[active]);
+            // The dirty dot in the tab label may have appeared/disappeared.
+            state.rebuild_tabs(&self.editors);
+            state.update_title(&self.editors[active]);
+            state.window.request_redraw();
+        }
+    }
+
+    fn on_click(&mut self, mx: f32, my: f32) {
+        // 1. Tab bar?
+        if my <= TAB_BAR_HEIGHT {
+            let hit = self.window_state.as_ref().and_then(|s| {
+                s.tab_hit_rects
+                    .iter()
+                    .find(|t| mx >= t.x && mx < t.x + t.w)
+                    .map(|t| (t.index, mx >= t.x + t.w - CLOSE_ZONE))
+            });
+            if let Some((idx, in_close_zone)) = hit {
+                if in_close_zone {
+                    self.close_tab_at(idx);
+                } else {
+                    self.activate_tab(idx);
+                }
+            }
+            return;
+        }
+
+        // 2. Document area: position the cursor via cosmic-text hit-testing.
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let (ox, oy) = state.text_origin();
+        if let Some(cursor) = state.text_buffer.hit(mx - ox, my - oy) {
+            let editor = &mut self.editors[state.active];
+            editor.cursor = cursor;
+            editor.anchor = cursor;
+            state.sync_cursor(editor);
+        }
+        state.window.request_redraw();
+    }
 }
 
 impl winit::application::ApplicationHandler for Application {
@@ -106,16 +279,15 @@ impl winit::application::ApplicationHandler for Application {
             return;
         }
 
-        let title = match &self.editor.source {
-            Some(path) => format!("lighted — {path}"),
-            None => "lighted".to_string(),
-        };
+        let title = format!("lighted — {}", self.editors[0].title());
         let attributes = Window::default_attributes()
             .with_inner_size(LogicalSize::new(900.0, 620.0))
             .with_title(title);
         let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
 
-        let state = pollster::block_on(WindowState::new(window, event_loop, &self.editor));
+        let mut state =
+            pollster::block_on(WindowState::new(window, event_loop, &self.editors[0]));
+        state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
     }
@@ -126,38 +298,41 @@ impl winit::application::ApplicationHandler for Application {
         _window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
-        let Some(state) = self.window_state.as_mut() else {
-            return;
-        };
-
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
-            WindowEvent::KeyboardInput {
-                event: key_event,
+            WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
+
+            WindowEvent::ModifiersChanged(modifiers) => {
+                if let Some(state) = self.window_state.as_mut() {
+                    state.modifiers = modifiers.state();
+                }
+            }
+
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(state) = self.window_state.as_mut() {
+                    state.last_mouse = Some((position.x as f32, position.y as f32));
+                }
+            }
+
+            WindowEvent::MouseInput {
+                state: button_state,
+                button,
                 ..
             } => {
-                if key_event.state == winit::event::ElementState::Pressed {
-                    if let winit::keyboard::PhysicalKey::Code(key_code) = key_event.physical_key {
-                        let changed = state.handle_key(
-                            &mut self.editor,
-                            key_code,
-                            key_event.text.map(|s| s.to_string()),
-                            state.modifiers,
-                        );
-                        if changed {
-                            state.sync_text_buffer(&self.editor);
-                            state.window.request_redraw();
+                if button == MouseButton::Left && button_state == ElementState::Pressed {
+                    if let Some(state) = self.window_state.as_ref() {
+                        if let Some((x, y)) = state.last_mouse {
+                            self.on_click(x, y);
                         }
                     }
                 }
             }
 
-            WindowEvent::ModifiersChanged(modifiers) => {
-                state.modifiers = modifiers.state();
-            }
-
             WindowEvent::Resized(size) => {
+                let Some(state) = self.window_state.as_mut() else {
+                    return;
+                };
                 if size.width == 0 || size.height == 0 {
                     return;
                 }
@@ -179,7 +354,9 @@ impl winit::application::ApplicationHandler for Application {
             }
 
             WindowEvent::RedrawRequested => {
-                state.render();
+                if let Some(state) = self.window_state.as_mut() {
+                    state.render();
+                }
             }
 
             _ => {}
@@ -207,6 +384,16 @@ struct WindowState {
 
     line_height: f32,
 
+    /// Index of the active tab (into `Application::editors`).
+    active: usize,
+
+    /// One cosmic-text Buffer per tab, holding that tab's label.
+    tab_buffers: Vec<Buffer>,
+    /// Measured label width + padding per tab, parallel to `tab_buffers`.
+    tab_widths: Vec<f32>,
+    /// Screen-space tab rectangles, recomputed each render for click hit-testing.
+    tab_hit_rects: Vec<TabHit>,
+
     /// Current cursor position (line, byte index), synced from the Editor.
     cursor_line: usize,
     cursor_index: usize,
@@ -216,7 +403,10 @@ struct WindowState {
     anchor_index: usize,
 
     /// Current keyboard modifier state (Shift, Ctrl, etc.).
-    modifiers: winit::keyboard::ModifiersState,
+    modifiers: ModifiersState,
+
+    /// Last mouse position in physical pixels (for click handling).
+    last_mouse: Option<(f32, f32)>,
 
     rect_pipeline: wgpu::RenderPipeline,
     rect_bind_group: wgpu::BindGroup,
@@ -288,7 +478,7 @@ impl WindowState {
         );
         text_buffer.shape_until_scroll(&mut font_system, false);
 
-        // --- rectangle pipeline (cursor + selection highlights) ----------------
+        // --- rectangle pipeline (tab bar, selections, cursor) ------------------
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
             create_rect_pipeline(&device, swapchain_format);
 
@@ -307,17 +497,28 @@ impl WindowState {
             text_buffer,
             highlighter,
             line_height: editor.line_height,
+            active: 0,
+            tab_buffers: Vec::new(),
+            tab_widths: Vec::new(),
+            tab_hit_rects: Vec::new(),
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
             anchor_line: editor.anchor.line,
             anchor_index: editor.anchor.index,
-            modifiers: winit::keyboard::ModifiersState::empty(),
+            modifiers: ModifiersState::empty(),
+            last_mouse: None,
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,
             rect_vertex_buffer,
             window,
         }
+    }
+
+    /// Top-left corner of the document text area, in physical pixels.
+    /// (Phase 3c will shift x when the sidebar is open.)
+    fn text_origin(&self) -> (f32, f32) {
+        (PADDING, TAB_BAR_HEIGHT + PADDING)
     }
 
     /// Push the editor's current text into the cosmic-text buffer and re-shape.
@@ -333,12 +534,48 @@ impl WindowState {
             None,
         );
         self.text_buffer.shape_until_scroll(&mut self.font_system, false);
+        self.sync_cursor(editor);
+    }
 
-        // Sync cursor/anchor positions for rendering.
+    /// Sync just the cursor/anchor rendering state (no text re-sync).
+    fn sync_cursor(&mut self, editor: &Editor) {
         self.cursor_line = editor.cursor.line;
         self.cursor_index = editor.cursor.index;
         self.anchor_line = editor.anchor.line;
         self.anchor_index = editor.anchor.index;
+    }
+
+    /// Rebuild the label buffers + measured widths for every tab.
+    fn rebuild_tabs(&mut self, editors: &[Editor]) {
+        self.tab_buffers.clear();
+        self.tab_widths.clear();
+        let metrics = Metrics::new(TAB_LABEL_FONT, TAB_LABEL_FONT * 1.5);
+        for ed in editors {
+            let label = ed.label();
+            let mut buf = Buffer::new(&mut self.font_system, metrics);
+            buf.set_size(None, None); // no wrapping: tabs size to their label
+            buf.set_text(
+                &label,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Advanced,
+                None,
+            );
+            buf.shape_until_scroll(&mut self.font_system, false);
+            // Measure the label: cursor position at end-of-text.
+            let text_w = buf
+                .cursor_position(&Cursor::new(0, label.len()))
+                .map(|(x, _)| x)
+                .unwrap_or(0.0);
+            self.tab_widths.push(text_w + TAB_PADDING_X * 2.0 + CLOSE_ZONE);
+            self.tab_buffers.push(buf);
+        }
+    }
+
+    /// Update the OS window title for the active editor.
+    fn update_title(&self, editor: &Editor) {
+        let dot = if editor.dirty { " ●" } else { "" };
+        self.window
+            .set_title(&format!("lighted — {}{}", editor.title(), dot));
     }
 
     /// Route a key press to the editor. Returns true if the editor changed.
@@ -412,6 +649,20 @@ impl WindowState {
         true
     }
 
+    /// Grow the vertex buffer if this frame needs more capacity.
+    fn ensure_vertex_capacity(&mut self, vertex_count: usize) {
+        let needed = (vertex_count * std::mem::size_of::<RectVertex>()) as u64;
+        if needed <= self.rect_vertex_buffer.size() {
+            return;
+        }
+        self.rect_vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rect_vertex_buffer"),
+            size: (needed * 2).next_power_of_two(),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
     fn render(&mut self) {
         // Keep the glyphon viewport in sync with the current surface size.
         self.viewport.update(
@@ -422,6 +673,49 @@ impl WindowState {
             },
         );
 
+        // --- tab bar layout (also stored for click hit-testing) --------------
+        self.tab_hit_rects.clear();
+        let mut x = 0.0;
+        for (i, tw) in self.tab_widths.iter().enumerate() {
+            self.tab_hit_rects.push(TabHit { index: i, x, w: *tw });
+            x += *tw;
+        }
+
+        // --- text areas: the document + one per tab label --------------------
+        let (origin_x, origin_y) = self.text_origin();
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: self.surface_config.width as i32,
+            bottom: self.surface_config.height as i32,
+        };
+        let mut areas: Vec<TextArea> = vec![TextArea {
+            buffer: &self.text_buffer,
+            left: origin_x,
+            top: origin_y,
+            scale: 1.0,
+            bounds,
+            default_color: Color::rgb(0xD4, 0xD4, 0xD4),
+            custom_glyphs: &[],
+        }];
+        let label_top = (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
+        for (i, buf) in self.tab_buffers.iter().enumerate() {
+            let active = i == self.active;
+            areas.push(TextArea {
+                buffer: buf,
+                left: self.tab_hit_rects[i].x + TAB_PADDING_X,
+                top: label_top,
+                scale: 1.0,
+                bounds,
+                default_color: if active {
+                    Color::rgb(0xF0, 0xF0, 0xF0)
+                } else {
+                    Color::rgb(0x8A, 0x8A, 0x8A)
+                },
+                custom_glyphs: &[],
+            });
+        }
+
         // Shape + rasterize any dirty glyphs into the atlas.
         self.text_renderer
             .prepare(
@@ -430,64 +724,65 @@ impl WindowState {
                 &mut self.font_system,
                 &mut self.atlas,
                 &self.viewport,
-                [TextArea {
-                    buffer: &self.text_buffer,
-                    left: PADDING,
-                    top: PADDING,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: self.surface_config.width as i32,
-                        bottom: self.surface_config.height as i32,
-                    },
-                    default_color: Color::rgb(0xD4, 0xD4, 0xD4),
-                    custom_glyphs: &[],
-                }],
+                areas,
                 &mut self.swash_cache,
             )
             .expect("failed to prepare text");
 
-        // Compute the cursor rectangle and selection highlights from the
-        // current text layout. Both live in the same coordinate space as the
-        // glyphon TextArea (PADDING + buffer coordinates).
-        let cursor_rect = self
+        // --- geometry: cursor + selection, in screen space -------------------
+        let cursor_pos = self
             .text_buffer
-            .cursor_position(&glyphon::Cursor::new(self.cursor_line, self.cursor_index))
+            .cursor_position(&Cursor::new(self.cursor_line, self.cursor_index))
             .unwrap_or((0.0, 0.0));
-
-        // Selection spans: collect the (x_left, x_width) rectangles for the
-        // selected region, one set per line it spans.
         let selection_rects = self.selection_rects();
 
-        // Build the vertex buffer: selection rects first (behind text),
-        // then the cursor rect (in front of text).
-        let mut vertices = Vec::with_capacity((selection_rects.len() + 1) * 6);
-        for (x, y, w, h) in &selection_rects {
-            push_rect(&mut vertices, *x, *y, *w, *h, [0.23, 0.38, 0.7, 0.6]);
+        // Build the vertex buffer. Draw order matters:
+        //   [tab bar + selections]  -> behind the text
+        //   [cursor]                -> in front of the text
+        let w = self.surface_config.width as f32;
+        let mut vertices: Vec<RectVertex> = Vec::new();
+
+        // Tab bar background + per-tab backgrounds + separator line.
+        push_rect(&mut vertices, 0.0, 0.0, w, TAB_BAR_HEIGHT, [0.09, 0.09, 0.11, 1.0]);
+        for hit in &self.tab_hit_rects {
+            let color = if hit.index == self.active {
+                [0.16, 0.16, 0.19, 1.0]
+            } else {
+                [0.12, 0.12, 0.14, 1.0]
+            };
+            push_rect(&mut vertices, hit.x, 0.0, hit.w, TAB_BAR_HEIGHT, color);
         }
         push_rect(
             &mut vertices,
-            PADDING + cursor_rect.0,
-            PADDING + cursor_rect.1,
+            0.0,
+            TAB_BAR_HEIGHT - 1.0,
+            w,
+            1.0,
+            [0.22, 0.22, 0.26, 1.0],
+        );
+
+        // Selections (translucent blue, behind the text).
+        for (rx, ry, rw, rh) in &selection_rects {
+            push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
+        }
+        let behind_text = vertices.len();
+
+        // The cursor bar (drawn in front of the text).
+        push_rect(
+            &mut vertices,
+            origin_x + cursor_pos.0,
+            origin_y + cursor_pos.1,
             CURSOR_WIDTH,
             self.line_height,
             [1.0, 1.0, 1.0, 1.0],
         );
 
-        // Upload vertices to the GPU.
-        self.queue.write_buffer(
-            &self.rect_vertex_buffer,
-            0,
-            bytemuck::cast_slice(&vertices),
-        );
-
-        // Upload viewport uniforms.
+        // Upload this frame's geometry + viewport uniforms.
+        self.ensure_vertex_capacity(vertices.len());
+        self.queue
+            .write_buffer(&self.rect_vertex_buffer, 0, bytemuck::cast_slice(&vertices));
         let viewport_uniforms = RectUniforms {
-            viewport: [
-                self.surface_config.width as f32,
-                self.surface_config.height as f32,
-            ],
+            viewport: [w, self.surface_config.height as f32],
             pad: [0.0, 0.0],
         };
         self.queue.write_buffer(
@@ -552,18 +847,20 @@ impl WindowState {
                 multiview_mask: None,
             });
 
-            // 1) Selection highlights + cursor (behind and in front of text).
-            //    Drawn as a batched vertex buffer: selection rects first,
-            //    then the cursor rect on top.
             pass.set_pipeline(&self.rect_pipeline);
             pass.set_bind_group(0, &self.rect_bind_group, &[]);
             pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
-            pass.draw(0..(vertices.len() as u32), 0..1);
 
-            // 2) The text, via glyphon.
+            // 1) Tab bar + selections (behind the text).
+            pass.draw(0..behind_text as u32, 0..1);
+
+            // 2) The text: document + tab labels, via glyphon.
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .expect("failed to render text");
+
+            // 3) The cursor (in front of the text).
+            pass.draw(behind_text as u32..vertices.len() as u32, 0..1);
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -574,8 +871,9 @@ impl WindowState {
     /// Compute selection highlight rectangles in screen space. Each entry is
     /// (x, y, w, h) in physical pixels. Returns empty if there is no selection.
     fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
-        let anchor = glyphon::Cursor::new(self.anchor_line, self.anchor_index);
-        let head = glyphon::Cursor::new(self.cursor_line, self.cursor_index);
+        let (ox, oy) = self.text_origin();
+        let anchor = Cursor::new(self.anchor_line, self.anchor_index);
+        let head = Cursor::new(self.cursor_line, self.cursor_index);
         // highlight() is symmetric; it yields (x_left, x_width) per line.
         let mut rects = Vec::new();
         for run in self.text_buffer.layout_runs() {
@@ -583,8 +881,8 @@ impl WindowState {
                 if x_width <= 0.0 {
                     continue;
                 }
-                // run.line_top is relative to the buffer origin; add PADDING.
-                rects.push((PADDING + x_left, PADDING + run.line_top, x_width, self.line_height));
+                // run.line_top is relative to the buffer origin; add the origin.
+                rects.push((ox + x_left, oy + run.line_top, x_width, self.line_height));
             }
         }
         rects
@@ -592,7 +890,7 @@ impl WindowState {
 }
 
 // ---------------------------------------------------------------------------
-// Rectangle pipeline: draws solid rectangles (cursor + selection highlights).
+// Rectangle pipeline: draws solid rectangles (tab bar, selections, cursor).
 // ---------------------------------------------------------------------------
 
 /// Append a rectangle (as two triangles) to the vertex buffer.
@@ -662,7 +960,7 @@ fn create_rect_pipeline(
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(RECT_SHADER)),
     });
 
-    // Bind group layout: uniform buffer for viewport, vertex buffer for rects.
+    // Bind group layout: uniform buffer for the viewport size.
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("rect_bind_group_layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
@@ -699,8 +997,7 @@ fn create_rect_pipeline(
         }],
     });
 
-    // Vertex buffer: dynamic, will be updated each frame with the rect vertices.
-    // Start with space for 100 rectangles (600 vertices); grow if needed.
+    // Vertex buffer: dynamic, rewritten each frame with the rect vertices.
     let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rect_vertex_buffer"),
         size: 600 * std::mem::size_of::<RectVertex>() as u64,

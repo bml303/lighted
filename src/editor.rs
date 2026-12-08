@@ -26,6 +26,9 @@ pub struct Editor {
     /// The source file this editor loaded, if any.
     pub source: Option<String>,
 
+    /// True if the document has unsaved changes. Shown in the tab label.
+    pub dirty: bool,
+
     /// The font size in pixels, used for rendering.
     pub font_size: f32,
 
@@ -70,8 +73,43 @@ impl Editor {
             cursor: Cursor::new(0, 0),
             anchor: Cursor::new(0, 0),
             source,
+            dirty: false,
             font_size: 16.0,
             line_height: 20.0,
+        }
+    }
+
+    /// A fresh, empty, unnamed document (Ctrl+N / new tab).
+    pub fn new_empty() -> Self {
+        Self {
+            lines: vec![String::new()],
+            cursor: Cursor::new(0, 0),
+            anchor: Cursor::new(0, 0),
+            source: None,
+            dirty: false,
+            font_size: 16.0,
+            line_height: 20.0,
+        }
+    }
+
+    /// Short name for the window title / tab: file name, or "untitled".
+    pub fn title(&self) -> String {
+        match &self.source {
+            Some(p) => std::path::Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.clone()),
+            None => "untitled".to_string(),
+        }
+    }
+
+    /// Tab label: name + dirty dot + close affordance.
+    /// e.g. "main.rs ×" or "main.rs ● ×"
+    pub fn label(&self) -> String {
+        if self.dirty {
+            format!("{} ● ×", self.title())
+        } else {
+            format!("{} ×", self.title())
         }
     }
 
@@ -93,6 +131,7 @@ impl Editor {
         let idx = self.cursor.index;
         line.insert_str(idx, text);
         self.cursor.index += text.len();
+        self.dirty = true;
     }
 
     /// Insert a newline at the cursor, splitting the current line.
@@ -110,6 +149,7 @@ impl Editor {
         self.lines.insert(self.cursor.line + 1, after);
         self.cursor.line += 1;
         self.cursor.index = 0;
+        self.dirty = true;
     }
 
     /// Delete the character before the cursor (backspace). If there's a
@@ -136,6 +176,7 @@ impl Editor {
                 .unwrap_or((0, 0));
             line.replace_range(prev_idx.0..prev_idx.0 + prev_idx.1, "");
             self.cursor.index = prev_idx.0;
+            self.dirty = true;
         } else if self.cursor.line > 0 {
             // Join with the previous line.
             let prev_line = self.lines.remove(self.cursor.line - 1);
@@ -144,6 +185,7 @@ impl Editor {
             self.cursor.line -= 1;
             self.cursor.index = prev_line.len();
             self.lines.insert(self.cursor.line, joined);
+            self.dirty = true;
         }
     }
 
@@ -168,11 +210,13 @@ impl Editor {
                 .map(|(i, c)| i + c.len_utf8())
                 .unwrap_or(line.len());
             line.replace_range(idx..next_idx, "");
+            self.dirty = true;
         } else if self.cursor.line < self.lines.len() - 1 {
             // Join with the next line.
             let next_line = self.lines.remove(self.cursor.line + 1);
             let cur_line = &mut self.lines[self.cursor.line];
             cur_line.push_str(&next_line);
+            self.dirty = true;
         }
     }
 
@@ -213,6 +257,7 @@ impl Editor {
 
         self.cursor = start;
         self.anchor = start;
+        self.dirty = true;
     }
 
     /// Move the cursor to a specific position. If `extend` is true, keep the
@@ -223,5 +268,45 @@ impl Editor {
             self.anchor = self.cursor;
         }
         self.cursor = Cursor::new(line, index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_tracking_and_labels() {
+        let mut ed = Editor::new_empty();
+        assert!(!ed.dirty);
+        assert_eq!(ed.title(), "untitled");
+        assert_eq!(ed.label(), "untitled ×");
+
+        ed.insert_text("hello", false);
+        assert!(ed.dirty);
+        assert_eq!(ed.label(), "untitled ● ×");
+    }
+
+    #[test]
+    fn title_comes_from_source_path() {
+        let mut ed = Editor::new_empty();
+        ed.source = Some("/home/beat/project/src/main.rs".to_string());
+        assert_eq!(ed.title(), "main.rs");
+    }
+
+    #[test]
+    fn insert_and_backspace_roundtrip() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("hello", false);
+        assert_eq!(ed.text(), "hello");
+        ed.backspace(false);
+        assert_eq!(ed.text(), "hell");
+    }
+
+    #[test]
+    fn no_op_backspace_does_not_dirty() {
+        let mut ed = Editor::new_empty();
+        ed.backspace(false); // nothing to delete
+        assert!(!ed.dirty);
     }
 }

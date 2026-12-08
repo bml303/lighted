@@ -39,7 +39,16 @@ cargo run -- path/to/file  # opens a file
 - **Enter** to insert a newline
 - **Backspace/Delete** to delete
 
-A window opens with the text rendered in a monospace font on a dark background. The cursor is a white bar; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting (keywords, strings, comments, numbers, types).
+**Mouse controls:**
+- **Click** in the document to position the cursor
+- **Click a tab** to switch; **click the ×** on a tab to close it
+
+**Tab shortcuts:**
+- **Ctrl+N** — new tab
+- **Ctrl+W** — close tab
+- **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
+
+A window opens with the text rendered in a monospace font on a dark background. The cursor is a white bar; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting (keywords, strings, comments, numbers, types). The tab bar at the top shows open documents; a `●` marks unsaved changes.
 
 ## Layout
 
@@ -62,24 +71,26 @@ A window opens with the text rendered in a monospace font on a dark background. 
 **Rendering mirror** (`main.rs`):
 - `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from `Editor` via `set_rich_text()` (text + highlight spans).
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
-- Batched vertex buffer: selection rects (behind text) + cursor rect (in front of text), drawn with alpha blending.
+- Batched vertex buffer: tab bar + selection rects (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
+- Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
 
 ### Per-frame render loop
 
 1. Update the glyphon viewport to the current surface size.
-2. `prepare` — shape + rasterize any dirty glyphs into the atlas.
-3. Compute cursor position and selection highlight rects from the text layout.
-4. Build vertex buffer: selection rects + cursor rect.
-5. Acquire a swapchain image.
-6. One render pass: **clear → draw rects (selections + cursor) → draw text (glyphon)**.
-7. Submit + present.
+2. Lay out tab rects (stored for click hit-testing); build text areas (document + tab labels).
+3. `prepare` — shape + rasterize any dirty glyphs into the atlas.
+4. Compute cursor position and selection highlight rects from the text layout.
+5. Build vertex buffer: tab bar + selections, then cursor (two draw ranges).
+6. Acquire a swapchain image.
+7. One render pass: **clear → draw rects behind text → draw text (glyphon) → draw cursor**.
+8. Submit + present.
 
 ## What's next (the roadmap ahead)
 
 Phase 3 is delivered in sub-phases:
 
 - ~~**Phase 3a — syntax highlighting**~~ ✅ done (tree-sitter, Rust grammar).
-- **Phase 3b — tabs / multiple buffers.**
+- ~~**Phase 3b — tabs / multiple buffers**~~ ✅ done.
 - **Phase 3c — file tree sidebar.**
 - **Phase 3d — LSP** (diagnostics first; completion/hover later).
 - **Phase 3e — git integration** (save, dirty markers, change gutter).
