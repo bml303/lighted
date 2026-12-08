@@ -35,14 +35,14 @@ use std::sync::Arc;
 
 use editor::{Editor, PADDING};
 use glyphon::{
-    Attrs, Buffer, Cache, Color, Cursor, Family, FontSystem, Metrics, Resolution, Shaping,
-    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+    Attrs, Buffer, Cache, Color, ColorMode, Cursor, Family, FontSystem, Metrics, Resolution,
+    Shaping, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 use highlight::{Highlighter, Span};
 use theme::{Rgb, Theme};
 use winit::{
     dpi::LogicalSize,
-    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::Window,
@@ -69,6 +69,51 @@ const SIDEBAR_LINE_HEIGHT: f32 = 20.0;
 
 /// Height of the bottom status bar (diagnostic message), physical pixels.
 const STATUS_BAR_HEIGHT: f32 = 24.0;
+
+/// Height of the main menu bar (File / View), physical pixels.
+const MENU_BAR_HEIGHT: f32 = 26.0;
+/// Font size for menu titles and dropdown items.
+const MENU_FONT: f32 = 13.0;
+/// Horizontal padding inside a menu title / dropdown item.
+const MENU_PADDING_X: f32 = 10.0;
+/// Row height of a dropdown item.
+const MENU_ROW_HEIGHT: f32 = 22.0;
+/// Total top chrome (menu bar + tab bar); document/sidebar start below it.
+const TOP_BAR_HEIGHT: f32 = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
+
+/// An action a menu item can trigger. Only things that actually exist yet.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum MenuAction {
+    NewTab,
+    Save,
+    CloseTab,
+    Quit,
+    ToggleSidebar,
+}
+
+/// One menu-bar title and its dropdown items.
+struct MenuDef {
+    title: &'static str,
+    items: &'static [(&'static str, MenuAction)],
+}
+
+/// The main menu. (Deliberately limited to implemented actions — an "Edit"
+/// menu with no undo/clipboard behind it would just be decoration.)
+const MENUS: &[MenuDef] = &[
+    MenuDef {
+        title: "File",
+        items: &[
+            ("New Tab", MenuAction::NewTab),
+            ("Save", MenuAction::Save),
+            ("Close Tab", MenuAction::CloseTab),
+            ("Quit", MenuAction::Quit),
+        ],
+    },
+    MenuDef {
+        title: "View",
+        items: &[("Toggle Sidebar", MenuAction::ToggleSidebar)],
+    },
+];
 
 /// Underline color per diagnostic severity (1=error .. 4=hint), from the
 /// theme's diagnostic colors.
@@ -136,6 +181,9 @@ struct TabHit {
     x: f32,
     w: f32,
 }
+
+/// A screen-space rectangle `(x, y, width, height)` in physical pixels.
+type MenuRect = (f32, f32, f32, f32);
 
 /// One row in the file-tree sidebar.
 #[derive(Clone)]
@@ -571,6 +619,8 @@ impl Application {
         };
 
         // Ctrl shortcuts (tab management; more arrive in later phases).
+        // (Ctrl+Q is handled in `window_event`, which has the event loop
+        // handle needed to exit.)
         let (ctrl, shift) = self.window_state.as_ref().map_or((false, false), |s| {
             (s.modifiers.control_key(), s.modifiers.shift_key())
         });
@@ -582,6 +632,19 @@ impl Application {
                 KeyCode::KeyS => self.save_active(),
                 KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
                 _ => {}
+            }
+            return;
+        }
+
+        // Escape closes an open menu before anything else sees the key.
+        if key_code == KeyCode::Escape
+            && self
+                .window_state
+                .as_ref()
+                .is_some_and(|s| s.open_menu.is_some())
+        {
+            if let Some(state) = self.window_state.as_mut() {
+                state.open_menu_at(None);
             }
             return;
         }
@@ -614,9 +677,56 @@ impl Application {
         }
     }
 
-    fn on_click(&mut self, mx: f32, my: f32) {
-        // 1. Tab bar?
-        if my <= TAB_BAR_HEIGHT {
+    fn on_click(&mut self, event_loop: &ActiveEventLoop, mx: f32, my: f32) {
+        // 0. An open dropdown menu? Decide: item click, menu-bar click
+        //    (toggle/switch), or dismiss.
+        if self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.open_menu.is_some())
+        {
+            // Clicked a dropdown item?
+            let clicked = self.window_state.as_ref().and_then(|s| {
+                let mi = s.open_menu?;
+                let (_, items) = s.dropdown_geometry();
+                let row = items.iter().position(|(ix, iy, iw, ih)| {
+                    mx >= *ix && mx < ix + iw && my >= *iy && my < iy + ih
+                })?;
+                Some((mi, row))
+            });
+            if let Some((mi, row)) = clicked {
+                let action = MENUS[mi].items[row].1;
+                if let Some(s) = self.window_state.as_mut() {
+                    s.open_menu_at(None); // close the menu
+                }
+                self.run_menu_action(event_loop, action);
+                return;
+            }
+            // Menu-bar clicks fall through to the toggle/switch below; clicks
+            // anywhere else dismiss the menu and are consumed.
+            if my > MENU_BAR_HEIGHT {
+                if let Some(s) = self.window_state.as_mut() {
+                    s.open_menu_at(None);
+                }
+                return;
+            }
+        }
+
+        // 1. Menu bar? Open (or toggle) the clicked title's dropdown.
+        if my <= MENU_BAR_HEIGHT {
+            if let Some(state) = self.window_state.as_mut() {
+                let idx = state
+                    .menu_hit_rects
+                    .iter()
+                    .find(|t| mx >= t.x && mx < t.x + t.w)
+                    .map(|t| t.index);
+                state.open_menu_at(idx); // None (no title hit) closes the menu
+            }
+            return;
+        }
+
+        // 2. Tab bar? (sits below the menu bar)
+        if my <= TOP_BAR_HEIGHT {
             let hit = self.window_state.as_ref().and_then(|s| {
                 s.tab_hit_rects
                     .iter()
@@ -633,7 +743,7 @@ impl Application {
             return;
         }
 
-        // 2. Sidebar (when open): a row click opens a file or enters a dir.
+        // 3. Sidebar (when open): a row click opens a file or enters a dir.
         let sidebar_click = self.window_state.as_ref().and_then(|s| {
             if mx >= SIDEBAR_WIDTH {
                 return None;
@@ -666,7 +776,7 @@ impl Application {
             return;
         }
 
-        // 3. Document area: position the cursor via cosmic-text hit-testing.
+        // 4. Document area: position the cursor via cosmic-text hit-testing.
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -677,8 +787,24 @@ impl Application {
             editor.cursor = cursor;
             editor.anchor = cursor;
             state.sync_cursor(editor);
+            // Keep the cursor in view after a click (only scrolls if needed).
+            let cursor = Cursor::new(state.cursor_line, state.cursor_index);
+            state
+                .text_buffer
+                .shape_until_cursor(&mut state.font_system, cursor, false);
         }
         state.window.request_redraw();
+    }
+
+    /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
+    fn run_menu_action(&mut self, event_loop: &ActiveEventLoop, action: MenuAction) {
+        match action {
+            MenuAction::NewTab => self.new_tab(),
+            MenuAction::Save => self.save_active(),
+            MenuAction::CloseTab => self.close_tab(),
+            MenuAction::ToggleSidebar => self.toggle_sidebar(),
+            MenuAction::Quit => event_loop.exit(),
+        }
     }
 }
 
@@ -723,7 +849,24 @@ impl winit::application::ApplicationHandler for Application {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
-            WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
+            WindowEvent::KeyboardInput { event, .. } => {
+                // Ctrl+Q quits (mirrors the File > Quit menu item). Handled
+                // here because exiting needs the event-loop handle.
+                if event.state == ElementState::Pressed
+                    && self
+                        .window_state
+                        .as_ref()
+                        .is_some_and(|s| s.modifiers.control_key())
+                    && matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyQ))
+                {
+                    // `destroy()` is deliberately skipped: the OS reclaims
+                    // everything when the loop exits, and the window's GPU
+                    // resources are dropped with the whole `WindowState`.
+                    event_loop.exit();
+                } else {
+                    self.on_key(event);
+                }
+            }
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 if let Some(state) = self.window_state.as_mut() {
@@ -747,7 +890,27 @@ impl winit::application::ApplicationHandler for Application {
                     && let Some(state) = self.window_state.as_ref()
                     && let Some((x, y)) = state.last_mouse
                 {
-                    self.on_click(x, y);
+                    self.on_click(event_loop, x, y);
+                }
+            }
+
+            // Mouse wheel: scroll the document vertically. winit reports
+            // `LineDelta` (mouse wheels, ~3 lines per notch) or `PixelDelta`
+            // (trackpads, sub-line precision); positive y means "content moves
+            // down" = scroll *up*, so we negate. Document scrolls only.
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(state) = self.window_state.as_mut() {
+                    let d_lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y,
+                        MouseScrollDelta::PixelDelta(pos) => {
+                            // Convert pixels to lines via the editor line height.
+                            let lh = state.line_height;
+                            -(pos.y as f32) / lh
+                        }
+                    };
+                    let n_lines = self.editors[state.active].lines().len();
+                    state.scroll_by(d_lines, n_lines);
+                    state.window.request_redraw();
                 }
             }
 
@@ -828,6 +991,21 @@ struct WindowState {
     /// Screen-space tab rectangles, recomputed each render for click hit-testing.
     tab_hit_rects: Vec<TabHit>,
 
+    /// Main menu bar (Phase 4b): one shaped buffer per title + hit rects.
+    menu_buffers: Vec<Buffer>,
+    /// Screen-space rectangles of the menu titles (static; built once).
+    menu_hit_rects: Vec<TabHit>,
+    /// Index into `MENUS` of the currently open dropdown (if any).
+    open_menu: Option<usize>,
+    /// Shaped buffer of the open menu's dropdown items.
+    dropdown_buffer: Buffer,
+    /// Width of the open dropdown (widest item + padding).
+    dropdown_width: f32,
+
+    /// Fractional remainder of vertical scroll, in lines — accumulates small
+    /// trackpad deltas until a whole line scrolls (Phase 4b).
+    wheel_accum: f32,
+
     /// Current cursor position (line, byte index), synced from the Editor.
     cursor_line: usize,
     cursor_index: usize,
@@ -885,7 +1063,15 @@ impl WindowState {
         let surface = instance
             .create_surface(window.clone())
             .expect("failed to create surface");
-        let swapchain_format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        // Color pipeline decision (Phase 4b): we use a *non-sRGB* surface
+        // (`Bgra8Unorm`) plus glyphon's `ColorMode::Web` (no color conversion).
+        // With an `*Srgb` surface the GPU applies the sRGB OETF to every
+        // fragment write *and* to clear colors — but clear-color encoding is
+        // driver-dependent (gfx-rs/wgpu#6259), so the background and the
+        // shader-drawn chrome would disagree. On a non-sRGB surface everything
+        // we write (clear color, rect pipeline, glyphon text) is interpreted
+        // as already sRGB-encoded: plain theme colors, no conversion anywhere.
+        let swapchain_format = wgpu::TextureFormat::Bgra8Unorm;
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: swapchain_format,
@@ -904,7 +1090,8 @@ impl WindowState {
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
-        let mut atlas = TextAtlas::new(&device, &queue, &cache, swapchain_format);
+        let mut atlas =
+            TextAtlas::with_color_mode(&device, &queue, &cache, swapchain_format, ColorMode::Web);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
@@ -914,7 +1101,10 @@ impl WindowState {
         );
         let phys_w = (physical.width as f64 * scale_factor) as f32;
         let phys_h = (physical.height as f64 * scale_factor) as f32;
-        text_buffer.set_size(Some(phys_w), Some(phys_h));
+        // Viewport height (minus chrome) so scroll clamping/shaping match the
+        // visible document area — see `doc_viewport_height`.
+        let viewport_h = (phys_h - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0);
+        text_buffer.set_size(Some(phys_w), Some(viewport_h));
 
         // Syntax highlighting: parse + color spans, then set as rich text.
         let mut highlighter = Highlighter::new(editor.source.as_deref(), theme);
@@ -939,6 +1129,42 @@ impl WindowState {
             &mut font_system,
             Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0),
         );
+
+        // --- main menu bar (Phase 4b) ---------------------------------------
+        // One shaped buffer per title; menus are static, so this is built once.
+        let menu_metrics = Metrics::new(MENU_FONT, MENU_FONT * 1.5);
+        let mut menu_buffers = Vec::new();
+        let mut menu_widths = Vec::new();
+        for menu in MENUS {
+            let mut buf = Buffer::new(&mut font_system, menu_metrics);
+            buf.set_size(None, None);
+            buf.set_text(
+                menu.title,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Advanced,
+                None,
+            );
+            buf.shape_until_scroll(&mut font_system, false);
+            let text_w = buf
+                .cursor_position(&Cursor::new(0, menu.title.len()))
+                .map(|(x, _)| x)
+                .unwrap_or(0.0);
+            menu_widths.push(text_w + MENU_PADDING_X * 2.0);
+            menu_buffers.push(buf);
+        }
+        let mut menu_hit_rects = Vec::new();
+        let mut mx = 0.0;
+        for (i, w) in menu_widths.iter().enumerate() {
+            menu_hit_rects.push(TabHit {
+                index: i,
+                x: mx,
+                w: *w,
+            });
+            mx += w;
+        }
+        // Dropdown items are rebuilt when a menu opens (empty until then).
+        let dropdown_buffer =
+            Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
 
         // --- rectangle pipeline (tab bar, selections, cursor) ------------------
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
@@ -969,6 +1195,12 @@ impl WindowState {
             tab_buffers: Vec::new(),
             tab_widths: Vec::new(),
             tab_hit_rects: Vec::new(),
+            menu_buffers,
+            menu_hit_rects,
+            open_menu: None,
+            dropdown_buffer,
+            dropdown_width: 0.0,
+            wheel_accum: 0.0,
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
             anchor_line: editor.anchor.line,
@@ -987,14 +1219,21 @@ impl WindowState {
     }
 
     /// Top-left corner of the document text area, in physical pixels.
-    /// Shifted right when the sidebar is open.
+    /// Shifted right when the sidebar is open; sits below the menu + tab bars.
     fn text_origin(&self) -> (f32, f32) {
         let sx = if self.sidebar_open {
             SIDEBAR_WIDTH
         } else {
             0.0
         };
-        (sx + PADDING, TAB_BAR_HEIGHT + PADDING)
+        (sx + PADDING, TOP_BAR_HEIGHT + PADDING)
+    }
+
+    /// Height of the visible document area: the window minus the top chrome
+    /// (menu + tab bars) and the bottom status bar. Also the cosmic-text
+    /// buffer's viewport height, which drives scroll clamping and shaping.
+    fn doc_viewport_height(&self) -> f32 {
+        (self.surface_config.height as f32 - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0)
     }
 
     /// Re-flow the document text for the current available size (window
@@ -1003,19 +1242,119 @@ impl WindowState {
     fn reflow_text(&mut self) {
         let (ox, _) = self.text_origin();
         let w = (self.surface_config.width as f32 - ox).max(1.0);
-        let h = self.surface_config.height as f32;
+        let h = self.doc_viewport_height();
         self.text_buffer.set_size(Some(w), Some(h));
         self.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
     }
 
+    // --- scrolling (Phase 4b) ------------------------------------------------
+
+    /// Scroll the document vertically by `d_lines` logical lines (positive =
+    /// toward the end of the document). Sub-line deltas accumulate in
+    /// `wheel_accum` so trackpad scrolling is smooth; `n_lines` is the
+    /// document's line count, used to clamp the scroll range.
+    fn scroll_by(&mut self, d_lines: f32, n_lines: usize) {
+        self.wheel_accum += d_lines;
+        let whole = self.wheel_accum.trunc();
+        self.wheel_accum -= whole;
+        if whole == 0.0 {
+            return; // not a full line yet — wait for more delta
+        }
+        let mut scroll = self.text_buffer.scroll();
+        let visible = (self.doc_viewport_height() / self.line_height) as i64;
+        let max_line = (n_lines as i64 - visible).max(0);
+        let new_line = (scroll.line as i64 + whole as i64).clamp(0, max_line);
+        scroll.line = new_line as usize;
+        scroll.vertical = 0.0; // wheel scrolling snaps to line boundaries
+        self.text_buffer.set_scroll(scroll);
+        self.text_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+    }
+
+    // --- main menu (Phase 4b) ------------------------------------------------
+
+    /// Open the dropdown for menu `idx`, or close the menu if `idx` is None
+    /// or the same menu is already open. Rebuilds the dropdown's text buffer.
+    fn open_menu_at(&mut self, idx: Option<usize>) {
+        // Toggle: clicking the already-open title closes it.
+        self.open_menu = match (self.open_menu, idx) {
+            (Some(open), Some(want)) if open == want => None,
+            (_, want) => want,
+        };
+
+        let mut buf = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(MENU_FONT, MENU_ROW_HEIGHT),
+        );
+        let mut max_w: f32 = 0.0;
+        if let Some(mi) = self.open_menu {
+            let labels: Vec<&str> = MENUS[mi].items.iter().map(|(l, _)| *l).collect();
+            // Measure the widest item so the dropdown box fits its content.
+            let base = Attrs::new().family(Family::Monospace);
+            for label in &labels {
+                let mut m = Buffer::new(
+                    &mut self.font_system,
+                    Metrics::new(MENU_FONT, MENU_ROW_HEIGHT),
+                );
+                m.set_size(None, None);
+                m.set_text(label, &base, Shaping::Advanced, None);
+                m.shape_until_scroll(&mut self.font_system, false);
+                if let Some((w, _)) = m.cursor_position(&Cursor::new(0, label.len())) {
+                    max_w = max_w.max(w);
+                }
+            }
+            buf.set_size(None, None);
+            buf.set_text(&labels.join("\n"), &base, Shaping::Advanced, None);
+        }
+        self.dropdown_width = if self.open_menu.is_some() {
+            max_w + MENU_PADDING_X * 2.0
+        } else {
+            0.0
+        };
+        buf.shape_until_scroll(&mut self.font_system, false);
+        self.dropdown_buffer = buf;
+        self.window.request_redraw();
+    }
+
+    /// Screen-space geometry of the open dropdown: the box `(x, y, w, h)` and
+    /// one full-width `(x, y, w, h)` rect per item (for hit-testing). Empty
+    /// when no menu is open.
+    fn dropdown_geometry(&self) -> (Option<MenuRect>, Vec<MenuRect>) {
+        let Some(mi) = self.open_menu else {
+            return (None, Vec::new());
+        };
+        let Some(title) = self.menu_hit_rects.get(mi).copied() else {
+            return (None, Vec::new());
+        };
+        let n = MENUS[mi].items.len();
+        let pad = 4.0;
+        let box_rect = (
+            title.x,
+            MENU_BAR_HEIGHT,
+            self.dropdown_width,
+            n as f32 * MENU_ROW_HEIGHT + pad * 2.0,
+        );
+        let items = (0..n)
+            .map(|i| {
+                (
+                    box_rect.0,
+                    box_rect.1 + pad + i as f32 * MENU_ROW_HEIGHT,
+                    box_rect.2,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect();
+        (Some(box_rect), items)
+    }
+
     /// Which sidebar row (if any) is at screen y? Rows are SIDEBAR_LINE_HEIGHT
-    /// tall, starting just below the tab bar.
+    /// tall, starting just below the top chrome (menu + tab bars).
     fn sidebar_row_at(&self, y: f32) -> Option<usize> {
         if !self.sidebar_open {
             return None;
         }
-        let rel = y - TAB_BAR_HEIGHT - PADDING;
+        let rel = y - TOP_BAR_HEIGHT - PADDING;
         if rel < 0.0 {
             return None;
         }
@@ -1116,19 +1455,27 @@ impl WindowState {
     /// Push the editor's current text into the cosmic-text buffer and re-shape.
     /// Re-parses for syntax highlighting on every call (fine for a spike;
     /// incremental re-parse is the Phase 3+ upgrade).
+    ///
+    /// Scrolling: `set_rich_text` resets the buffer's scroll to the top, so we
+    /// save/restore it around the call — otherwise every keystroke would snap
+    /// the view back to line 1. Afterwards we ask cosmic-text to keep the
+    /// cursor in view (it only scrolls when the cursor is off-screen).
     fn sync_text_buffer(&mut self, editor: &Editor) {
         let text = editor.text();
         let spans = self.highlighter.highlight(&text);
         let theme = self.theme.clone();
+        let scroll = self.text_buffer.scroll();
         self.text_buffer.set_rich_text(
             rich_text(&text, spans, &theme),
             &base_attrs(&theme),
             Shaping::Advanced,
             None,
         );
-        self.text_buffer
-            .shape_until_scroll(&mut self.font_system, false);
+        self.text_buffer.set_scroll(scroll);
         self.sync_cursor(editor);
+        let cursor = Cursor::new(self.cursor_line, self.cursor_index);
+        self.text_buffer
+            .shape_until_cursor(&mut self.font_system, cursor, false);
     }
 
     /// Sync just the cursor/anchor rendering state (no text re-sync).
@@ -1302,6 +1649,15 @@ impl WindowState {
 
         // --- text areas: the document + one per tab label --------------------
         let (origin_x, origin_y) = self.text_origin();
+        // The document is clipped below the top chrome, so a line scrolled up
+        // past the top never bleeds into the menu/tab bars. (The buffer also
+        // culls at the viewport height, so the bottom is naturally bounded.)
+        let doc_bounds = TextBounds {
+            left: 0,
+            top: origin_y as i32,
+            right: self.surface_config.width as i32,
+            bottom: self.surface_config.height as i32,
+        };
         let bounds = TextBounds {
             left: 0,
             top: 0,
@@ -1314,11 +1670,38 @@ impl WindowState {
             left: origin_x,
             top: origin_y,
             scale: 1.0,
-            bounds,
+            bounds: doc_bounds,
             default_color: fg,
             custom_glyphs: &[],
         }];
-        let label_top = (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
+
+        // Menu bar titles (one text area each, positioned by `menu_hit_rects`).
+        let menu_top = (MENU_BAR_HEIGHT - MENU_FONT * 1.5) / 2.0;
+        for (i, buf) in self.menu_buffers.iter().enumerate() {
+            areas.push(TextArea {
+                buffer: buf,
+                left: self.menu_hit_rects[i].x + MENU_PADDING_X,
+                top: menu_top,
+                scale: 1.0,
+                bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+        // Dropdown items (only while a menu is open).
+        if let (Some((bx, by, _, _)), _) = self.dropdown_geometry() {
+            areas.push(TextArea {
+                buffer: &self.dropdown_buffer,
+                left: bx + MENU_PADDING_X,
+                top: by + 4.0,
+                scale: 1.0,
+                bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+
+        let label_top = MENU_BAR_HEIGHT + (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
         for (i, buf) in self.tab_buffers.iter().enumerate() {
             let active = i == self.active;
             areas.push(TextArea {
@@ -1333,12 +1716,12 @@ impl WindowState {
         }
 
         // Sidebar rows (when the sidebar is open): one text area below the
-        // tab bar, positioned to match `sidebar_row_at`'s hit-test math.
+        // top chrome, positioned to match `sidebar_row_at`'s hit-test math.
         if self.sidebar_open {
             areas.push(TextArea {
                 buffer: &self.sidebar_buffer,
                 left: PADDING,
-                top: TAB_BAR_HEIGHT + PADDING,
+                top: TOP_BAR_HEIGHT + PADDING,
                 scale: 1.0,
                 bounds,
                 default_color: fg,
@@ -1385,46 +1768,78 @@ impl WindowState {
         let w = self.surface_config.width as f32;
         let mut vertices: Vec<RectVertex> = Vec::new();
 
-        // Tab bar background + per-tab backgrounds + separator line. All
-        // derived from the theme background so light themes get light chrome.
+        // Top chrome: menu bar + tab bar + separators. All derived from the
+        // theme background so light themes get light chrome.
         let bg = self.theme.background;
         let chrome = shade(bg, 0.85);
         let tab_inactive = shade(bg, 1.1);
         let tab_active = shade(bg, 1.35);
         let separator = shade(bg, 1.6);
-        push_rect(&mut vertices, 0.0, 0.0, w, TAB_BAR_HEIGHT, chrome);
+
+        // Menu bar background + bottom separator; highlight the open title.
+        push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
+        push_rect(&mut vertices, 0.0, MENU_BAR_HEIGHT - 1.0, w, 1.0, separator);
+        if let Some(mi) = self.open_menu
+            && let Some(title) = self.menu_hit_rects.get(mi).copied()
+        {
+            push_rect(
+                &mut vertices,
+                title.x,
+                0.0,
+                title.w,
+                MENU_BAR_HEIGHT,
+                tab_active,
+            );
+        }
+
+        // Tab bar (below the menu bar) + per-tab backgrounds + separator.
+        push_rect(
+            &mut vertices,
+            0.0,
+            MENU_BAR_HEIGHT,
+            w,
+            TAB_BAR_HEIGHT,
+            chrome,
+        );
         for hit in &self.tab_hit_rects {
             let color = if hit.index == self.active {
                 tab_active
             } else {
                 tab_inactive
             };
-            push_rect(&mut vertices, hit.x, 0.0, hit.w, TAB_BAR_HEIGHT, color);
+            push_rect(
+                &mut vertices,
+                hit.x,
+                MENU_BAR_HEIGHT,
+                hit.w,
+                TAB_BAR_HEIGHT,
+                color,
+            );
         }
-        push_rect(&mut vertices, 0.0, TAB_BAR_HEIGHT - 1.0, w, 1.0, separator);
+        push_rect(&mut vertices, 0.0, TOP_BAR_HEIGHT - 1.0, w, 1.0, separator);
 
         // Sidebar background + separator (when open).
         if self.sidebar_open {
             push_rect(
                 &mut vertices,
                 0.0,
-                TAB_BAR_HEIGHT,
+                TOP_BAR_HEIGHT,
                 SIDEBAR_WIDTH,
-                self.surface_config.height as f32 - TAB_BAR_HEIGHT,
+                self.surface_config.height as f32 - TOP_BAR_HEIGHT,
                 chrome,
             );
             push_rect(
                 &mut vertices,
                 SIDEBAR_WIDTH - 1.0,
-                TAB_BAR_HEIGHT,
+                TOP_BAR_HEIGHT,
                 1.0,
-                self.surface_config.height as f32 - TAB_BAR_HEIGHT,
+                self.surface_config.height as f32 - TOP_BAR_HEIGHT,
                 separator,
             );
             // Highlight the selected row while the sidebar is focused.
             if self.sidebar_focused && self.sidebar_selected < self.sidebar_entries.len() {
                 let ry =
-                    TAB_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
+                    TOP_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
                 push_rect(
                     &mut vertices,
                     0.0,
@@ -1436,6 +1851,25 @@ impl WindowState {
             }
         }
 
+        // Dropdown menu (when open): background box + border, then a hover
+        // highlight. Drawn after the tab/sidebar rects so it sits on top; the
+        // item text rides the glyphon pass (behind this range's cursor only).
+        if let (Some((bx, by, bw, bh)), items) = self.dropdown_geometry() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+            if let Some((mx, my)) = self.last_mouse
+                && let Some(i) = items.iter().position(|(ix, iy, iw, ih)| {
+                    mx >= *ix && mx < ix + iw && my >= *iy && my < iy + ih
+                })
+            {
+                let (ix, iy, iw, ih) = items[i];
+                push_rect(&mut vertices, ix, iy, iw, ih, tab_active);
+            }
+        }
+
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
@@ -1443,9 +1877,19 @@ impl WindowState {
 
         // Git change gutter (Phase 3e): a small bar left of every line that
         // differs from HEAD, colored by the theme's "modified" color.
+        // Positions come from the (scroll-aware) buffer so markers track
+        // scrolled text; lines outside the viewport are skipped.
         let gutter_color = rgba(self.theme.modified);
+        let doc_bottom = self.surface_config.height as f32 - STATUS_BAR_HEIGHT;
         for &line in &self.gutter_lines {
-            let y = origin_y + line as f32 * self.line_height + 2.0;
+            let Some((_, line_top)) = self.text_buffer.cursor_position(&Cursor::new(line, 0))
+            else {
+                continue; // not shaped (culled by scroll) — skip
+            };
+            let y = origin_y + line_top + 2.0;
+            if y + self.line_height < origin_y || y > doc_bottom {
+                continue; // scrolled out of view
+            }
             push_rect(
                 &mut vertices,
                 origin_x - 10.0,
@@ -1628,10 +2072,12 @@ impl WindowState {
                 };
                 let sb = lsp_char_to_byte(text, start_char);
                 let eb = lsp_char_to_byte(text, end_char);
-                let (x0, y) = self
-                    .text_buffer
-                    .cursor_position(&Cursor::new(line, sb))
-                    .unwrap_or((0.0, oy));
+                // `cursor_position` is scroll-aware; None means the line is
+                // outside the scroll window (culled from shaping) — skip it
+                // rather than draw the underline somewhere wrong.
+                let Some((x0, y)) = self.text_buffer.cursor_position(&Cursor::new(line, sb)) else {
+                    continue;
+                };
                 let (x1, _) = self
                     .text_buffer
                     .cursor_position(&Cursor::new(line, eb))

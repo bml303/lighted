@@ -43,11 +43,17 @@ cargo run -- path/to/file  # opens a file
 - **Click** in the document to position the cursor
 - **Click a tab** to switch; **click the ×** on a tab to close it
 - **Click a sidebar entry** to open a file or enter a directory
+- **Scroll the mouse wheel** over the document to scroll it
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
+
+**Menu bar:**
+- **File** — New Tab / Save / Close Tab / Quit (`Ctrl+Q`)
+- **View** — Toggle Sidebar
+- **Esc** — close an open menu
 
 **File tree shortcuts:**
 - **Ctrl+B** — toggle the file-tree sidebar
@@ -132,6 +138,12 @@ Phase 3 is delivered in sub-phases:
   fallback otherwise), and the whole UI is themed from Zed theme JSONs
   (`zedokai` et al., picked up automatically from Zed's extensions dir, or
   `LIGHTED_THEME=<name-or-path>`).
+- ~~**Phase 4b — usability**~~ ✅ done: main menu bar (File/View, `Ctrl+Q`),
+  mouse-wheel scrolling (cosmic-text buffer scroll, wheel snaps to lines,
+  cursor stays in view while typing), and correct colors — the surface is
+  now non-sRGB (`Bgra8Unorm`) with glyphon `ColorMode::Web`, so every color
+  written (clear color, chrome rects, glyphs) is the plain theme value with
+  no driver-dependent sRGB conversion anywhere.
 - **Phase 4 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 
