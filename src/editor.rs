@@ -45,7 +45,7 @@ impl Editor {
             }
             None => (
                 None,
-                "Welcome to zedlite Phase 2!\n\n\
+                "Welcome to lighted Phase 2!\n\n\
                  This is a native, GPU-rendered editor built with:\n\
                  • winit (window)\n\
                  • wgpu (GPU)\n\

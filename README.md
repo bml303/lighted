@@ -1,4 +1,4 @@
-# zedlite
+# lighted
 
 A **Phase 2** native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 

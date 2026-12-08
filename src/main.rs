@@ -1,4 +1,4 @@
-//! zedlite — Phase 2: a native, GPU-rendered editor foundation in Rust.
+//! lighted — Phase 2: a native, GPU-rendered editor foundation in Rust.
 //!
 //! Rendering pipeline (this file):
 //!
@@ -50,7 +50,7 @@ fn main() {
         window_state: None,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
-        eprintln!("zedlite: {err:?}");
+        eprintln!("lighted: {err:?}");
         std::process::exit(1);
     }
 }
@@ -67,8 +67,8 @@ impl winit::application::ApplicationHandler for Application {
         }
 
         let title = match &self.editor.source {
-            Some(path) => format!("zedlite — {path}"),
-            None => "zedlite".to_string(),
+            Some(path) => format!("lighted — {path}"),
+            None => "lighted".to_string(),
         };
         let attributes = Window::default_attributes()
             .with_inner_size(LogicalSize::new(900.0, 620.0))
