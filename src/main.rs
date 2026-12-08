@@ -1,4 +1,4 @@
-//! zedlite — Phase 1 spike: a native, GPU-rendered editor foundation in Rust.
+//! zedlite — Phase 2: a native, GPU-rendered editor foundation in Rust.
 //!
 //! Rendering pipeline (this file):
 //!
@@ -6,10 +6,10 @@
 //!   (cosmic-text shaping ─► swash rasterization ─► etagere glyph atlas)
 //!   ─► one instanced draw call for all text.
 //!
-//! The text cursor is drawn with a tiny dedicated pipeline to demonstrate
-//! rendering geometry that isn't text.
-//!
-//! See README.md for what's intentionally stubbed and what comes next.
+//! Keyboard events move an `Editor` cursor/selection. Because the cursor and
+//! selection are expressed as cosmic-text `Cursor` positions, converting them to
+//! pixels for rendering is cheap: `buffer.cursor_position()` gives the caret
+//! location, and `LayoutRun::highlight()` gives the selection rectangles.
 
 mod editor;
 
@@ -25,14 +25,23 @@ use winit::{
     dpi::LogicalSize,
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, ModifiersState},
     window::Window,
 };
 
 /// Width of the cursor bar, in physical pixels.
 const CURSOR_WIDTH: f32 = 3.0;
 
+/// A rectangle drawn as two triangles: (x, y, w, h) in screen space, with a color.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct RectVertex {
+    pos: [f32; 2],
+    color: [f32; 4],
+}
+
 fn main() {
-    let path = std::env::args().nth(1);
+    let path = std::env::args().nth(1).map(std::path::PathBuf::from);
     let editor = Editor::load(path.as_deref());
 
     let event_loop = EventLoop::new().expect("failed to create event loop");
@@ -84,6 +93,30 @@ impl winit::application::ApplicationHandler for Application {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
+            WindowEvent::KeyboardInput {
+                event: key_event,
+                ..
+            } => {
+                if key_event.state == winit::event::ElementState::Pressed {
+                    if let winit::keyboard::PhysicalKey::Code(key_code) = key_event.physical_key {
+                        let changed = state.handle_key(
+                            &mut self.editor,
+                            key_code,
+                            key_event.text.map(|s| s.to_string()),
+                            state.modifiers,
+                        );
+                        if changed {
+                            state.sync_text_buffer(&self.editor);
+                            state.window.request_redraw();
+                        }
+                    }
+                }
+            }
+
+            WindowEvent::ModifiersChanged(modifiers) => {
+                state.modifiers = modifiers.state();
+            }
+
             WindowEvent::Resized(size) => {
                 if size.width == 0 || size.height == 0 {
                     return;
@@ -130,9 +163,22 @@ struct WindowState {
     text_buffer: Buffer,
 
     line_height: f32,
-    cursor_pipeline: wgpu::RenderPipeline,
-    cursor_bind_group: wgpu::BindGroup,
-    cursor_uniform_buffer: wgpu::Buffer,
+
+    /// Current cursor position (line, byte index), synced from the Editor.
+    cursor_line: usize,
+    cursor_index: usize,
+
+    /// Selection anchor position, synced from the Editor.
+    anchor_line: usize,
+    anchor_index: usize,
+
+    /// Current keyboard modifier state (Shift, Ctrl, etc.).
+    modifiers: winit::keyboard::ModifiersState,
+
+    rect_pipeline: wgpu::RenderPipeline,
+    rect_bind_group: wgpu::BindGroup,
+    rect_uniform_buffer: wgpu::Buffer,
+    rect_vertex_buffer: wgpu::Buffer,
 
     // The window must outlive the surface it backs, so it is kept last.
     window: Arc<Window>,
@@ -187,16 +233,16 @@ impl WindowState {
         let phys_h = (physical.height as f64 * scale_factor) as f32;
         text_buffer.set_size(Some(phys_w), Some(phys_h));
         text_buffer.set_text(
-            &editor.text,
+            &editor.text(),
             &Attrs::new().family(Family::Monospace),
             Shaping::Advanced,
             None,
         );
         text_buffer.shape_until_scroll(&mut font_system, false);
 
-        // --- cursor pipeline --------------------------------------------------
-        let (cursor_pipeline, cursor_bind_group, cursor_uniform_buffer) =
-            create_cursor_pipeline(&device, swapchain_format);
+        // --- rectangle pipeline (cursor + selection highlights) ----------------
+        let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
+            create_rect_pipeline(&device, swapchain_format);
 
         Self {
             instance,
@@ -212,11 +258,105 @@ impl WindowState {
             text_renderer,
             text_buffer,
             line_height: editor.line_height,
-            cursor_pipeline,
-            cursor_bind_group,
-            cursor_uniform_buffer,
+            cursor_line: editor.cursor.line,
+            cursor_index: editor.cursor.index,
+            anchor_line: editor.anchor.line,
+            anchor_index: editor.anchor.index,
+            modifiers: winit::keyboard::ModifiersState::empty(),
+            rect_pipeline,
+            rect_bind_group,
+            rect_uniform_buffer,
+            rect_vertex_buffer,
             window,
         }
+    }
+
+    /// Push the editor's current text into the cosmic-text buffer and re-shape.
+    fn sync_text_buffer(&mut self, editor: &Editor) {
+        self.text_buffer.set_text(
+            &editor.text(),
+            &Attrs::new().family(Family::Monospace),
+            Shaping::Advanced,
+            None,
+        );
+        self.text_buffer.shape_until_scroll(&mut self.font_system, false);
+
+        // Sync cursor/anchor positions for rendering.
+        self.cursor_line = editor.cursor.line;
+        self.cursor_index = editor.cursor.index;
+        self.anchor_line = editor.anchor.line;
+        self.anchor_index = editor.anchor.index;
+    }
+
+    /// Route a key press to the editor. Returns true if the editor changed.
+    fn handle_key(
+        &mut self,
+        editor: &mut Editor,
+        key: KeyCode,
+        text: Option<String>,
+        modifiers: ModifiersState,
+    ) -> bool {
+        // Shift is the conventional modifier for extending a selection.
+        let extend = modifiers.shift_key();
+
+        match key {
+            // Printable text -> insert it.
+            _ if text.is_some() => {
+                if let Some(s) = text {
+                    editor.insert_text(&s, extend);
+                }
+                true
+            }
+
+            KeyCode::Enter => {
+                editor.insert_newline(extend);
+                true
+            }
+            KeyCode::Backspace => {
+                editor.backspace(extend);
+                true
+            }
+            KeyCode::Delete => {
+                editor.delete_forward(extend);
+                true
+            }
+
+            // Movement keys map to cosmic-text Motion via cursor_motion.
+            KeyCode::ArrowLeft => self.motion(editor, glyphon::cosmic_text::Motion::Left, extend),
+            KeyCode::ArrowRight => {
+                self.motion(editor, glyphon::cosmic_text::Motion::Right, extend)
+            }
+            KeyCode::ArrowUp => self.motion(editor, glyphon::cosmic_text::Motion::Up, extend),
+            KeyCode::ArrowDown => self.motion(editor, glyphon::cosmic_text::Motion::Down, extend),
+            KeyCode::Home => self.motion(editor, glyphon::cosmic_text::Motion::Home, extend),
+            KeyCode::End => self.motion(editor, glyphon::cosmic_text::Motion::End, extend),
+            KeyCode::PageUp => self.motion(editor, glyphon::cosmic_text::Motion::PageUp, extend),
+            KeyCode::PageDown => {
+                self.motion(editor, glyphon::cosmic_text::Motion::PageDown, extend)
+            }
+
+            _ => false,
+        }
+    }
+
+    /// Move the cursor by a cosmic-text motion. If `extend` is false, any
+    /// selection is collapsed (anchor follows the cursor).
+    fn motion(
+        &mut self,
+        editor: &mut Editor,
+        motion: glyphon::cosmic_text::Motion,
+        extend: bool,
+    ) -> bool {
+        let Some((new_cursor, _)) =
+            self.text_buffer.cursor_motion(&mut self.font_system, editor.cursor, None, motion)
+        else {
+            return false;
+        };
+        editor.cursor = new_cursor;
+        if !extend {
+            editor.anchor = editor.cursor;
+        }
+        true
     }
 
     fn render(&mut self) {
@@ -255,10 +395,42 @@ impl WindowState {
             )
             .expect("failed to prepare text");
 
-        // Upload this frame's cursor uniforms into the uniform buffer.
-        let cursor_uniforms = CursorUniforms {
-            rect: [PADDING, PADDING, CURSOR_WIDTH, self.line_height],
-            color: [1.0, 1.0, 1.0, 1.0],
+        // Compute the cursor rectangle and selection highlights from the
+        // current text layout. Both live in the same coordinate space as the
+        // glyphon TextArea (PADDING + buffer coordinates).
+        let cursor_rect = self
+            .text_buffer
+            .cursor_position(&glyphon::Cursor::new(self.cursor_line, self.cursor_index))
+            .unwrap_or((0.0, 0.0));
+
+        // Selection spans: collect the (x_left, x_width) rectangles for the
+        // selected region, one set per line it spans.
+        let selection_rects = self.selection_rects();
+
+        // Build the vertex buffer: selection rects first (behind text),
+        // then the cursor rect (in front of text).
+        let mut vertices = Vec::with_capacity((selection_rects.len() + 1) * 6);
+        for (x, y, w, h) in &selection_rects {
+            push_rect(&mut vertices, *x, *y, *w, *h, [0.23, 0.38, 0.7, 0.6]);
+        }
+        push_rect(
+            &mut vertices,
+            PADDING + cursor_rect.0,
+            PADDING + cursor_rect.1,
+            CURSOR_WIDTH,
+            self.line_height,
+            [1.0, 1.0, 1.0, 1.0],
+        );
+
+        // Upload vertices to the GPU.
+        self.queue.write_buffer(
+            &self.rect_vertex_buffer,
+            0,
+            bytemuck::cast_slice(&vertices),
+        );
+
+        // Upload viewport uniforms.
+        let viewport_uniforms = RectUniforms {
             viewport: [
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
@@ -266,9 +438,9 @@ impl WindowState {
             pad: [0.0, 0.0],
         };
         self.queue.write_buffer(
-            &self.cursor_uniform_buffer,
+            &self.rect_uniform_buffer,
             0,
-            bytemuck::bytes_of(&cursor_uniforms),
+            bytemuck::bytes_of(&viewport_uniforms),
         );
 
         // Acquire the next swapchain image.
@@ -327,87 +499,122 @@ impl WindowState {
                 multiview_mask: None,
             });
 
-            // 1) The text, via glyphon.
+            // 1) Selection highlights + cursor (behind and in front of text).
+            //    Drawn as a batched vertex buffer: selection rects first,
+            //    then the cursor rect on top.
+            pass.set_pipeline(&self.rect_pipeline);
+            pass.set_bind_group(0, &self.rect_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
+            pass.draw(0..(vertices.len() as u32), 0..1);
+
+            // 2) The text, via glyphon.
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .expect("failed to render text");
-
-            // 2) The cursor, via a dedicated solid-rectangle pipeline.
-            pass.set_pipeline(&self.cursor_pipeline);
-            pass.set_bind_group(0, &self.cursor_bind_group, &[]);
-            pass.draw(0..6, 0..1);
         }
 
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
         self.atlas.trim();
     }
+
+    /// Compute selection highlight rectangles in screen space. Each entry is
+    /// (x, y, w, h) in physical pixels. Returns empty if there is no selection.
+    fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        let anchor = glyphon::Cursor::new(self.anchor_line, self.anchor_index);
+        let head = glyphon::Cursor::new(self.cursor_line, self.cursor_index);
+        // highlight() is symmetric; it yields (x_left, x_width) per line.
+        let mut rects = Vec::new();
+        for run in self.text_buffer.layout_runs() {
+            for (x_left, x_width) in run.highlight(anchor, head) {
+                if x_width <= 0.0 {
+                    continue;
+                }
+                // run.line_top is relative to the buffer origin; add PADDING.
+                rects.push((PADDING + x_left, PADDING + run.line_top, x_width, self.line_height));
+            }
+        }
+        rects
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Cursor pipeline: draws one solid rectangle (the text caret).
+// Rectangle pipeline: draws solid rectangles (cursor + selection highlights).
 // ---------------------------------------------------------------------------
 
-const CURSOR_SHADER: &str = r#"
-struct Cursor {
-    rect: vec4<f32>,     // x, y, width, height in physical pixels
-    color: vec4<f32>,
-    viewport: vec2<f32>, // surface width, height in physical pixels
-    pad: vec2<f32>,
-};
+/// Append a rectangle (as two triangles) to the vertex buffer.
+fn push_rect(vertices: &mut Vec<RectVertex>, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+    // Two triangles: (0,0)-(1,0)-(0,1) and (0,1)-(1,0)-(1,1), scaled to (w,h).
+    vertices.extend_from_slice(&[
+        RectVertex { pos: [x, y], color },
+        RectVertex { pos: [x + w, y], color },
+        RectVertex { pos: [x, y + h], color },
+        RectVertex { pos: [x, y + h], color },
+        RectVertex { pos: [x + w, y], color },
+        RectVertex { pos: [x + w, y + h], color },
+    ]);
+}
 
-@group(0) @binding(0) var<uniform> cursor: Cursor;
+const RECT_SHADER: &str = r#"
+struct RectUniforms {
+    viewport: vec2<f32>,
+    pad: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: RectUniforms;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+}
 
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> @builtin(position) vec4<f32> {
-    // A unit quad expressed as two triangles; no vertex buffer required.
-    let corners = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(1.0, 1.0),
-    );
-    let c = corners[vertex_index];
-    let px = cursor.rect.x + c.x * cursor.rect.z;
-    let py = cursor.rect.y + c.y * cursor.rect.w;
+fn vs_main(
+    @location(0) pos: vec2<f32>,
+    @location(1) color: vec4<f32>,
+) -> VertexOutput {
+    var out: VertexOutput;
     // Map physical pixels -> clip space (y grows downward on screen).
-    let clip_x = px / cursor.viewport.x * 2.0 - 1.0;
-    let clip_y = 1.0 - py / cursor.viewport.y * 2.0;
-    return vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    let clip_x = pos.x / uniforms.viewport.x * 2.0 - 1.0;
+    let clip_y = 1.0 - pos.y / uniforms.viewport.y * 2.0;
+    out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.color = color;
+    return out;
 }
 
 @fragment
-fn fs_main() -> @location(0) vec4<f32> {
-    return cursor.color;
+fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> {
+    return color;
 }
 "#;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct CursorUniforms {
-    rect: [f32; 4],
-    color: [f32; 4],
+struct RectUniforms {
     viewport: [f32; 2],
     pad: [f32; 2],
 }
 
-fn create_cursor_pipeline(
+fn create_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-) -> (wgpu::RenderPipeline, wgpu::BindGroup, wgpu::Buffer) {
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::BindGroup,
+    wgpu::Buffer,
+    wgpu::Buffer,
+) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("cursor_shader"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(CURSOR_SHADER)),
+        label: Some("rect_shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(RECT_SHADER)),
     });
 
-    // One uniform-buffer binding holding the cursor rect/color/viewport.
+    // Bind group layout: uniform buffer for viewport, vertex buffer for rects.
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("cursor_bind_group_layout"),
+        label: Some("rect_bind_group_layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -418,20 +625,20 @@ fn create_cursor_pipeline(
     });
 
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("cursor_pipeline_layout"),
+        label: Some("rect_pipeline_layout"),
         bind_group_layouts: &[Some(&bind_group_layout)],
         immediate_size: 0,
     });
 
     let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("cursor_uniform_buffer"),
-        size: std::mem::size_of::<CursorUniforms>() as u64,
+        label: Some("rect_uniform_buffer"),
+        size: std::mem::size_of::<RectUniforms>() as u64,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("cursor_bind_group"),
+        label: Some("rect_bind_group"),
         layout: &bind_group_layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
@@ -439,13 +646,37 @@ fn create_cursor_pipeline(
         }],
     });
 
+    // Vertex buffer: dynamic, will be updated each frame with the rect vertices.
+    // Start with space for 100 rectangles (600 vertices); grow if needed.
+    let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rect_vertex_buffer"),
+        size: 600 * std::mem::size_of::<RectVertex>() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("cursor_pipeline"),
+        label: Some("rect_pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[],
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<RectVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        offset: 0,
+                        shader_location: 0,
+                        format: wgpu::VertexFormat::Float32x2,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 8,
+                        shader_location: 1,
+                        format: wgpu::VertexFormat::Float32x4,
+                    },
+                ],
+            })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -453,7 +684,7 @@ fn create_cursor_pipeline(
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -465,5 +696,5 @@ fn create_cursor_pipeline(
         cache: None,
     });
 
-    (pipeline, bind_group, uniform_buffer)
+    (pipeline, bind_group, uniform_buffer, vertex_buffer)
 }
