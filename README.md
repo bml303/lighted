@@ -42,11 +42,18 @@ cargo run -- path/to/file  # opens a file
 **Mouse controls:**
 - **Click** in the document to position the cursor
 - **Click a tab** to switch; **click the ×** on a tab to close it
+- **Click a sidebar entry** to open a file or enter a directory
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
+
+**File tree shortcuts:**
+- **Ctrl+B** — toggle the file-tree sidebar
+- **↑/↓** — move through the tree (while the sidebar is focused)
+- **Enter** — open the selected entry
+- **Esc** — return control to the editor (clicking in the document also works)
 
 A window opens with the text rendered in a monospace font on a dark background. The cursor is a white bar; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting (keywords, strings, comments, numbers, types). The tab bar at the top shows open documents; a `●` marks unsaved changes.
 
@@ -73,6 +80,7 @@ A window opens with the text rendered in a monospace font on a dark background. 
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
+- File tree: `Ctrl+B` toggles a sidebar listing a directory (dirs first, `..` to go up). Entries render as one pre-shaped cosmic-text line-buffer; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
 
 ### Per-frame render loop
 
@@ -91,7 +99,7 @@ Phase 3 is delivered in sub-phases:
 
 - ~~**Phase 3a — syntax highlighting**~~ ✅ done (tree-sitter, Rust grammar).
 - ~~**Phase 3b — tabs / multiple buffers**~~ ✅ done.
-- **Phase 3c — file tree sidebar.**
+- ~~**Phase 3c — file tree sidebar**~~ ✅ done.
 - **Phase 3d — LSP** (diagnostics first; completion/hover later).
 - **Phase 3e — git integration** (save, dirty markers, change gutter).
 - **Phase 4 — ecosystem:** plugins (WASM), embedded terminal, and optionally real-time collaboration.

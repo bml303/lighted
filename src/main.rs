@@ -52,6 +52,13 @@ const CLOSE_ZONE: f32 = 18.0;
 /// Font size for tab labels.
 const TAB_LABEL_FONT: f32 = 13.0;
 
+/// Width of the file-tree sidebar, in physical pixels.
+const SIDEBAR_WIDTH: f32 = 220.0;
+/// Font size for sidebar entries.
+const SIDEBAR_FONT: f32 = 14.0;
+/// Row height for sidebar entries (also the hit-test granularity).
+const SIDEBAR_LINE_HEIGHT: f32 = 20.0;
+
 /// A rectangle drawn as two triangles: (x, y, w, h) in screen space, with a color.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -66,6 +73,14 @@ struct TabHit {
     index: usize,
     x: f32,
     w: f32,
+}
+
+/// One row in the file-tree sidebar.
+#[derive(Clone)]
+struct SidebarEntry {
+    name: String,
+    path: std::path::PathBuf,
+    is_dir: bool,
 }
 
 /// Base text attributes: monospace, the default light-gray foreground.
@@ -178,6 +193,97 @@ impl Application {
         self.sync_active_tab();
     }
 
+    /// Ctrl+B: toggle the file-tree sidebar. First open lists the active
+    /// file's directory (or the cwd for untitled documents) and focuses it
+    /// (arrow keys then drive the tree until you click back into the doc).
+    fn toggle_sidebar(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        state.sidebar_open = !state.sidebar_open;
+        state.sidebar_focused = state.sidebar_open;
+        state.sidebar_selected = 0;
+        if state.sidebar_open && state.sidebar_root.is_none() {
+            let root = self
+                .editors[state.active]
+                .source
+                .as_deref()
+                .and_then(|p| {
+                    std::path::Path::new(p)
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                })
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            state.sidebar_root = Some(root);
+        }
+        if state.sidebar_open {
+            state.rebuild_sidebar();
+        }
+        state.reflow_text();
+        state.window.request_redraw();
+    }
+
+    /// Keyboard navigation while the sidebar is focused. Returns true if the
+    /// key was consumed. `Enter` opens the selected row.
+    fn sidebar_key(&mut self, key_code: KeyCode) -> bool {
+        let Some(state) = self.window_state.as_mut() else {
+            return false;
+        };
+        if !state.sidebar_open || !state.sidebar_focused {
+            return false;
+        }
+        match key_code {
+            KeyCode::ArrowUp => {
+                state.sidebar_selected = state.sidebar_selected.saturating_sub(1);
+            }
+            KeyCode::ArrowDown => {
+                let max = state.sidebar_entries.len().saturating_sub(1);
+                state.sidebar_selected = (state.sidebar_selected + 1).min(max);
+            }
+            KeyCode::Enter => {
+                let entry = state.sidebar_entries.get(state.sidebar_selected).cloned();
+                let Some(entry) = entry else {
+                    return false;
+                };
+                if entry.is_dir {
+                    state.sidebar_root = Some(entry.path);
+                    state.rebuild_sidebar();
+                    state.sidebar_selected = 0;
+                } else {
+                    // Hand control back to the editor and open the file.
+                    state.sidebar_focused = false;
+                    self.open_file(entry.path);
+                    return true;
+                }
+            }
+            // Escape (or clicking back into the doc) returns control to the editor.
+            KeyCode::Escape => state.sidebar_focused = false,
+            _ => return false,
+        }
+        state.window.request_redraw();
+        true
+    }
+
+    /// Open a file from the sidebar: switch to its tab if already open,
+    /// otherwise open it in a new tab.
+    fn open_file(&mut self, path: std::path::PathBuf) {
+        let path_str = path.to_string_lossy().to_string();
+        if let Some(idx) = self
+            .editors
+            .iter()
+            .position(|e| e.source.as_deref() == Some(path_str.as_str()))
+        {
+            self.activate_tab(idx);
+            return;
+        }
+        self.editors.push(Editor::load(Some(path.as_path())));
+        if let Some(state) = self.window_state.as_mut() {
+            state.active = self.editors.len() - 1;
+        }
+        self.sync_active_tab();
+    }
+
     /// Re-sync everything that depends on the active tab: highlighter language,
     /// text buffer, tab labels, window title. Called after any tab change.
     fn sync_active_tab(&mut self) {
@@ -212,9 +318,15 @@ impl Application {
             match key_code {
                 KeyCode::KeyN => self.new_tab(),
                 KeyCode::KeyW => self.close_tab(),
+                KeyCode::KeyB => self.toggle_sidebar(),
                 KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
                 _ => {}
             }
+            return;
+        }
+
+        // Sidebar navigation intercepts Up/Down/Enter while it's focused.
+        if self.sidebar_key(key_code) {
             return;
         }
 
@@ -258,10 +370,43 @@ impl Application {
             return;
         }
 
-        // 2. Document area: position the cursor via cosmic-text hit-testing.
+        // 2. Sidebar (when open): a row click opens a file or enters a dir.
+        let sidebar_click = self.window_state.as_ref().and_then(|s| {
+            if mx >= SIDEBAR_WIDTH {
+                return None;
+            }
+            s.sidebar_row_at(my).map(|row| s.sidebar_entries[row].clone())
+        });
+        if let Some(entry) = sidebar_click {
+            if let Some(s) = self.window_state.as_mut() {
+                s.sidebar_focused = true;
+                s.sidebar_selected = s
+                    .sidebar_entries
+                    .iter()
+                    .position(|e| e.path == entry.path)
+                    .unwrap_or(0);
+            }
+            if entry.is_dir {
+                if let Some(s) = self.window_state.as_mut() {
+                    s.sidebar_root = Some(entry.path);
+                    s.rebuild_sidebar();
+                    s.sidebar_selected = 0;
+                    s.window.request_redraw();
+                }
+            } else {
+                self.open_file(entry.path);
+                if let Some(s) = self.window_state.as_mut() {
+                    s.window.request_redraw();
+                }
+            }
+            return;
+        }
+
+        // 3. Document area: position the cursor via cosmic-text hit-testing.
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
+        state.sidebar_focused = false;
         let (ox, oy) = state.text_origin();
         if let Some(cursor) = state.text_buffer.hit(mx - ox, my - oy) {
             let editor = &mut self.editors[state.active];
@@ -343,12 +488,7 @@ impl winit::application::ApplicationHandler for Application {
                     .configure(&state.device, &state.surface_config);
 
                 // Re-flow the text for the new physical size.
-                let w = size.width as f64 * state.scale_factor;
-                let h = size.height as f64 * state.scale_factor;
-                state.text_buffer.set_size(Some(w as f32), Some(h as f32));
-                state
-                    .text_buffer
-                    .shape_until_scroll(&mut state.font_system, false);
+                state.reflow_text();
 
                 state.window.request_redraw();
             }
@@ -370,7 +510,6 @@ struct WindowState {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    scale_factor: f64,
 
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -386,6 +525,19 @@ struct WindowState {
 
     /// Index of the active tab (into `Application::editors`).
     active: usize,
+
+    /// File-tree sidebar state (Phase 3c).
+    sidebar_open: bool,
+    /// True while arrow keys / Enter drive the sidebar instead of the document.
+    sidebar_focused: bool,
+    /// Currently highlighted row (when the sidebar is focused).
+    sidebar_selected: usize,
+    /// Directory currently listed in the sidebar.
+    sidebar_root: Option<std::path::PathBuf>,
+    /// Rows currently listed (dirs first, then files; ".." leads).
+    sidebar_entries: Vec<SidebarEntry>,
+    /// Pre-shaped text buffer for the sidebar rows (one line per entry).
+    sidebar_buffer: Buffer,
 
     /// One cosmic-text Buffer per tab, holding that tab's label.
     tab_buffers: Vec<Buffer>,
@@ -478,6 +630,10 @@ impl WindowState {
         );
         text_buffer.shape_until_scroll(&mut font_system, false);
 
+        // Sidebar text buffer (empty until the sidebar is opened).
+        let sidebar_buffer =
+            Buffer::new(&mut font_system, Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT));
+
         // --- rectangle pipeline (tab bar, selections, cursor) ------------------
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
             create_rect_pipeline(&device, swapchain_format);
@@ -488,7 +644,6 @@ impl WindowState {
             queue,
             surface,
             surface_config,
-            scale_factor,
             font_system,
             swash_cache,
             viewport,
@@ -498,6 +653,12 @@ impl WindowState {
             highlighter,
             line_height: editor.line_height,
             active: 0,
+            sidebar_open: false,
+            sidebar_focused: false,
+            sidebar_selected: 0,
+            sidebar_root: None,
+            sidebar_entries: Vec::new(),
+            sidebar_buffer,
             tab_buffers: Vec::new(),
             tab_widths: Vec::new(),
             tab_hit_rects: Vec::new(),
@@ -516,9 +677,94 @@ impl WindowState {
     }
 
     /// Top-left corner of the document text area, in physical pixels.
-    /// (Phase 3c will shift x when the sidebar is open.)
+    /// Shifted right when the sidebar is open.
     fn text_origin(&self) -> (f32, f32) {
-        (PADDING, TAB_BAR_HEIGHT + PADDING)
+        let sx = if self.sidebar_open { SIDEBAR_WIDTH } else { 0.0 };
+        (sx + PADDING, TAB_BAR_HEIGHT + PADDING)
+    }
+
+    /// Re-flow the document text for the current available size (window
+    /// resize, sidebar toggle). Sizes are in physical pixels, matching the
+    /// glyphon TextArea placement 1:1.
+    fn reflow_text(&mut self) {
+        let (ox, _) = self.text_origin();
+        let w = (self.surface_config.width as f32 - ox).max(1.0);
+        let h = self.surface_config.height as f32;
+        self.text_buffer.set_size(Some(w), Some(h));
+        self.text_buffer.shape_until_scroll(&mut self.font_system, false);
+    }
+
+    /// Which sidebar row (if any) is at screen y? Rows are SIDEBAR_LINE_HEIGHT
+    /// tall, starting just below the tab bar.
+    fn sidebar_row_at(&self, y: f32) -> Option<usize> {
+        if !self.sidebar_open {
+            return None;
+        }
+        let rel = y - TAB_BAR_HEIGHT - PADDING;
+        if rel < 0.0 {
+            return None;
+        }
+        let row = (rel / SIDEBAR_LINE_HEIGHT) as usize;
+        if row < self.sidebar_entries.len() {
+            Some(row)
+        } else {
+            None
+        }
+    }
+
+    /// (Re)list `sidebar_root` in the sidebar: read the directory, sort
+    /// (dirs first, ".." leading), and re-shape the sidebar text buffer.
+    fn rebuild_sidebar(&mut self) {
+        let mut entries: Vec<SidebarEntry> = Vec::new();
+        if let Some(root) = self.sidebar_root.as_ref() {
+            if let Some(parent) = root.parent() {
+                entries.push(SidebarEntry {
+                    name: "..".to_string(),
+                    path: parent.to_path_buf(),
+                    is_dir: true,
+                });
+            }
+            if let Ok(rd) = std::fs::read_dir(root) {
+                for entry in rd.flatten() {
+                    let path = entry.path();
+                    entries.push(SidebarEntry {
+                        name: entry.file_name().to_string_lossy().to_string(),
+                        is_dir: path.is_dir(),
+                        path,
+                    });
+                }
+            }
+        }
+        // Sort: ".." first, then directories, then files; case-insensitive by name.
+        let rank = |e: &SidebarEntry| if e.name == ".." { 0 } else if e.is_dir { 1 } else { 2 };
+        entries.sort_by(|a, b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        self.sidebar_entries = entries;
+
+        // Rebuild the shaped text buffer: one line per entry.
+        let text: String = self
+            .sidebar_entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut buf = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT),
+        );
+        buf.set_size(Some(SIDEBAR_WIDTH - 2.0 * PADDING), None);
+        buf.set_text(
+            &text,
+            &Attrs::new().family(Family::Monospace),
+            Shaping::Advanced,
+            None,
+        );
+        buf.shape_until_scroll(&mut self.font_system, false);
+        self.sidebar_buffer = buf;
     }
 
     /// Push the editor's current text into the cosmic-text buffer and re-shape.
@@ -716,6 +962,20 @@ impl WindowState {
             });
         }
 
+        // Sidebar rows (when the sidebar is open): one text area below the
+        // tab bar, positioned to match `sidebar_row_at`'s hit-test math.
+        if self.sidebar_open {
+            areas.push(TextArea {
+                buffer: &self.sidebar_buffer,
+                left: PADDING,
+                top: TAB_BAR_HEIGHT + PADDING,
+                scale: 1.0,
+                bounds,
+                default_color: Color::rgb(0xB8, 0xB8, 0xB8),
+                custom_glyphs: &[],
+            });
+        }
+
         // Shape + rasterize any dirty glyphs into the atlas.
         self.text_renderer
             .prepare(
@@ -760,6 +1020,38 @@ impl WindowState {
             1.0,
             [0.22, 0.22, 0.26, 1.0],
         );
+
+        // Sidebar background + separator (when open).
+        if self.sidebar_open {
+            push_rect(
+                &mut vertices,
+                0.0,
+                TAB_BAR_HEIGHT,
+                SIDEBAR_WIDTH,
+                self.surface_config.height as f32 - TAB_BAR_HEIGHT,
+                [0.09, 0.09, 0.11, 1.0],
+            );
+            push_rect(
+                &mut vertices,
+                SIDEBAR_WIDTH - 1.0,
+                TAB_BAR_HEIGHT,
+                1.0,
+                self.surface_config.height as f32 - TAB_BAR_HEIGHT,
+                [0.22, 0.22, 0.26, 1.0],
+            );
+            // Highlight the selected row while the sidebar is focused.
+            if self.sidebar_focused && self.sidebar_selected < self.sidebar_entries.len() {
+                let ry = TAB_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
+                push_rect(
+                    &mut vertices,
+                    0.0,
+                    ry,
+                    SIDEBAR_WIDTH,
+                    SIDEBAR_LINE_HEIGHT,
+                    [0.23, 0.38, 0.7, 0.5],
+                );
+            }
+        }
 
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
