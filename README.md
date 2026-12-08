@@ -2,7 +2,7 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
-**Current state: Phase 5b.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers and indentation.
+**Current state: Phase 5d.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find in file, and Open / Save As dialogs.
 
 ## The stack
 
@@ -17,6 +17,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 | Glyph atlas        | `etagere` (via glyphon)        | packs glyphs into a texture |
 | Cursor + selection | batched wgpu vertex buffer     | solid rectangles (non-text geometry) |
 | Clipboard          | `arboard`                      | system copy / cut / paste |
+| File dialogs       | `rfd`                          | native open / save dialogs (XDG portal) |
 
 `glyphon` does the heavy lifting (shape → rasterize → atlas → one instanced draw
 call). The cursor and selection highlights are drawn with a dedicated pipeline
@@ -29,6 +30,7 @@ text: tree-sitter emits colored byte-range spans, which become cosmic-text
 ```sh
 cargo run                  # shows a welcome message
 cargo run -- path/to/file  # opens a file
+cargo run -- path/to/dir   # opens a folder in the file tree
 ```
 
 **Keyboard controls:**
@@ -56,14 +58,24 @@ cargo run -- path/to/file  # opens a file
 - **Shift+Tab** — outdent the selected lines (or the cursor's line)
 - **Enter** — new line, keeping the current indentation (one level deeper after `{`, `(` or `[`)
 
+**Find in file:**
+- **Ctrl+F** — open the find bar (shown in the status bar); a single-line selection becomes the query
+- **Enter / Shift+Enter** or **F3 / Shift+F3** — next / previous match
+- **Esc** — close the find bar; clicking into the document keeps it open and returns typing to the document
+- Lowercase queries ignore case; a query with an uppercase letter matches exactly
+
+**File shortcuts:**
+- **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
+- **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
+
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
 
 **Menu bar:**
-- **File** — New Tab / Save / Close Tab / Quit (`Ctrl+Q`)
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All
+- **File** — New Tab / Open File… / Open Folder… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find
 - **View** — Toggle Sidebar
 - **Esc** — close an open menu
 
@@ -72,9 +84,6 @@ cargo run -- path/to/file  # opens a file
 - **↑/↓** — move through the tree (while the sidebar is focused)
 - **Enter** — open the selected entry
 - **Esc** — return control to the editor (clicking in the document also works)
-
-**Git shortcuts:**
-- **Ctrl+S** — save the active document (clears the `●` dirty marker)
 
 A window opens with the text rendered in a monospace font, colored by whichever theme is active — a Zed theme JSON is picked up automatically if Zed is installed (see *Theming* below). The cursor is a bar in the theme's foreground color; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting driven by a real `.scm` query. The tab bar at the top shows open documents; a `●` marks unsaved changes. When `rust-analyzer` is installed, opening a `.rs` file also starts a language server: errors/warnings appear as colored underlines, and the message under the cursor shows in the status bar at the bottom.
 
@@ -85,6 +94,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
 - `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
+- `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing.
 - `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
 
@@ -122,7 +132,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 **Git integration** (`git.rs` + `main.rs`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
-- **Save**: `Ctrl+S` writes the document to its file and clears the dirty flag (untitled documents have nowhere to save yet — a save dialog is a Phase 4 item).
+- **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog.
 - **File tree**: entries are colored by git state — untracked = green, modified/added/renamed = amber, clean = gray (via `set_rich_text` spans).
 - **Change gutter**: an amber bar marks every line of the active file that differs from HEAD, recomputed on tab switch and after save.
 
@@ -174,8 +184,15 @@ Phase 3 is delivered in sub-phases:
   stay aligned; the cursor's line is highlighted), auto-indent on Enter
   (including the `{|}` three-line split), and Tab / Shift+Tab indent and
   outdent. Indentation is 4 spaces, or tabs when the file already uses them.
-- **Phase 5 — daily-driver basics (next):** find in file, Save As / Open dialogs, and an
-  unsaved-changes guard.
+- ~~**Phase 5c — find in file**~~ ✅ done: `Ctrl+F` find bar in the status
+  bar, incremental smart-case search, all matches highlighted, next/previous
+  with wrap-around and an "n of m" counter (`src/find.rs`).
+- ~~**Phase 5d — opening and saving**~~ ✅ done: native Open File / Open
+  Folder / Save As dialogs (`rfd`, run off the UI thread), `lighted <folder>`
+  on the command line, and a minimum window size.
+- **Phase 5 — daily-driver basics (next):** replace, an unsaved-changes
+  guard, and an error/notification area (save failures currently only go
+  to stderr).
 - **Phase 6 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 

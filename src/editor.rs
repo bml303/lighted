@@ -39,6 +39,10 @@ pub struct Editor {
     /// `cursor`, there is an active selection.
     pub anchor: Cursor,
 
+    /// Unique for the lifetime of the process. Lets asynchronous results (a
+    /// Save As dialog) find their document again even if tabs were opened,
+    /// closed or switched in the meantime.
+    pub id: u64,
     /// The source file this editor loaded, if any.
     pub source: Option<String>,
 
@@ -66,6 +70,12 @@ pub struct Editor {
 
 /// Maximum number of undo entries kept per document.
 const UNDO_LIMIT: usize = 500;
+
+/// Allocate the next `Editor::id`.
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl Editor {
     /// Load a file or create an empty editor with a welcome message.
@@ -102,6 +112,7 @@ impl Editor {
             lines,
             cursor: Cursor::new(0, 0),
             anchor: Cursor::new(0, 0),
+            id: next_id(),
             source,
             dirty: false,
             diagnostics: Vec::new(),
@@ -118,6 +129,7 @@ impl Editor {
             lines: vec![String::new()],
             cursor: Cursor::new(0, 0),
             anchor: Cursor::new(0, 0),
+            id: next_id(),
             source: None,
             dirty: false,
             diagnostics: Vec::new(),
@@ -157,6 +169,20 @@ impl Editor {
     /// Get the full document text, with newline separators.
     pub fn text(&self) -> String {
         self.lines.join("\n")
+    }
+
+    /// Write the document to `path` (lines joined with `\n`, ending with a
+    /// final newline), then adopt `path` as the source and clear the dirty
+    /// flag. On error nothing about the editor changes.
+    pub fn save_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut text = self.text();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        fs::write(path, text)?;
+        self.source = Some(path.display().to_string());
+        self.dirty = false;
+        Ok(())
     }
 
     // --- undo / redo ----------------------------------------------------------
@@ -1012,5 +1038,27 @@ mod tests {
         assert!(e.outdent());
         assert_eq!(e.lines(), &["x"]);
         assert_eq!(e.cursor.index, 1);
+    }
+
+    #[test]
+    fn save_to_writes_final_newline_and_adopts_path() {
+        let dir = std::env::temp_dir().join(format!("lighted-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("save_to.txt");
+        let mut e = Editor::new_empty();
+        e.paste("one\ntwo");
+        assert!(e.dirty);
+        e.save_to(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        assert!(!e.dirty);
+        assert_eq!(e.source.as_deref(), Some(path.to_string_lossy().as_ref()));
+        // Round trip: loading it back yields the same lines.
+        assert_eq!(Editor::load(Some(&path)).lines(), e.lines());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn editors_get_distinct_ids() {
+        assert_ne!(Editor::new_empty().id, Editor::new_empty().id);
     }
 }
