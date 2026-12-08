@@ -1,0 +1,320 @@
+//! A minimal LSP (Language Server Protocol) client — Phase 3d.
+//!
+//! The wire protocol is deceptively simple: newline-delimited JSON-RPC 2.0
+//! messages, each prefixed with a `Content-Length: N\r\n\r\n` header. This
+//! module implements just enough of it to run `rust-analyzer`:
+//!
+//!   1. `initialize` / `initialized` handshake (done synchronously at spawn,
+//!      since the UI hasn't started yet),
+//!   2. `textDocument/didOpen` + `textDocument/didChange` notifications when
+//!      the user opens/edits a file (full-sync: we send the whole text),
+//!   3. `textDocument/publishDiagnostics` notifications flowing back, drained
+//!      by the UI on a wake-up event and rendered as underlines.
+//!
+//! Design notes (educational):
+//! - No async runtime. A single reader *thread* owns the server's stdout and
+//!   forwards parsed messages through an `mpsc` channel; the UI drains it.
+//! - Writes go straight to the child's stdin from the UI thread (blocking,
+//!   but our messages are tiny, so this never matters in practice).
+//! - `Drop` kills the server, so closing lighted never leaves a zombie.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use serde_json::{Value, json};
+
+/// One diagnostic as published by the server, in editor coordinates.
+///
+/// LSP positions are 0-based line + UTF-16 code-unit offsets; lighted's
+/// editor uses UTF-8 byte offsets, so the conversion happens in main.rs.
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub start_line: usize,
+    pub start_char: usize,
+    pub end_line: usize,
+    pub end_char: usize,
+    /// 1 = error, 2 = warning, 3 = info, 4 = hint.
+    pub severity: u8,
+    pub message: String,
+}
+
+/// A spawned language server, speaking JSON-RPC over its stdio pipes.
+pub struct LspClient {
+    child: Child,
+    writer: std::process::ChildStdin,
+    /// Incoming messages from the reader thread. `Err`/disconnected means
+    /// the server exited (EOF on stdout closes the sender).
+    rx: Receiver<Value>,
+    /// Sender kept alive so the reader thread's channel stays open.
+    _tx: Sender<Value>,
+    next_id: i64,
+}
+
+impl LspClient {
+    /// Spawn `program` and perform the initialize handshake.
+    /// `wake` is called after every inbound message — the UI uses it to wake
+    /// the event loop (winit proxy) so async diagnostics trigger a redraw.
+    /// Returns `None` if the program can't be started (e.g. not installed).
+    pub fn spawn<F>(program: &str, root_uri: &str, wake: F) -> Option<LspClient>
+    where
+        F: Fn() + Send + 'static,
+    {
+        let mut child = Command::new(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let writer = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+
+        // Reader thread: framing loop -> channel -> wake the UI.
+        let (tx, rx) = mpsc::channel();
+        let tx_thread = tx.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            while let Some(msg) = read_message(&mut reader) {
+                if tx_thread.send(msg).is_err() {
+                    break; // UI went away
+                }
+                wake();
+            }
+        });
+
+        let mut client = LspClient {
+            child,
+            writer,
+            rx,
+            _tx: tx,
+            next_id: 1,
+        };
+        client.initialize(root_uri).ok()?;
+        Some(client)
+    }
+
+    /// The `initialize` request + `initialized` notification. Blocking on
+    /// purpose: this runs before the render loop starts, and servers answer
+    /// quickly (rust-analyzer's heavy indexing happens afterwards, in the
+    /// background, while we keep rendering).
+    fn initialize(&mut self, root_uri: &str) -> Result<(), String> {
+        let params = json!({
+            "processId": std::process::id(),
+            "rootUri": root_uri,
+            "capabilities": {
+                "textDocument": {
+                    "publishDiagnostics": { "relatedInformation": true }
+                }
+            },
+        });
+        self.request("initialize", params)?;
+        self.notify("initialized", json!({})).ok();
+        Ok(())
+    }
+
+    /// Send a document to the server (full sync).
+    pub fn did_open(&mut self, uri: &str, language_id: &str, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": language_id,
+                    "version": 1,
+                    "text": text,
+                }
+            }),
+        )
+        .ok();
+    }
+
+    /// Full-text change notification. `version` must increase monotonically.
+    pub fn did_change(&mut self, uri: &str, version: i64, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": version },
+                "contentChanges": [{ "text": text }],
+            }),
+        )
+        .ok();
+    }
+
+    /// Forget a document (called when its tab closes).
+    pub fn did_close(&mut self, uri: &str) {
+        self.notify(
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .ok();
+    }
+
+    /// Non-blocking drain of everything the server has sent so far.
+    pub fn drain(&mut self) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(msg) = self.rx.try_recv() {
+            out.push(msg);
+        }
+        out
+    }
+
+    /// Send a JSON-RPC request and block until the matching response.
+    /// Only used for `initialize`; the UI loop never blocks on requests.
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+
+        // Skip notifications until the response with our id arrives.
+        // (recv with a timeout guard so a confused server can't hang us.)
+        loop {
+            let msg = match self.rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(m) => m,
+                Err(_) => return Err("server did not answer initialize".into()),
+            };
+            if msg.get("id").and_then(Value::as_i64) == Some(id) {
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    /// Send a fire-and-forget notification.
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+    }
+
+    /// Frame + write one message.
+    fn send(&mut self, msg: &Value) -> Result<(), String> {
+        let body = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        write!(self.writer, "Content-Length: {}\r\n\r\n", body.len())
+            .and_then(|_| self.writer.write_all(&body))
+            .and_then(|_| self.writer.flush())
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for LspClient {
+    fn drop(&mut self) {
+        // Best-effort polite shutdown, then make sure the process is gone.
+        let _ = self.notify("exit", json!({}));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Read one framed JSON-RPC message from the server's stdout.
+/// Returns `None` at EOF (server exited) or on malformed input.
+fn read_message(reader: &mut BufReader<impl Read>) -> Option<Value> {
+    // Headers: read lines until the empty separator line.
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None; // EOF
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(value) = trimmed
+            .strip_prefix("Content-Length:")
+            .or_else(|| trimmed.strip_prefix("content-length:"))
+        {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    let mut buf = vec![0u8; length?];
+    reader.read_exact(&mut buf).ok()?;
+    serde_json::from_slice(&buf).ok()
+}
+
+/// Parse a `publishDiagnostics` notification's params into `Diagnostic`s.
+pub fn parse_diagnostics(params: &Value) -> Vec<Diagnostic> {
+    params["diagnostics"]
+        .as_array()
+        .map(|diags| {
+            diags
+                .iter()
+                .filter_map(|d| {
+                    Some(Diagnostic {
+                        start_line: d["range"]["start"]["line"].as_u64()? as usize,
+                        start_char: d["range"]["start"]["character"].as_u64()? as usize,
+                        end_line: d["range"]["end"]["line"].as_u64()? as usize,
+                        end_char: d["range"]["end"]["character"].as_u64()? as usize,
+                        severity: d["severity"].as_u64().unwrap_or(1) as u8,
+                        message: d["message"].as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Convert a filesystem path to a `file://` URI (LSP's document identifier).
+pub fn path_to_uri(path: &std::path::Path) -> String {
+    let absolute = std::path::PathBuf::from(format!("/{}", path.display()))
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf());
+    format!("file://{}", absolute.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn reads_a_framed_message() {
+        let body = r#"{"jsonrpc":"2.0","id":1}"#;
+        let raw = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        let mut reader = BufReader::new(Cursor::new(raw.as_bytes()));
+        let msg = read_message(&mut reader).expect("message");
+        assert_eq!(msg["id"], 1);
+    }
+
+    #[test]
+    fn two_messages_back_to_back() {
+        let m1 = r#"{"a":1}"#;
+        let m2 = r#"{"b":22}"#;
+        let raw = format!(
+            "Content-Length: {}\r\n\r\n{}\
+             Content-Length: {}\r\n\r\n{}",
+            m1.len(),
+            m1,
+            m2.len(),
+            m2
+        );
+        let mut reader = BufReader::new(Cursor::new(raw.into_bytes()));
+        assert_eq!(read_message(&mut reader).unwrap()["a"], 1);
+        assert_eq!(read_message(&mut reader).unwrap()["b"], 22);
+        assert!(read_message(&mut reader).is_none()); // EOF
+    }
+
+    #[test]
+    fn parses_publish_diagnostics_payload() {
+        let params = json!({
+            "uri": "file:///tmp/x.rs",
+            "diagnostics": [{
+                "range": {
+                    "start": {"line": 3, "character": 4},
+                    "end": {"line": 3, "character": 9}
+                },
+                "severity": 1,
+                "message": "unused variable"
+            }]
+        });
+        let diags = parse_diagnostics(&params);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].start_line, 3);
+        assert_eq!(diags[0].start_char, 4);
+        assert_eq!(diags[0].severity, 1);
+        assert_eq!(diags[0].message, "unused variable");
+    }
+
+    #[test]
+    fn uri_from_path_has_file_scheme() {
+        let uri = path_to_uri(std::path::Path::new("/tmp/example.rs"));
+        assert!(uri.starts_with("file://"), "got {uri}");
+        assert!(uri.ends_with("example.rs"));
+    }
+}

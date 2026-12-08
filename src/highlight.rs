@@ -110,17 +110,29 @@ fn walk(node: Node, spans: &mut Vec<Span>) {
 
     match kind {
         "line_comment" | "block_comment" => {
-            spans.push(Span { range: node.start_byte()..node.end_byte(), color: COMMENT });
+            spans.push(Span {
+                range: node.start_byte()..node.end_byte(),
+                color: COMMENT,
+            });
             // Don't descend: comment internals are token noise.
         }
         "string_literal" | "char_literal" => {
-            spans.push(Span { range: node.start_byte()..node.end_byte(), color: STRING });
+            spans.push(Span {
+                range: node.start_byte()..node.end_byte(),
+                color: STRING,
+            });
         }
         "integer_literal" | "float_literal" => {
-            spans.push(Span { range: node.start_byte()..node.end_byte(), color: NUMBER });
+            spans.push(Span {
+                range: node.start_byte()..node.end_byte(),
+                color: NUMBER,
+            });
         }
         "type_identifier" | "generic_type" => {
-            spans.push(Span { range: node.start_byte()..node.end_byte(), color: TYPE });
+            spans.push(Span {
+                range: node.start_byte()..node.end_byte(),
+                color: TYPE,
+            });
             recurse(node, spans);
         }
         _ => {
@@ -134,7 +146,7 @@ fn walk(node: Node, spans: &mut Vec<Span>) {
 /// Walk all children of a node.
 fn recurse(node: Node, spans: &mut Vec<Span>) {
     for i in 0..node.child_count() {
-        if let Some(child) = node.child(i as u32) {
+        if let Some(child) = node.child(i) {
             walk(child, spans);
         }
     }
@@ -181,4 +193,3 @@ mod tests {
         assert!(h.highlight("fn main() {}").is_empty());
     }
 }
-

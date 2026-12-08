@@ -837,6 +837,7 @@ dependencies = [
  "bytemuck",
  "glyphon",
  "pollster",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-rust",
  "wgpu",

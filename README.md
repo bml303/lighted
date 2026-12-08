@@ -55,13 +55,14 @@ cargo run -- path/to/file  # opens a file
 - **Enter** — open the selected entry
 - **Esc** — return control to the editor (clicking in the document also works)
 
-A window opens with the text rendered in a monospace font on a dark background. The cursor is a white bar; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting (keywords, strings, comments, numbers, types). The tab bar at the top shows open documents; a `●` marks unsaved changes.
+A window opens with the text rendered in a monospace font on a dark background. The cursor is a white bar; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting (keywords, strings, comments, numbers, types). The tab bar at the top shows open documents; a `●` marks unsaved changes. When `rust-analyzer` is installed, opening a `.rs` file also starts a language server: errors/warnings appear as colored underlines, and the message under the cursor shows in the status bar at the bottom.
 
 ## Layout
 
 - `src/main.rs` — window, wgpu surface, event loop, render loop, keyboard handling, rectangle pipeline.
-- `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations.
+- `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — tree-sitter syntax highlighting: parses the doc, emits colored byte-range spans.
+- `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
 
 ### Architecture
 
@@ -82,13 +83,20 @@ A window opens with the text rendered in a monospace font on a dark background. 
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
 - File tree: `Ctrl+B` toggles a sidebar listing a directory (dirs first, `..` to go up). Entries render as one pre-shaped cosmic-text line-buffer; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
 
+**Language server** (`lsp.rs` + `main.rs`):
+- Opening a `.rs` file spawns `rust-analyzer` (if installed) and performs the `initialize` handshake; the file is `didOpen`'d in the server.
+- Every edit sends a full-sync `didChange`; switching tabs `didClose`s the old document and `didOpen`s the new one.
+- No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
+- `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
+- Next LSP steps: completion, hover, go-to-definition (all follow the same request/response pattern already in place for `initialize`).
+
 ### Per-frame render loop
 
-1. Update the glyphon viewport to the current surface size.
-2. Lay out tab rects (stored for click hit-testing); build text areas (document + tab labels).
+1. Update the glyphon viewport to the current surface size; refresh the status bar message.
+2. Lay out tab rects (stored for click hit-testing); build text areas (document + tab labels + sidebar rows + status message).
 3. `prepare` — shape + rasterize any dirty glyphs into the atlas.
-4. Compute cursor position and selection highlight rects from the text layout.
-5. Build vertex buffer: tab bar + selections, then cursor (two draw ranges).
+4. Compute cursor position, selection highlight rects, and diagnostic underlines from the text layout.
+5. Build vertex buffer: tab bar + sidebar + selections + diagnostic bars (behind text), then cursor (in front).
 6. Acquire a swapchain image.
 7. One render pass: **clear → draw rects behind text → draw text (glyphon) → draw cursor**.
 8. Submit + present.
@@ -100,7 +108,7 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 3a — syntax highlighting**~~ ✅ done (tree-sitter, Rust grammar).
 - ~~**Phase 3b — tabs / multiple buffers**~~ ✅ done.
 - ~~**Phase 3c — file tree sidebar**~~ ✅ done.
-- **Phase 3d — LSP** (diagnostics first; completion/hover later).
+- ~~**Phase 3d — LSP**~~ ✅ done (rust-analyzer: diagnostics underlines + status bar; completion/hover later).
 - **Phase 3e — git integration** (save, dirty markers, change gutter).
 - **Phase 4 — ecosystem:** plugins (WASM), embedded terminal, and optionally real-time collaboration.
 

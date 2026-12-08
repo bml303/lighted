@@ -22,6 +22,7 @@
 
 mod editor;
 mod highlight;
+mod lsp;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -58,6 +59,32 @@ const SIDEBAR_WIDTH: f32 = 220.0;
 const SIDEBAR_FONT: f32 = 14.0;
 /// Row height for sidebar entries (also the hit-test granularity).
 const SIDEBAR_LINE_HEIGHT: f32 = 20.0;
+
+/// Height of the bottom status bar (diagnostic message), physical pixels.
+const STATUS_BAR_HEIGHT: f32 = 24.0;
+
+/// Underline color per diagnostic severity (1=error .. 4=hint).
+fn severity_color(severity: u8) -> [f32; 4] {
+    match severity {
+        1 => [0.96, 0.28, 0.28, 1.0], // error: red
+        2 => [0.90, 0.75, 0.48, 1.0], // warning: amber
+        3 => [0.38, 0.68, 0.94, 1.0], // info: blue
+        _ => [0.55, 0.55, 0.55, 1.0], // hint: gray
+    }
+}
+
+/// Convert an LSP character offset (UTF-16 code units from line start)
+/// to a byte index into a UTF-8 line. Clamps to the line end.
+fn lsp_char_to_byte(line: &str, char_offset: usize) -> usize {
+    let mut utf16 = 0usize;
+    for (byte_idx, ch) in line.char_indices() {
+        if utf16 >= char_offset {
+            return byte_idx;
+        }
+        utf16 += ch.len_utf16();
+    }
+    line.len()
+}
 
 /// A rectangle drawn as two triangles: (x, y, w, h) in screen space, with a color.
 #[repr(C)]
@@ -107,7 +134,9 @@ fn rich_text<'a>(text: &'a str, spans: Vec<Span>) -> Vec<(&'a str, Attrs<'a>)> {
         if span.range.start > pos {
             out.push((&text[pos..span.range.start], base.clone()));
         }
-        let attrs = base.clone().color(Color::rgb(span.color.0, span.color.1, span.color.2));
+        let attrs = base
+            .clone()
+            .color(Color::rgb(span.color.0, span.color.1, span.color.2));
         out.push((&text[span.range.clone()], attrs));
         pos = span.range.end;
     }
@@ -122,9 +151,17 @@ fn main() {
     let editor = Editor::load(path.as_deref());
 
     let event_loop = EventLoop::new().expect("failed to create event loop");
+    // The proxy lets the LSP reader thread wake the event loop (created here
+    // because in winit 0.30 only `EventLoop` — not `ActiveEventLoop` — has
+    // `create_proxy`).
+    let lsp_wakeup = event_loop.create_proxy();
     let mut app = Application {
         editors: vec![editor],
         window_state: None,
+        lsp: None,
+        lsp_uri: None,
+        doc_version: 1,
+        lsp_wakeup: Some(lsp_wakeup),
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("lighted: {err:?}");
@@ -136,6 +173,18 @@ fn main() {
 struct Application {
     editors: Vec<Editor>,
     window_state: Option<WindowState>,
+
+    /// The language server for the active workspace (Phase 3d), if any.
+    /// One server process per app for the spike; documents are opened/closed
+    /// in it as tabs come and go.
+    lsp: Option<lsp::LspClient>,
+    /// The URI of the document currently open in the server.
+    lsp_uri: Option<String>,
+    /// Document version counter for didChange (must increase monotonically).
+    doc_version: i64,
+    /// Wake-up handle so the LSP reader thread can trigger redraws when
+    /// diagnostics arrive asynchronously.
+    lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
 }
 
 impl Application {
@@ -204,15 +253,10 @@ impl Application {
         state.sidebar_focused = state.sidebar_open;
         state.sidebar_selected = 0;
         if state.sidebar_open && state.sidebar_root.is_none() {
-            let root = self
-                .editors[state.active]
+            let root = self.editors[state.active]
                 .source
                 .as_deref()
-                .and_then(|p| {
-                    std::path::Path::new(p)
-                        .parent()
-                        .map(|p| p.to_path_buf())
-                })
+                .and_then(|p| std::path::Path::new(p).parent().map(|p| p.to_path_buf()))
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
             state.sidebar_root = Some(root);
@@ -297,6 +341,152 @@ impl Application {
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[active]);
         state.window.request_redraw();
+        // Keep the language server in sync with the active document.
+        self.ensure_lsp();
+    }
+
+    // --- language server (Phase 3d) ------------------------------------------
+
+    /// Which language server handles a file extension? For the spike: just
+    /// Rust via rust-analyzer. (This map is where more servers plug in.)
+    fn server_for(path: &str) -> Option<(&'static str, &'static str)> {
+        match std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+        {
+            Some("rs") => Some(("rust-analyzer", "rust")),
+            _ => None,
+        }
+    }
+
+    /// Make sure the language server is running for the active document and
+    /// that the document is open in it. Called after every tab switch.
+    fn ensure_lsp(&mut self) {
+        let Some(source) = self
+            .window_state
+            .as_ref()
+            .and_then(|s| self.editors.get(s.active))
+            .and_then(|e| e.source.clone())
+        else {
+            return; // untitled document: nothing to analyze
+        };
+        let Some((server, language_id)) = Self::server_for(&source) else {
+            return; // unsupported file type
+        };
+        let uri = lsp::path_to_uri(std::path::Path::new(&source));
+
+        // Spawn the server on first need. The wake closure lets the reader
+        // thread nudge the event loop when async results arrive.
+        if self.lsp.is_none() {
+            let Some(proxy) = self.lsp_wakeup.clone() else {
+                return; // window not up yet; try again on the next sync
+            };
+            // rust-analyzer wants the workspace root; walk up to the nearest
+            // ancestor containing Cargo.toml (fallback: the file's folder).
+            let mut root = std::path::PathBuf::from(&source);
+            let mut root_uri = lsp::path_to_uri(std::path::Path::new(&source));
+            while root.pop() {
+                if root.join("Cargo.toml").exists() {
+                    root_uri = lsp::path_to_uri(&root);
+                    break;
+                }
+            }
+            match lsp::LspClient::spawn(server, &root_uri, move || {
+                // Ignore send errors: the loop may be shutting down.
+                let _ = proxy.send_event(());
+            }) {
+                Some(client) => self.lsp = Some(client),
+                // Server not installed / failed handshake: stay silent for now.
+                None => {
+                    eprintln!("lighted: could not start {server}; LSP disabled");
+                    return;
+                }
+            }
+        }
+
+        // Open the document in the server if it isn't already. Close the
+        // previous one first so the server doesn't accumulate stale docs.
+        if self.lsp_uri.as_deref() != Some(uri.as_str()) {
+            if let (Some(client), Some(old_uri)) = (self.lsp.as_mut(), self.lsp_uri.take()) {
+                client.did_close(&old_uri);
+            }
+            let text = self
+                .window_state
+                .as_ref()
+                .and_then(|s| self.editors.get(s.active))
+                .map(|e| e.text())
+                .unwrap_or_default();
+            if let Some(client) = self.lsp.as_mut() {
+                client.did_open(&uri, language_id, &text);
+            }
+            self.lsp_uri = Some(uri);
+            self.doc_version = 1;
+        }
+    }
+
+    /// Notify the server that the active document changed (full sync).
+    fn notify_doc_change(&mut self) {
+        let Some(client) = self.lsp.as_mut() else {
+            return;
+        };
+        let Some(uri) = self.lsp_uri.clone() else {
+            return;
+        };
+        // Only forward edits while the active tab is the document the
+        // server has open (guard against switching to an untitled tab).
+        let matches = self
+            .window_state
+            .as_ref()
+            .and_then(|s| self.editors.get(s.active))
+            .and_then(|e| e.source.as_deref())
+            .is_some_and(|s| lsp::path_to_uri(std::path::Path::new(s)) == uri);
+        if !matches {
+            return;
+        }
+        let Some(text) = self
+            .window_state
+            .as_ref()
+            .and_then(|s| self.editors.get(s.active))
+            .map(|e| e.text())
+        else {
+            return;
+        };
+        client.did_change(&uri, self.doc_version, &text);
+        self.doc_version += 1;
+    }
+
+    /// Drain everything the server sent (woken by `user_event`). Applies
+    /// `publishDiagnostics` to the matching editor and requests a redraw.
+    fn drain_lsp(&mut self) {
+        let Some(client) = self.lsp.as_mut() else {
+            return;
+        };
+        let mut redraw = false;
+        for msg in client.drain() {
+            if msg.get("method").and_then(|m| m.as_str()) != Some("textDocument/publishDiagnostics")
+            {
+                continue;
+            }
+            let params = &msg["params"];
+            let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
+                continue;
+            };
+            let diags = lsp::parse_diagnostics(params);
+            // Find the editor this URI belongs to and update it.
+            for editor in &mut self.editors {
+                let matches = editor
+                    .source
+                    .as_deref()
+                    .is_some_and(|s| lsp::path_to_uri(std::path::Path::new(s)) == uri);
+                if matches {
+                    editor.diagnostics = diags.clone();
+                    redraw = true;
+                }
+            }
+        }
+        if redraw && let Some(state) = self.window_state.as_mut() {
+            state.window.request_redraw();
+        }
     }
 
     // --- input ----------------------------------------------------------------
@@ -310,10 +500,9 @@ impl Application {
         };
 
         // Ctrl shortcuts (tab management; more arrive in later phases).
-        let (ctrl, shift) = self
-            .window_state
-            .as_ref()
-            .map_or((false, false), |s| (s.modifiers.control_key(), s.modifiers.shift_key()));
+        let (ctrl, shift) = self.window_state.as_ref().map_or((false, false), |s| {
+            (s.modifiers.control_key(), s.modifiers.shift_key())
+        });
         if ctrl {
             match key_code {
                 KeyCode::KeyN => self.new_tab(),
@@ -348,6 +537,8 @@ impl Application {
             state.rebuild_tabs(&self.editors);
             state.update_title(&self.editors[active]);
             state.window.request_redraw();
+            // Tell the language server about the edit (full sync).
+            self.notify_doc_change();
         }
     }
 
@@ -375,7 +566,8 @@ impl Application {
             if mx >= SIDEBAR_WIDTH {
                 return None;
             }
-            s.sidebar_row_at(my).map(|row| s.sidebar_entries[row].clone())
+            s.sidebar_row_at(my)
+                .map(|row| s.sidebar_entries[row].clone())
         });
         if let Some(entry) = sidebar_click {
             if let Some(s) = self.window_state.as_mut() {
@@ -430,11 +622,19 @@ impl winit::application::ApplicationHandler for Application {
             .with_title(title);
         let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
 
-        let mut state =
-            pollster::block_on(WindowState::new(window, event_loop, &self.editors[0]));
+        let mut state = pollster::block_on(WindowState::new(window, event_loop, &self.editors[0]));
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
+
+        // Open the LSP for the initial document (if it's a supported file).
+        self.ensure_lsp();
+    }
+
+    /// Custom event: sent by the LSP reader thread when server messages
+    /// arrive. Drain them (diagnostics may have changed).
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        self.drain_lsp();
     }
 
     fn window_event(
@@ -465,12 +665,12 @@ impl winit::application::ApplicationHandler for Application {
                 button,
                 ..
             } => {
-                if button == MouseButton::Left && button_state == ElementState::Pressed {
-                    if let Some(state) = self.window_state.as_ref() {
-                        if let Some((x, y)) = state.last_mouse {
-                            self.on_click(x, y);
-                        }
-                    }
+                if button == MouseButton::Left
+                    && button_state == ElementState::Pressed
+                    && let Some(state) = self.window_state.as_ref()
+                    && let Some((x, y)) = state.last_mouse
+                {
+                    self.on_click(x, y);
                 }
             }
 
@@ -495,7 +695,9 @@ impl winit::application::ApplicationHandler for Application {
 
             WindowEvent::RedrawRequested => {
                 if let Some(state) = self.window_state.as_mut() {
-                    state.render();
+                    let active = state.active;
+                    let editor = &self.editors[active];
+                    state.render(editor);
                 }
             }
 
@@ -560,6 +762,11 @@ struct WindowState {
     /// Last mouse position in physical pixels (for click handling).
     last_mouse: Option<(f32, f32)>,
 
+    /// Bottom status bar: the message of the diagnostic under the cursor
+    /// (Phase 3d). Rebuilt only when the message changes.
+    status_message: String,
+    status_buffer: Buffer,
+
     rect_pipeline: wgpu::RenderPipeline,
     rect_bind_group: wgpu::BindGroup,
     rect_uniform_buffer: wgpu::Buffer,
@@ -612,8 +819,10 @@ impl WindowState {
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
-        let mut text_buffer =
-            Buffer::new(&mut font_system, Metrics::new(editor.font_size, editor.line_height));
+        let mut text_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(editor.font_size, editor.line_height),
+        );
         let phys_w = (physical.width as f64 * scale_factor) as f32;
         let phys_h = (physical.height as f64 * scale_factor) as f32;
         text_buffer.set_size(Some(phys_w), Some(phys_h));
@@ -631,8 +840,16 @@ impl WindowState {
         text_buffer.shape_until_scroll(&mut font_system, false);
 
         // Sidebar text buffer (empty until the sidebar is opened).
-        let sidebar_buffer =
-            Buffer::new(&mut font_system, Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT));
+        let sidebar_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT),
+        );
+
+        // Status bar text buffer (empty until a diagnostic is under the cursor).
+        let status_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0),
+        );
 
         // --- rectangle pipeline (tab bar, selections, cursor) ------------------
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
@@ -668,6 +885,8 @@ impl WindowState {
             anchor_index: editor.anchor.index,
             modifiers: ModifiersState::empty(),
             last_mouse: None,
+            status_message: String::new(),
+            status_buffer,
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,
@@ -679,7 +898,11 @@ impl WindowState {
     /// Top-left corner of the document text area, in physical pixels.
     /// Shifted right when the sidebar is open.
     fn text_origin(&self) -> (f32, f32) {
-        let sx = if self.sidebar_open { SIDEBAR_WIDTH } else { 0.0 };
+        let sx = if self.sidebar_open {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         (sx + PADDING, TAB_BAR_HEIGHT + PADDING)
     }
 
@@ -691,7 +914,8 @@ impl WindowState {
         let w = (self.surface_config.width as f32 - ox).max(1.0);
         let h = self.surface_config.height as f32;
         self.text_buffer.set_size(Some(w), Some(h));
-        self.text_buffer.shape_until_scroll(&mut self.font_system, false);
+        self.text_buffer
+            .shape_until_scroll(&mut self.font_system, false);
     }
 
     /// Which sidebar row (if any) is at screen y? Rows are SIDEBAR_LINE_HEIGHT
@@ -736,7 +960,15 @@ impl WindowState {
             }
         }
         // Sort: ".." first, then directories, then files; case-insensitive by name.
-        let rank = |e: &SidebarEntry| if e.name == ".." { 0 } else if e.is_dir { 1 } else { 2 };
+        let rank = |e: &SidebarEntry| {
+            if e.name == ".." {
+                0
+            } else if e.is_dir {
+                1
+            } else {
+                2
+            }
+        };
         entries.sort_by(|a, b| {
             rank(a)
                 .cmp(&rank(b))
@@ -779,7 +1011,8 @@ impl WindowState {
             Shaping::Advanced,
             None,
         );
-        self.text_buffer.shape_until_scroll(&mut self.font_system, false);
+        self.text_buffer
+            .shape_until_scroll(&mut self.font_system, false);
         self.sync_cursor(editor);
     }
 
@@ -812,7 +1045,8 @@ impl WindowState {
                 .cursor_position(&Cursor::new(0, label.len()))
                 .map(|(x, _)| x)
                 .unwrap_or(0.0);
-            self.tab_widths.push(text_w + TAB_PADDING_X * 2.0 + CLOSE_ZONE);
+            self.tab_widths
+                .push(text_w + TAB_PADDING_X * 2.0 + CLOSE_ZONE);
             self.tab_buffers.push(buf);
         }
     }
@@ -859,9 +1093,7 @@ impl WindowState {
 
             // Movement keys map to cosmic-text Motion via cursor_motion.
             KeyCode::ArrowLeft => self.motion(editor, glyphon::cosmic_text::Motion::Left, extend),
-            KeyCode::ArrowRight => {
-                self.motion(editor, glyphon::cosmic_text::Motion::Right, extend)
-            }
+            KeyCode::ArrowRight => self.motion(editor, glyphon::cosmic_text::Motion::Right, extend),
             KeyCode::ArrowUp => self.motion(editor, glyphon::cosmic_text::Motion::Up, extend),
             KeyCode::ArrowDown => self.motion(editor, glyphon::cosmic_text::Motion::Down, extend),
             KeyCode::Home => self.motion(editor, glyphon::cosmic_text::Motion::Home, extend),
@@ -884,7 +1116,8 @@ impl WindowState {
         extend: bool,
     ) -> bool {
         let Some((new_cursor, _)) =
-            self.text_buffer.cursor_motion(&mut self.font_system, editor.cursor, None, motion)
+            self.text_buffer
+                .cursor_motion(&mut self.font_system, editor.cursor, None, motion)
         else {
             return false;
         };
@@ -909,7 +1142,10 @@ impl WindowState {
         });
     }
 
-    fn render(&mut self) {
+    fn render(&mut self, editor: &Editor) {
+        // Keep the status bar in sync with the cursor + diagnostics.
+        self.update_status(editor);
+
         // Keep the glyphon viewport in sync with the current surface size.
         self.viewport.update(
             &self.queue,
@@ -923,7 +1159,11 @@ impl WindowState {
         self.tab_hit_rects.clear();
         let mut x = 0.0;
         for (i, tw) in self.tab_widths.iter().enumerate() {
-            self.tab_hit_rects.push(TabHit { index: i, x, w: *tw });
+            self.tab_hit_rects.push(TabHit {
+                index: i,
+                x,
+                w: *tw,
+            });
             x += *tw;
         }
 
@@ -976,6 +1216,19 @@ impl WindowState {
             });
         }
 
+        // Status bar text: the diagnostic message under the cursor, if any.
+        if !self.status_message.is_empty() {
+            areas.push(TextArea {
+                buffer: &self.status_buffer,
+                left: PADDING,
+                top: self.surface_config.height as f32 - STATUS_BAR_HEIGHT + 4.0,
+                scale: 1.0,
+                bounds,
+                default_color: Color::rgb(0xC8, 0xC8, 0xC8),
+                custom_glyphs: &[],
+            });
+        }
+
         // Shape + rasterize any dirty glyphs into the atlas.
         self.text_renderer
             .prepare(
@@ -1003,7 +1256,14 @@ impl WindowState {
         let mut vertices: Vec<RectVertex> = Vec::new();
 
         // Tab bar background + per-tab backgrounds + separator line.
-        push_rect(&mut vertices, 0.0, 0.0, w, TAB_BAR_HEIGHT, [0.09, 0.09, 0.11, 1.0]);
+        push_rect(
+            &mut vertices,
+            0.0,
+            0.0,
+            w,
+            TAB_BAR_HEIGHT,
+            [0.09, 0.09, 0.11, 1.0],
+        );
         for hit in &self.tab_hit_rects {
             let color = if hit.index == self.active {
                 [0.16, 0.16, 0.19, 1.0]
@@ -1041,7 +1301,8 @@ impl WindowState {
             );
             // Highlight the selected row while the sidebar is focused.
             if self.sidebar_focused && self.sidebar_selected < self.sidebar_entries.len() {
-                let ry = TAB_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
+                let ry =
+                    TAB_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
                 push_rect(
                     &mut vertices,
                     0.0,
@@ -1057,7 +1318,33 @@ impl WindowState {
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
         }
+
+        // Diagnostic underlines (Phase 3d): a thin colored bar under each
+        // diagnostic range, colored by severity.
+        let diag_rects = self.diagnostic_rects(editor);
+        for (rx, ry, rw, rh, color) in &diag_rects {
+            push_rect(&mut vertices, *rx, *ry, *rw, *rh, *color);
+        }
         let behind_text = vertices.len();
+
+        // Status bar background (bottom strip) + top border.
+        let h = self.surface_config.height as f32;
+        push_rect(
+            &mut vertices,
+            0.0,
+            h - STATUS_BAR_HEIGHT,
+            w,
+            STATUS_BAR_HEIGHT,
+            [0.09, 0.09, 0.11, 1.0],
+        );
+        push_rect(
+            &mut vertices,
+            0.0,
+            h - STATUS_BAR_HEIGHT,
+            w,
+            1.0,
+            [0.22, 0.22, 0.26, 1.0],
+        );
 
         // The cursor bar (drawn in front of the text).
         push_rect(
@@ -1179,6 +1466,76 @@ impl WindowState {
         }
         rects
     }
+
+    /// Underline rectangles for the active editor's diagnostics (Phase 3d).
+    /// Each entry: (x, y, w, h, color). LSP character offsets (UTF-16 units)
+    /// are converted to byte indices, then to screen x via the text layout.
+    fn diagnostic_rects(&self, editor: &Editor) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
+        let (ox, oy) = self.text_origin();
+        let mut out = Vec::new();
+        let max_line = editor.lines().len().saturating_sub(1);
+        for d in &editor.diagnostics {
+            let color = severity_color(d.severity);
+            let start_line = d.start_line.min(max_line);
+            let end_line = d.end_line.min(max_line);
+            for line in start_line..=end_line {
+                let text = &editor.lines()[line];
+                // First/last line of a multi-line diagnostic is partial;
+                // middle lines are underlined in full.
+                let start_char = if line == d.start_line {
+                    d.start_char
+                } else {
+                    0
+                };
+                let end_char = if line == d.end_line {
+                    d.end_char
+                } else {
+                    text.chars().count()
+                };
+                let sb = lsp_char_to_byte(text, start_char);
+                let eb = lsp_char_to_byte(text, end_char);
+                let (x0, y) = self
+                    .text_buffer
+                    .cursor_position(&Cursor::new(line, sb))
+                    .unwrap_or((0.0, oy));
+                let (x1, _) = self
+                    .text_buffer
+                    .cursor_position(&Cursor::new(line, eb))
+                    .unwrap_or((x0, y));
+                // Thin bar just below the text baseline area of the line.
+                out.push((
+                    ox + x0,
+                    oy + y + self.line_height - 3.0,
+                    (x1 - x0).max(2.0),
+                    2.0,
+                    color,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Update the status bar to show the message of the diagnostic under the
+    /// cursor (if any). Re-shapes only when the message actually changes.
+    fn update_status(&mut self, editor: &Editor) {
+        let msg = editor
+            .diagnostics
+            .iter()
+            .find(|d| d.start_line <= self.cursor_line && self.cursor_line <= d.end_line)
+            .map(|d| d.message.lines().next().unwrap_or("").to_string())
+            .unwrap_or_default();
+        if msg != self.status_message {
+            self.status_message = msg;
+            self.status_buffer.set_text(
+                &self.status_message,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Advanced,
+                None,
+            );
+            self.status_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,11 +1547,26 @@ fn push_rect(vertices: &mut Vec<RectVertex>, x: f32, y: f32, w: f32, h: f32, col
     // Two triangles: (0,0)-(1,0)-(0,1) and (0,1)-(1,0)-(1,1), scaled to (w,h).
     vertices.extend_from_slice(&[
         RectVertex { pos: [x, y], color },
-        RectVertex { pos: [x + w, y], color },
-        RectVertex { pos: [x, y + h], color },
-        RectVertex { pos: [x, y + h], color },
-        RectVertex { pos: [x + w, y], color },
-        RectVertex { pos: [x + w, y + h], color },
+        RectVertex {
+            pos: [x + w, y],
+            color,
+        },
+        RectVertex {
+            pos: [x, y + h],
+            color,
+        },
+        RectVertex {
+            pos: [x, y + h],
+            color,
+        },
+        RectVertex {
+            pos: [x + w, y],
+            color,
+        },
+        RectVertex {
+            pos: [x + w, y + h],
+            color,
+        },
     ]);
 }
 

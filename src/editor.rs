@@ -29,6 +29,10 @@ pub struct Editor {
     /// True if the document has unsaved changes. Shown in the tab label.
     pub dirty: bool,
 
+    /// Diagnostics published by the language server for this document
+    /// (Phase 3d). Replaced wholesale on every `publishDiagnostics`.
+    pub diagnostics: Vec<crate::lsp::Diagnostic>,
+
     /// The font size in pixels, used for rendering.
     pub font_size: f32,
 
@@ -41,9 +45,8 @@ impl Editor {
     pub fn load(path: Option<&std::path::Path>) -> Self {
         let (source, text) = match path {
             Some(p) => {
-                let content = fs::read_to_string(p).unwrap_or_else(|_| {
-                    format!("Error: could not read {}", p.display())
-                });
+                let content = fs::read_to_string(p)
+                    .unwrap_or_else(|_| format!("Error: could not read {}", p.display()));
                 (Some(p.display().to_string()), content)
             }
             None => (
@@ -74,6 +77,7 @@ impl Editor {
             anchor: Cursor::new(0, 0),
             source,
             dirty: false,
+            diagnostics: Vec::new(),
             font_size: 16.0,
             line_height: 20.0,
         }
@@ -87,9 +91,15 @@ impl Editor {
             anchor: Cursor::new(0, 0),
             source: None,
             dirty: false,
+            diagnostics: Vec::new(),
             font_size: 16.0,
             line_height: 20.0,
         }
+    }
+
+    /// The document's lines (borrowed), for diagnostics mapping.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
     }
 
     /// Short name for the window title / tab: file name, or "untitled".
