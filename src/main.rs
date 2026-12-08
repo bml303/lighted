@@ -95,6 +95,12 @@ enum MenuAction {
     Save,
     CloseTab,
     Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
     ToggleSidebar,
 }
 
@@ -104,8 +110,7 @@ struct MenuDef {
     items: &'static [(&'static str, MenuAction)],
 }
 
-/// The main menu. (Deliberately limited to implemented actions — an "Edit"
-/// menu with no undo/clipboard behind it would just be decoration.)
+/// The main menu. (Deliberately limited to implemented actions.)
 const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "File",
@@ -114,6 +119,17 @@ const MENUS: &[MenuDef] = &[
             ("Save", MenuAction::Save),
             ("Close Tab", MenuAction::CloseTab),
             ("Quit", MenuAction::Quit),
+        ],
+    },
+    MenuDef {
+        title: "Edit",
+        items: &[
+            ("Undo", MenuAction::Undo),
+            ("Redo", MenuAction::Redo),
+            ("Cut", MenuAction::Cut),
+            ("Copy", MenuAction::Copy),
+            ("Paste", MenuAction::Paste),
+            ("Select All", MenuAction::SelectAll),
         ],
     },
     MenuDef {
@@ -337,6 +353,7 @@ fn main() {
         lsp_uri: None,
         doc_version: 1,
         lsp_wakeup: Some(lsp_wakeup),
+        clipboard: None,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("lighted: {err:?}");
@@ -362,6 +379,11 @@ struct Application {
     /// Wake-up handle so the LSP reader thread can trigger redraws when
     /// diagnostics arrive asynchronously.
     lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
+
+    /// System clipboard handle, created on first use and then kept alive:
+    /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
+    /// the handle right after a copy would lose what was copied.
+    clipboard: Option<arboard::Clipboard>,
 }
 
 impl Application {
@@ -561,6 +583,77 @@ impl Application {
         state.sync_text_buffer(editor);
         state.update_gutter(editor);
         state.window.request_redraw();
+    }
+
+    // --- clipboard -----------------------------------------------------------
+
+    /// The system clipboard, opened lazily. `None` (with a one-line note on
+    /// stderr) when the platform clipboard is unavailable.
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            match arboard::Clipboard::new() {
+                Ok(c) => self.clipboard = Some(c),
+                Err(err) => eprintln!("lighted: clipboard unavailable: {err}"),
+            }
+        }
+        self.clipboard.as_mut()
+    }
+
+    /// Put `text` on the system clipboard. Returns false if that failed.
+    fn set_clipboard(&mut self, text: String) -> bool {
+        let Some(clipboard) = self.clipboard() else {
+            return false;
+        };
+        match clipboard.set_text(text) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("lighted: copy failed: {err}");
+                false
+            }
+        }
+    }
+
+    /// Ctrl+C: copy the selection. (No selection: nothing happens.)
+    fn copy_selection(&mut self) {
+        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+            return;
+        };
+        if let Some(text) = self.editors[active].selected_text() {
+            self.set_clipboard(text);
+        }
+    }
+
+    /// Ctrl+X: cut the selection. The text is only removed once it is safely
+    /// on the clipboard, so a clipboard failure never loses it.
+    fn cut_selection(&mut self) {
+        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+            return;
+        };
+        let Some(text) = self.editors[active].selected_text() else {
+            return;
+        };
+        if !self.set_clipboard(text) {
+            return;
+        }
+        self.editors[active].cut();
+        self.sync_active_after_edit();
+    }
+
+    /// Ctrl+V: paste clipboard text at the cursor, replacing any selection.
+    fn paste_clipboard(&mut self) {
+        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+            return;
+        };
+        // An empty or non-text clipboard is an error in arboard; either way
+        // there is nothing to paste.
+        let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.editors[active].paste(&text);
+        self.sync_active_after_edit();
     }
 
     /// Ctrl+Z: undo the last change in the active document.
@@ -858,6 +951,9 @@ impl Application {
                 Some('b') => self.toggle_sidebar(),
                 Some('s') => self.save_active(),
                 Some('a') => self.select_all(),
+                Some('c') => self.copy_selection(),
+                Some('x') => self.cut_selection(),
+                Some('v') => self.paste_clipboard(),
                 Some('z') if shift => self.redo_active(),
                 Some('z') => self.undo_active(),
                 Some('y') => self.redo_active(),
@@ -1027,8 +1123,15 @@ impl Application {
             return;
         };
         state.sidebar_focused = false;
+        let shift = state.modifiers.shift_key();
+        // A single press starts a drag selection; it ends on button release.
+        // (Double/triple clicks select a word/line and don't drag, so mouse
+        // jitter can't shrink that selection.)
+        state.selecting = clicks == 1;
         let (ox, oy) = state.text_origin();
-        if let Some(cursor) = state.text_buffer.hit(mx - ox, my - oy) {
+        if let Some(hit) = state.text_buffer.hit(mx - ox, my - oy) {
+            // Drop the hit's affinity: it must not leak into editor state.
+            let cursor = Cursor::new(hit.line, hit.index);
             let editor = &mut self.editors[state.active];
 
             match clicks {
@@ -1043,9 +1146,12 @@ impl Application {
                     editor.cursor = Cursor::new(cursor.line, line_len);
                 }
                 _ => {
-                    // Single click: just position the cursor.
+                    // Single click: position the cursor. Shift+click keeps
+                    // the anchor, extending the selection to the click.
                     editor.cursor = cursor;
-                    editor.anchor = cursor;
+                    if !shift {
+                        editor.anchor = cursor;
+                    }
                 }
             }
 
@@ -1066,6 +1172,12 @@ impl Application {
             MenuAction::Save => self.save_active(),
             MenuAction::CloseTab => self.close_tab(),
             MenuAction::ToggleSidebar => self.toggle_sidebar(),
+            MenuAction::Undo => self.undo_active(),
+            MenuAction::Redo => self.redo_active(),
+            MenuAction::Cut => self.cut_selection(),
+            MenuAction::Copy => self.copy_selection(),
+            MenuAction::Paste => self.paste_clipboard(),
+            MenuAction::SelectAll => self.select_all(),
             MenuAction::Quit => event_loop.exit(),
         }
     }
@@ -1177,6 +1289,10 @@ impl winit::application::ApplicationHandler for Application {
                         let n_lines = self.editors[state.active].lines().len();
                         state.scrollbar_drag_to(y, n_lines);
                         state.window.request_redraw();
+                    } else if state.selecting {
+                        let active = state.active;
+                        state.drag_select_to(&mut self.editors[active], x, y);
+                        state.window.request_redraw();
                     }
                 }
             }
@@ -1222,6 +1338,7 @@ impl winit::application::ApplicationHandler for Application {
                     && let Some(state) = self.window_state.as_mut()
                 {
                     state.scrollbar_drag = None;
+                    state.selecting = false;
                 }
             }
 
@@ -1341,6 +1458,10 @@ struct WindowState {
     /// scrollbar thumb; the value is the grab offset (px from the thumb's
     /// top edge), so the thumb doesn't jump to the cursor on pickup.
     scrollbar_drag: Option<f32>,
+
+    /// True while the left button is held after a single press in the
+    /// document: mouse motion then extends the selection (drag select).
+    selecting: bool,
 
     /// Current cursor position (line, byte index), synced from the Editor.
     cursor_line: usize,
@@ -1553,6 +1674,7 @@ impl WindowState {
             dropdown_width: 0.0,
             wheel_accum: 0.0,
             scrollbar_drag: None,
+            selecting: false,
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
             anchor_line: editor.anchor.line,
@@ -1628,6 +1750,37 @@ impl WindowState {
         self.text_buffer.set_scroll(scroll);
         self.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
+    }
+
+    /// Drag selection: move the cursor to the text position under the mouse,
+    /// leaving the anchor where the press put it. Dragging past the top or
+    /// bottom edge of the document area scrolls one line per mouse move, so
+    /// a selection can extend beyond what's visible.
+    fn drag_select_to(&mut self, editor: &mut Editor, mx: f32, my: f32) {
+        let (ox, oy) = self.text_origin();
+        let top = TOP_BAR_HEIGHT;
+        let bottom = TOP_BAR_HEIGHT + self.doc_viewport_height();
+        if my < top {
+            self.scroll_by(-1.0, editor.lines().len());
+        } else if my >= bottom {
+            self.scroll_by(1.0, editor.lines().len());
+        }
+        // Hit-test inside the visible text rows only: above the first row
+        // cosmic-text would snap to the row's start, below the last it finds
+        // nothing.
+        let y = (my - oy).clamp(0.0, (bottom - oy - 1.0).max(0.0));
+        let x = (mx - ox).max(0.0);
+        editor.cursor = match self.text_buffer.hit(x, y) {
+            // Drop the hit's affinity: it must not leak into editor state.
+            Some(hit) => Cursor::new(hit.line, hit.index),
+            // No row under the mouse: it is below the last line of a
+            // document shorter than the viewport — select to the very end.
+            None => {
+                let last = editor.lines().len() - 1;
+                Cursor::new(last, editor.lines()[last].len())
+            }
+        };
+        self.sync_cursor(editor);
     }
 
     // --- scrollbar (Phase 4h) ------------------------------------------------

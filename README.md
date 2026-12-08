@@ -2,7 +2,7 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
-**Phase 3a is done:** syntax highlighting via tree-sitter. The editor core (Phase 2) — text buffer, cursor movement, selection, keyboard input — is in place, and now `.rs` files render with colors.
+**Current state: Phase 5a.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, starting with the system clipboard and mouse drag selection.
 
 ## The stack
 
@@ -16,6 +16,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 | Rasterization      | `swash` (via glyphon)          | glyph bitmaps |
 | Glyph atlas        | `etagere` (via glyphon)        | packs glyphs into a texture |
 | Cursor + selection | batched wgpu vertex buffer     | solid rectangles (non-text geometry) |
+| Clipboard          | `arboard`                      | system copy / cut / paste |
 
 `glyphon` does the heavy lifting (shape → rasterize → atlas → one instanced draw
 call). The cursor and selection highlights are drawn with a dedicated pipeline
@@ -40,10 +41,17 @@ cargo run -- path/to/file  # opens a file
 - **Backspace/Delete** to delete
 
 **Mouse controls:**
-- **Click** in the document to position the cursor
+- **Click** in the document to position the cursor; **Shift+click** extends the selection
+- **Drag** to select text (dragging past the top/bottom edge scrolls)
+- **Double-click** selects a word, **triple-click** a line
 - **Click a tab** to switch; **click the ×** on a tab to close it
 - **Click a sidebar entry** to open a file or enter a directory
 - **Scroll the mouse wheel** over the document to scroll it
+
+**Editing shortcuts:**
+- **Ctrl+C / Ctrl+X / Ctrl+V** — copy / cut / paste (system clipboard)
+- **Ctrl+Z**, **Ctrl+Shift+Z / Ctrl+Y** — undo, redo
+- **Ctrl+A** — select all
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
@@ -52,6 +60,7 @@ cargo run -- path/to/file  # opens a file
 
 **Menu bar:**
 - **File** — New Tab / Save / Close Tab / Quit (`Ctrl+Q`)
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All
 - **View** — Toggle Sidebar
 - **Esc** — close an open menu
 
@@ -153,7 +162,14 @@ Phase 3 is delivered in sub-phases:
   has no line-range filter (selection bands must be clipped to the selected
   lines), cursor *affinity* must not leak into editor state, and X11 winit
   reports `text: Some(..)` even for Backspace/Delete.
-- **Phase 4 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
+- ~~**Phase 5a — clipboard + drag selection**~~ ✅ done: copy/cut/paste via
+  the system clipboard (`arboard`, Wayland data-control with X11 fallback;
+  paste is one undo step and normalizes line endings), an Edit menu, mouse
+  drag selection with edge auto-scroll, and Shift+click to extend.
+- **Phase 5 — daily-driver basics (next):** line numbers, auto-indent and
+  Tab/Shift+Tab indent, find in file, Save As / Open dialogs, and an
+  unsaved-changes guard.
+- **Phase 6 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)

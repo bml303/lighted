@@ -404,6 +404,72 @@ impl Editor {
         self.cursor.line != self.anchor.line || self.cursor.index != self.anchor.index
     }
 
+    /// The selected text (lines joined with `\n`), or `None` when the
+    /// selection is empty. This is what Copy puts on the clipboard.
+    pub fn selected_text(&self) -> Option<String> {
+        if !self.has_selection() {
+            return None;
+        }
+        let (start, end) = if self.anchor < self.cursor {
+            (self.anchor, self.cursor)
+        } else {
+            (self.cursor, self.anchor)
+        };
+        // Clamp like `delete_selection_between`: a stale cursor must not panic.
+        let si = start.index.min(self.lines[start.line].len());
+        let ei = end.index.min(self.lines[end.line].len());
+        if start.line == end.line {
+            return Some(self.lines[start.line][si..ei].to_string());
+        }
+        let mut out = String::from(&self.lines[start.line][si..]);
+        for line in &self.lines[start.line + 1..end.line] {
+            out.push('\n');
+            out.push_str(line);
+        }
+        out.push('\n');
+        out.push_str(&self.lines[end.line][..ei]);
+        Some(out)
+    }
+
+    /// Cut: remove the selection and return its text (one undo step).
+    /// Returns `None` — and changes nothing — when there is no selection.
+    pub fn cut(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        self.push_undo(None);
+        self.delete_selection();
+        Some(text)
+    }
+
+    /// Paste: insert possibly multi-line text at the cursor, replacing any
+    /// selection, as a single undo step. Line endings are normalized
+    /// (`\r\n` and lone `\r` become line breaks).
+    pub fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.push_undo(None);
+        self.delete_selection();
+
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let idx = self.cursor.index.min(self.lines[self.cursor.line].len());
+        let tail = self.lines[self.cursor.line].split_off(idx);
+
+        let mut parts = text.split('\n');
+        // `split` always yields at least one piece.
+        self.lines[self.cursor.line].push_str(parts.next().unwrap_or(""));
+        let mut line = self.cursor.line;
+        for part in parts {
+            line += 1;
+            self.lines.insert(line, part.to_string());
+        }
+        let index = self.lines[line].len();
+        self.lines[line].push_str(&tail);
+
+        self.cursor = Cursor::new(line, index);
+        self.anchor = self.cursor;
+        self.dirty = true;
+    }
+
     /// Delete the selected region (if any). The selection is defined between
     /// `anchor` and `cursor`, in either order. Callers that already snapshotted
     /// (every public mutator does) rely on this NOT pushing its own undo entry.
@@ -683,5 +749,59 @@ mod tests {
         let mut ed = Editor::new_empty();
         ed.backspace(); // nothing to delete: no undo entry should be pushed
         assert!(!ed.undo());
+    }
+
+    #[test]
+    fn selected_text_single_and_multi_line() {
+        let mut e = Editor::new_empty();
+        e.paste("hello world\nsecond line\nthird");
+        assert_eq!(e.selected_text(), None);
+        e.anchor = Cursor::new(0, 6);
+        e.cursor = Cursor::new(0, 11);
+        assert_eq!(e.selected_text().as_deref(), Some("world"));
+        // Backwards selection across lines.
+        e.anchor = Cursor::new(2, 3);
+        e.cursor = Cursor::new(0, 6);
+        assert_eq!(e.selected_text().as_deref(), Some("world\nsecond line\nthi"));
+    }
+
+    #[test]
+    fn paste_multiline_splits_and_keeps_tail() {
+        let mut e = Editor::new_empty();
+        e.paste("abXY");
+        e.cursor = Cursor::new(0, 2);
+        e.anchor = e.cursor;
+        e.paste("1\r\n2\n3");
+        assert_eq!(e.lines(), &["ab1", "2", "3XY"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (2, 1));
+        assert!(!e.has_selection());
+        // One undo step restores the pre-paste text.
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["abXY"]);
+    }
+
+    #[test]
+    fn paste_replaces_selection() {
+        let mut e = Editor::new_empty();
+        e.paste("hello world");
+        e.anchor = Cursor::new(0, 0);
+        e.cursor = Cursor::new(0, 5);
+        e.paste("bye");
+        assert_eq!(e.lines(), &["bye world"]);
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["hello world"]);
+    }
+
+    #[test]
+    fn cut_removes_selection_and_undoes() {
+        let mut e = Editor::new_empty();
+        e.paste("one\ntwo\nthree");
+        assert_eq!(e.cut(), None);
+        e.anchor = Cursor::new(0, 1);
+        e.cursor = Cursor::new(2, 2);
+        assert_eq!(e.cut().as_deref(), Some("ne\ntwo\nth"));
+        assert_eq!(e.lines(), &["oree"]);
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["one", "two", "three"]);
     }
 }
