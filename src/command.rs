@@ -39,6 +39,7 @@ pub(crate) enum Command {
     ReplaceAll,
     ToggleSidebar,
     ShowPalette,
+    OpenKeymap,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -76,6 +77,7 @@ impl Command {
         Command::ReplaceAll,
         Command::ToggleSidebar,
         Command::ShowPalette,
+        Command::OpenKeymap,
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ZoomReset,
@@ -87,6 +89,25 @@ impl Command {
         Command::MoveLineUp,
         Command::MoveLineDown,
     ];
+
+    /// The command's identifier in a keymap file: its variant name in
+    /// kebab-case, e.g. `toggle-sidebar`, `save-as`.
+    pub(crate) fn name(self) -> String {
+        let mut out = String::new();
+        for c in format!("{self:?}").chars() {
+            if c.is_uppercase() && !out.is_empty() {
+                out.push('-');
+            }
+            out.extend(c.to_lowercase());
+        }
+        out
+    }
+
+    /// The command with the given `name`, if there is one.
+    pub(crate) fn from_name(name: &str) -> Option<Command> {
+        let name = name.trim().to_lowercase();
+        Command::ALL.iter().copied().find(|c| c.name() == name)
+    }
 
     /// Human-readable name, as shown in menus.
     pub(crate) fn title(self) -> &'static str {
@@ -113,6 +134,7 @@ impl Command {
             Command::ReplaceAll => "Replace All",
             Command::ToggleSidebar => "Toggle Sidebar",
             Command::ShowPalette => "Command Palette",
+            Command::OpenKeymap => "Open Keymap File",
             Command::ZoomIn => "Zoom In",
             Command::ZoomOut => "Zoom Out",
             Command::ZoomReset => "Reset Zoom",
@@ -369,6 +391,52 @@ impl Keymap {
         Keymap { bindings: map }
     }
 
+    /// Apply a user keymap on top of this one. `json` is an object mapping
+    /// binding strings to command names, or to `null` to remove a binding:
+    ///
+    /// ```json
+    /// { "ctrl-shift-d": "toggle-sidebar", "ctrl-b": null }
+    /// ```
+    ///
+    /// Entries that can't be understood are skipped; each one is described
+    /// in the returned list so the user can be told. User bindings take
+    /// precedence over the defaults, both for key presses and for the
+    /// shortcut shown next to a command in menus.
+    pub(crate) fn apply_user_bindings(&mut self, json: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        let entries = match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(serde_json::Value::Object(entries)) => entries,
+            Ok(_) => return vec!["the keymap must be a JSON object".to_string()],
+            Err(err) => return vec![format!("not valid JSON ({err})")],
+        };
+        for (key, value) in entries {
+            let Some(chord) = Chord::parse(&key) else {
+                problems.push(format!("unknown key '{key}'"));
+                continue;
+            };
+            let command = match &value {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(name) => match Command::from_name(name) {
+                    Some(command) => Some(command),
+                    None => {
+                        problems.push(format!("unknown command '{name}'"));
+                        continue;
+                    }
+                },
+                _ => {
+                    problems.push(format!("'{key}' must map to a command name or null"));
+                    continue;
+                }
+            };
+            self.bindings.retain(|(c, _)| *c != chord);
+            if let Some(command) = command {
+                // In front, so `chord_for` shows the user's choice.
+                self.bindings.insert(0, (chord, command));
+            }
+        }
+        problems
+    }
+
     /// The command bound to `chord`, if any.
     pub(crate) fn lookup(&self, chord: &Chord) -> Option<Command> {
         self.bindings
@@ -455,6 +523,60 @@ mod tests {
             fuzzy_score("zoom in", "Zoom In"),
             fuzzy_score("zoomin", "Zoom In")
         );
+    }
+
+    #[test]
+    fn command_names_roundtrip() {
+        assert_eq!(Command::ToggleSidebar.name(), "toggle-sidebar");
+        assert_eq!(Command::SaveAs.name(), "save-as");
+        assert_eq!(Command::Quit.name(), "quit");
+        for command in Command::ALL {
+            assert_eq!(Command::from_name(&command.name()), Some(*command));
+        }
+        assert_eq!(Command::from_name(" Save-As "), Some(Command::SaveAs));
+        assert_eq!(Command::from_name("frobnicate"), None);
+    }
+
+    #[test]
+    fn user_bindings_add_override_and_remove() {
+        let mut keymap = Keymap::default_keymap();
+        let problems = keymap.apply_user_bindings(
+            r#"{
+                "ctrl-shift-d": "toggle-sidebar",
+                "ctrl-s": "save-as",
+                "ctrl-q": null
+            }"#,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
+        assert_eq!(press("ctrl-shift-d"), Some(Command::ToggleSidebar));
+        assert_eq!(press("ctrl-s"), Some(Command::SaveAs)); // overridden
+        assert_eq!(press("ctrl-q"), None); // removed
+        assert_eq!(press("ctrl-b"), Some(Command::ToggleSidebar)); // default kept
+        assert_eq!(press("ctrl-z"), Some(Command::Undo));
+        // Menus show the user's binding in preference to the default.
+        let shown = keymap.chord_for(Command::ToggleSidebar).unwrap();
+        assert_eq!(shown.label(), "Ctrl+Shift+D");
+        assert_eq!(keymap.chord_for(Command::Quit), None);
+    }
+
+    #[test]
+    fn bad_user_bindings_are_reported_and_skipped() {
+        let mut keymap = Keymap::default_keymap();
+        let before = keymap.bindings.len();
+        let problems = keymap.apply_user_bindings(
+            r#"{ "hyper-x": "save", "ctrl-j": "frobnicate", "ctrl-k": 7, "ctrl-l": "save" }"#,
+        );
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert_eq!(keymap.bindings.len(), before + 1); // only ctrl-l was added
+        assert_eq!(
+            keymap.lookup(&Chord::parse("ctrl-l").unwrap()),
+            Some(Command::Save)
+        );
+
+        assert_eq!(keymap.apply_user_bindings("[1, 2]").len(), 1);
+        assert_eq!(keymap.apply_user_bindings("{ nope").len(), 1);
+        assert_eq!(keymap.bindings.len(), before + 1); // untouched by both
     }
 
     #[test]

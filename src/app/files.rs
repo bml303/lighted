@@ -24,6 +24,10 @@ impl Application {
             state.update_gutter(&self.editors[active]);
             state.window.request_redraw();
         }
+        // Saving the keymap file applies it.
+        if Self::is_keymap_file(&source) {
+            self.reload_keymap(true);
+        }
     }
 
     /// Show a native file dialog. It runs on its own thread — a blocking
