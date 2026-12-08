@@ -100,7 +100,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -114,6 +114,12 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side
 - A pane closes when its last tab is closed or moved away. The mouse wheel and the scrollbar work on the pane under the mouse, focused or not.
 - A document is a tab of one pane: the same file cannot be shown in two panes yet.
+
+**Markdown preview:**
+- **Ctrl+Shift+V** in a Markdown file opens its preview in the pane to the right (a new pane, if there is none); again closes it. The preview follows the source as you type.
+- Headings, bold and italic, links, inline code, lists and task lists, block quotes, rules, tables (aligned in columns) and code blocks, which are highlighted like files of their language.
+- The preview is read-only, but its text can be selected, copied and searched.
+- Not shown: images (their alt text stands in), and HTML, which appears as written.
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
@@ -132,6 +138,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
+- `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
   - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
@@ -142,6 +149,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
+  - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
@@ -153,7 +161,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
-  - `menu.rs`, `palette.rs`, `panes.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `menu.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -207,6 +215,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
 - Panes (`view/panes.rs`): each pane lists the documents that are its tabs and the one it shows; panes share the document area in equal columns. `active` stays the one document with the keyboard, and the focused pane is simply the one holding it. Each frame draws every pane's current view — text, line numbers, selection, diagnostics, scrollbar — clipped to the pane; only the active one gets a cursor.
+- A Markdown preview is an ordinary read-only document whose text is the laid-out Markdown; its view's buffer gets fonts and sizes from the layout's styles instead of colors from a highlighter. Selection, search and scrolling therefore work as everywhere else.
 - One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, with one `BufferLine` per editor line. After an edit only the lines that were edited or re-colored are replaced (`update_document_text` in `view/doc.rs`); every other line keeps its shaping and layout. On a 20 000-line Rust file that takes a keystroke from ~60 ms to ~0.5 ms (release build; `cargo test --release sync_timing -- --ignored --nocapture`). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
@@ -317,7 +326,9 @@ Phase 3 is delivered in sub-phases:
   a popup under the cursor.
 - ~~**Phase 8b — split panes**~~ ✅ done: side-by-side panes, each with
   its own tabs.
-- **Next:** Markdown preview, LSP hover and go-to-definition, the same
+- ~~**Phase 8c — Markdown preview**~~ ✅ done: a live preview in the
+  pane next to the source.
+- **Next:** LSP hover and go-to-definition, the same
   document in two panes, embedded languages (injections), multiple
   cursors, settings.
 - **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,

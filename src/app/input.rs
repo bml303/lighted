@@ -91,6 +91,22 @@ impl Application {
         }
 
         let text = key_event.text.map(|s| s.to_string());
+        // In a read-only document (a preview) keys only move the cursor.
+        let read_only = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| self.editors[s.active].read_only);
+        if read_only {
+            use KeyCode::*;
+            let moves = matches!(
+                key_code,
+                ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | PageUp | PageDown
+            );
+            if !moves {
+                return;
+            }
+        }
+        let text = text.filter(|_| !read_only);
         let typed = text.clone();
         let changed = {
             let Some(state) = self.window_state.as_mut() else {
@@ -333,6 +349,31 @@ impl Application {
         if command != Command::Complete {
             self.close_completion();
         }
+        // A preview is read-only and is no file: nothing that edits or
+        // saves applies to it.
+        let read_only = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| self.editors[s.active].read_only);
+        if read_only
+            && matches!(
+                command,
+                Command::Save
+                    | Command::SaveAs
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Cut
+                    | Command::Paste
+                    | Command::Replace
+                    | Command::ReplaceAll
+                    | Command::Complete
+                    | Command::DeleteWordLeft
+                    | Command::MoveLineUp
+                    | Command::MoveLineDown
+            )
+        {
+            return;
+        }
         let find_focused = self
             .window_state
             .as_ref()
@@ -343,6 +384,7 @@ impl Application {
             Command::CloseTab => self.close_tab(),
             Command::NextTab => self.cycle_tab(1),
             Command::PrevTab => self.cycle_tab(-1),
+            Command::TogglePreview => self.toggle_preview(),
             Command::SplitRight => self.split_right(),
             Command::FocusNextPane => self.focus_pane(1),
             Command::FocusPrevPane => self.focus_pane(-1),

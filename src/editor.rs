@@ -129,6 +129,16 @@ struct UndoStep {
 }
 
 /// A simple text editor: lines of text, a cursor, and an optional selection.
+/// What a Markdown preview shows.
+pub struct PreviewOf {
+    /// The `id` of the document being previewed.
+    pub source: u64,
+    /// That document's title, for the preview's tab.
+    pub title: String,
+    /// The revision of its text the preview shows (`None`: nothing yet).
+    pub seen: Option<u64>,
+}
+
 pub struct Editor {
     /// The document, stored as a vector of lines (without newline separators).
     lines: Vec<String>,
@@ -174,6 +184,12 @@ pub struct Editor {
     /// before either). Tells an outside change to the file from our own
     /// save — see `disk_changed`.
     disk_hash: Option<u64>,
+
+    /// The text cannot be edited: every change is ignored.
+    pub read_only: bool,
+    /// Set if this is not a file's text but the preview of another
+    /// document (see `app::preview`).
+    pub preview: Option<PreviewOf>,
 }
 
 /// File content as document lines: one entry per line, without line
@@ -253,6 +269,8 @@ impl Editor {
             revision: 0,
             changes: Vec::new(),
             disk_hash,
+            read_only: false,
+            preview: None,
         }
     }
 
@@ -271,6 +289,8 @@ impl Editor {
             revision: 0,
             changes: Vec::new(),
             disk_hash: None,
+            read_only: false,
+            preview: None,
         }
     }
 
@@ -281,6 +301,9 @@ impl Editor {
 
     /// Short name for the window title / tab: file name, or "untitled".
     pub fn title(&self) -> String {
+        if let Some(preview) = &self.preview {
+            return format!("Preview: {}", preview.title);
+        }
         match &self.source {
             Some(p) => std::path::Path::new(p)
                 .file_name()
@@ -293,7 +316,7 @@ impl Editor {
     /// Tab label: name + dirty dot + close affordance.
     /// e.g. "main.rs ×" or "main.rs ● ×"
     pub fn label(&self) -> String {
-        if self.dirty {
+        if self.dirty && !self.read_only {
             format!("{} ● ×", self.title())
         } else {
             format!("{} ×", self.title())
@@ -502,6 +525,9 @@ impl Editor {
     /// `None` if it changes nothing. Does not touch the cursor or the undo
     /// history — see `splice`.
     fn apply(&mut self, a: Pos, b: Pos, text: &str) -> Option<Edit> {
+        if self.read_only {
+            return None;
+        }
         let (a, b) = (self.clamp(a), self.clamp(b));
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
         let removed = self.text_between(start, end);

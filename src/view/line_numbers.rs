@@ -13,7 +13,7 @@ impl WindowState {
     /// origin moves, so the document is re-flowed.
     pub(crate) fn update_line_number_width(&mut self, idx: usize, n_lines: usize) {
         let digits = line_number_digits(n_lines);
-        if digits == self.views[idx].line_number_digits {
+        if digits == self.views[idx].line_number_digits || self.views[idx].preview_code.is_some() {
             return;
         }
         self.views[idx].line_number_digits = digits;
@@ -39,6 +39,9 @@ impl WindowState {
             rows.push(first_row.then_some(run.line_i));
         }
         let view = &mut self.views[idx];
+        if view.preview_code.is_some() {
+            return; // a preview has no line numbers
+        }
         view.line_number_top = top;
         if view.line_number_key.0 == rows && view.line_number_key.1 == cursor_line {
             return;

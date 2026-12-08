@@ -91,14 +91,31 @@ impl WindowState {
     /// whenever the text, the viewport size or the font size changed —
     /// each of them changes how the last lines wrap.
     pub(crate) fn update_scroll_range(&mut self, idx: usize) {
-        let visible = visible_rows(self.text_viewport_height(), self.line_height);
+        // A document's rows are all one height, so its last page is
+        // counted in rows. A preview's rows differ (headings are taller):
+        // there it is measured in pixels.
+        let in_pixels = self.views[idx].preview_code.is_some();
+        let line_height = self.line_height;
+        let visible = if in_pixels {
+            self.text_viewport_height().floor() as usize
+        } else {
+            visible_rows(self.text_viewport_height(), line_height)
+        };
         let font_system = &mut self.font_system;
         let buffer = &mut self.views[idx].text_buffer;
         let n_lines = buffer.lines.len();
         let rows_from_end = (0..n_lines).rev().map(|i| {
-            buffer
-                .line_layout(font_system, i)
-                .map_or(1, |rows| rows.len())
+            let rows = buffer.line_layout(font_system, i);
+            if in_pixels {
+                let height = |rows: &[glyphon::cosmic_text::LayoutLine]| -> f32 {
+                    rows.iter()
+                        .map(|row| row.line_height_opt.unwrap_or(line_height))
+                        .sum()
+                };
+                rows.map_or(line_height, height).ceil() as usize
+            } else {
+                rows.map_or(1, |rows| rows.len())
+            }
         });
         let max_scroll = max_scroll_line(rows_from_end, n_lines, visible);
         self.views[idx].max_scroll = max_scroll;
