@@ -222,6 +222,10 @@ impl winit::application::ApplicationHandler for Application {
         }
         // Tabs or the file tree's folder may have changed.
         self.sync_watches();
+        // A document edited in one tab may be showing in another.
+        if let Some(state) = self.window_state.as_mut() {
+            state.sync_background_views(&self.editors);
+        }
         // A previewed document may have been edited.
         self.sync_previews();
     }
@@ -278,8 +282,8 @@ impl winit::application::ApplicationHandler for Application {
                         state.scrollbar_drag_to(y, &self.editors);
                         state.window.request_redraw();
                     } else if state.selecting {
-                        let active = state.active;
-                        state.drag_select_to(&mut self.editors[active], x, y);
+                        let doc = state.active_doc();
+                        state.drag_select_to(&mut self.editors[doc], x, y);
                         state.window.request_redraw();
                     }
                 }

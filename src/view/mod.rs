@@ -394,7 +394,7 @@ impl WindowState {
         // Font metrics (and with them the line-number digit width), then the
         // first document's view (shaped, highlighted, sized).
         state.set_font_size(DEFAULT_FONT_SIZE);
-        state.add_view(editor);
+        state.add_view(editor, 0);
         // Populate the sidebar's entries + shaped buffer (open by default).
         state.rebuild_sidebar();
         state
@@ -486,13 +486,18 @@ impl WindowState {
         self.cursor_index = editor.cursor.index;
         self.anchor_line = editor.anchor.line;
         self.anchor_index = editor.anchor.index;
+        let view = &mut self.views[self.active];
+        (view.cursor, view.anchor) = (editor.cursor, editor.anchor);
     }
 
     /// Recompute the change gutter for `editor` (Phase 3e): which lines
     /// differ from HEAD, per `git diff`. Cheap enough to redo on tab
     /// switches and saves; a real editor would cache per file.
     pub(crate) fn update_gutter(&mut self, editor: &Editor) {
-        self.views[self.active].gutter_lines = doc::changed_lines(editor);
+        let lines = doc::changed_lines(editor);
+        for idx in self.views_of(self.active_doc()) {
+            self.views[idx].gutter_lines = lines.clone();
+        }
     }
 
     /// Route a key press to the editor. Returns true if the editor changed.

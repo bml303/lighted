@@ -27,6 +27,27 @@ impl Pos {
     }
 }
 
+/// Where `pos` ends up after `change`: positions before the changed range
+/// stay, positions after it move with the text, and positions inside it
+/// land at the end of what replaced it.
+pub fn map_pos(pos: Pos, change: &Change) -> Pos {
+    if pos <= change.start {
+        pos
+    } else if pos < change.old_end {
+        change.new_end
+    } else if pos.line == change.old_end.line {
+        Pos::new(
+            change.new_end.line,
+            change.new_end.index + (pos.index - change.old_end.index),
+        )
+    } else {
+        Pos::new(
+            pos.line + change.new_end.line - change.old_end.line,
+            pos.index,
+        )
+    }
+}
+
 impl From<Cursor> for Pos {
     fn from(cursor: Cursor) -> Pos {
         Pos::new(cursor.line, cursor.index)
@@ -495,6 +516,16 @@ impl Editor {
     }
 
     // --- the edit primitive ---------------------------------------------------
+
+    /// `cursor`, moved onto the nearest position that exists in the text.
+    pub fn clamp_cursor(&self, cursor: Cursor) -> Cursor {
+        let pos = self.clamp(cursor.into());
+        let mut index = pos.index;
+        while !self.lines[pos.line].is_char_boundary(index) {
+            index -= 1;
+        }
+        Cursor::new(pos.line, index)
+    }
 
     /// `pos` with its index clamped to its line's length. Positions come
     /// from cursors, which can be stale (after a line move, an undo, or a
@@ -1741,6 +1772,31 @@ mod tests {
         // Someone else's content is — once.
         assert!(e.disk_changed("two\n"));
         assert!(!e.disk_changed("two\n"));
+    }
+
+    #[test]
+    fn positions_follow_the_text_through_changes() {
+        let mut e = Editor::new_empty();
+        e.paste("one\ntwo\nthree");
+        let rev = e.revision();
+        // Replace "ne\ntw" (0:1..1:2) with three lines "A\nB\nC".
+        e.push_undo(None);
+        e.splice(Pos::new(0, 1), Pos::new(1, 2), "A\nB\nC");
+        assert_eq!(e.lines(), &["oA", "B", "Co", "three"]);
+        let changes = e.changes_since(rev).unwrap();
+        let moved = |line, index| {
+            let pos = changes.iter().fold(Pos::new(line, index), map_pos);
+            (pos.line, pos.index)
+        };
+        assert_eq!(moved(0, 0), (0, 0)); // before the change: stays
+        assert_eq!(moved(0, 1), (0, 1)); // at its start: stays
+        assert_eq!(moved(1, 0), (2, 1)); // inside what was replaced: after it
+        assert_eq!(moved(1, 2), (2, 1)); // at its end
+        assert_eq!(moved(1, 3), (2, 2)); // later on its last line: shifted
+        assert_eq!(moved(2, 4), (3, 4)); // on a later line: moved down
+        // Stale cursors are pulled back into the text.
+        let clamped = e.clamp_cursor(Cursor::new(9, 9));
+        assert_eq!((clamped.line, clamped.index), (3, 5));
     }
 
     #[test]

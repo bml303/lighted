@@ -6,22 +6,22 @@ impl Application {
     /// Ctrl+S: write the active document to its file, clear the dirty flag,
     /// and refresh the git gutter (the file may now match HEAD again).
     pub(crate) fn save_active(&mut self) {
-        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        let Some(source) = self.editors[active].source.clone() else {
+        let Some(source) = self.editors[doc].source.clone() else {
             // Untitled document: ask where to save it.
             self.request_dialog(DialogKind::SaveAs);
             return;
         };
-        if let Err(err) = self.editors[active].save_to(std::path::Path::new(&source)) {
+        if let Err(err) = self.editors[doc].save_to(std::path::Path::new(&source)) {
             self.notify(format!("Could not save {source}: {err}"));
             return;
         }
         if let Some(state) = self.window_state.as_mut() {
             state.rebuild_tabs(&self.editors);
-            state.update_title(&self.editors[active]);
-            state.update_gutter(&self.editors[active]);
+            state.update_title(&self.editors[doc]);
+            state.update_gutter(&self.editors[doc]);
             state.window.request_redraw();
         }
         // Saving the keymap file applies it.
@@ -39,10 +39,10 @@ impl Application {
             self.after_save_as = None;
             return; // one dialog at a time
         }
-        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        let editor = &self.editors[active];
+        let editor = &self.editors[doc];
         let editor_id = editor.id;
         // Start where the user is working: next to the active file, else in
         // the file tree's folder.
@@ -121,7 +121,7 @@ impl Application {
                     // The name (and maybe the language) changed: refresh
                     // tabs, title, highlighting, gutter and the file tree.
                     if let Some(state) = self.window_state.as_mut() {
-                        state.rehighlight_view(idx, &self.editors[idx]);
+                        state.rehighlight_doc(idx, &self.editors[idx]);
                         state.rebuild_sidebar();
                     }
                     self.sync_active_tab();

@@ -16,16 +16,23 @@ impl Application {
         let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
             return;
         };
-        let source = &self.editors[active];
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
+            return;
+        };
+        let source = &self.editors[doc];
         // From the preview itself, or with one open: close it.
         let open = match source.preview {
             Some(_) => Some(active),
-            None => self.editors.iter().position(|editor| {
-                editor
-                    .preview
-                    .as_ref()
-                    .is_some_and(|p| p.source == source.id)
-            }),
+            None => self
+                .editors
+                .iter()
+                .position(|editor| {
+                    editor
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.source == source.id)
+                })
+                .and_then(|doc| self.view_of(doc)),
         };
         if let Some(idx) = open {
             self.force_close_tab_at(idx);
@@ -49,9 +56,9 @@ impl Application {
             seen: None,
         });
         self.editors.push(preview);
-        let new = self.editors.len() - 1;
+        let doc = self.editors.len() - 1;
         if let Some(state) = self.window_state.as_mut() {
-            state.add_view(&self.editors[new]);
+            let new = state.add_view(&self.editors[doc], doc);
             // Into the pane on the right; if there is none, one of its own.
             if !state.panes.move_to_neighbor(new, 1) {
                 state.panes.split(new);
@@ -112,9 +119,11 @@ impl Application {
                 title,
                 seen: Some(revision),
             });
-            state.set_preview(idx, &lines, &self.editors[idx]);
-            if idx == state.active {
-                state.sync_cursor(&self.editors[idx]);
+            for view in state.views_of(idx) {
+                state.set_preview(view, &lines, &self.editors[idx]);
+                if view == state.active {
+                    state.sync_cursor(&self.editors[idx]);
+                }
             }
             if retitled {
                 state.rebuild_tabs(&self.editors);

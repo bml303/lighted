@@ -5,14 +5,17 @@
 //! drawn — nothing is re-parsed or re-shaped, and each tab keeps its scroll
 //! position.
 //!
-//! `WindowState::views` is parallel to `Application::editors`: view `i`
-//! shows editor `i`. The functions here are the only ones that add or remove
-//! views, and `app::tabs` calls them wherever it adds or removes an editor.
+//! A view shows one document — `doc`, an index into `Application::editors`
+//! — and a document can have several views (the same file in two panes).
+//! Each has its own scroll position and its own cursor: the editor's
+//! cursor is that of the view that last had the keyboard (`holds_cursor`),
+//! the others keep theirs here and take it along through edits. The
+//! functions here are the only ones that add or remove views.
 
 use glyphon::cosmic_text::{BufferLine, LineEnding};
-use glyphon::{Buffer, Metrics, Shaping};
+use glyphon::{Buffer, Cursor, Metrics, Shaping};
 
-use crate::editor::{Change, Editor, line_change};
+use crate::editor::{Change, Editor, line_change, map_pos};
 use crate::git;
 use crate::highlight::Highlighter;
 use crate::theme::Theme;
@@ -21,6 +24,15 @@ use crate::view::layout::{LINE_NUMBER_GAP, LINE_NUMBER_MIN_DIGITS};
 use crate::view::style::line_attrs;
 
 pub(crate) struct DocView {
+    /// The document shown: an index into `Application::editors`.
+    pub(crate) doc: usize,
+    /// This view's cursor and selection anchor. For the active view they
+    /// mirror the editor's.
+    pub(crate) cursor: Cursor,
+    pub(crate) anchor: Cursor,
+    /// The editor's cursor is this view's (see the module docs). True for
+    /// at most one view of a document.
+    pub(crate) holds_cursor: bool,
     /// The document's shaped text. Also owns the scroll position.
     pub(crate) text_buffer: Buffer,
     /// Syntax highlighter (tree-sitter) for the document's language. Holds
@@ -165,7 +177,7 @@ pub(crate) fn update_document_text(
 impl WindowState {
     /// Build the view for `editor`: shaped, highlighted and sized for pane
     /// `pane`, scrolled to the top.
-    fn build_view(&mut self, editor: &Editor, pane: usize) -> DocView {
+    fn build_view(&mut self, editor: &Editor, doc: usize, pane: usize) -> DocView {
         let mut text_buffer = Buffer::new(
             &mut self.font_system,
             Metrics::new(self.font_size, self.line_height),
@@ -189,6 +201,10 @@ impl WindowState {
         text_buffer.shape_until_scroll(&mut self.font_system, false);
 
         DocView {
+            doc,
+            cursor: editor.cursor,
+            anchor: editor.anchor,
+            holds_cursor: !self.views.iter().any(|view| view.doc == doc),
             text_buffer,
             highlighter,
             revision: editor.revision(),
@@ -204,14 +220,100 @@ impl WindowState {
         }
     }
 
-    /// Append the view for a newly added editor (which must be the last one
-    /// in `Application::editors`). It becomes a tab of the focused pane.
-    pub(crate) fn add_view(&mut self, editor: &Editor) {
+    /// Add a view of `editor`, which is document `doc`. It becomes a tab
+    /// of the focused pane; its index is returned.
+    pub(crate) fn add_view(&mut self, editor: &Editor, doc: usize) -> usize {
         let pane = self.focused_pane();
-        let view = self.build_view(editor, pane);
+        let view = self.build_view(editor, doc, pane);
         self.views.push(view);
-        self.panes.add(pane, self.views.len() - 1);
-        self.update_scroll_range(self.views.len() - 1);
+        let idx = self.views.len() - 1;
+        self.panes.add(pane, idx);
+        self.update_scroll_range(idx);
+        idx
+    }
+
+    /// The views showing document `doc`.
+    pub(crate) fn views_of(&self, doc: usize) -> Vec<usize> {
+        (0..self.views.len())
+            .filter(|v| self.views[*v].doc == doc)
+            .collect()
+    }
+
+    /// The document the active view shows.
+    pub(crate) fn active_doc(&self) -> usize {
+        self.views[self.active].doc
+    }
+
+    /// Document `doc` was removed from `Application::editors`: the ones
+    /// after it moved down one index.
+    pub(crate) fn doc_removed(&mut self, doc: usize) {
+        for view in &mut self.views {
+            if view.doc > doc {
+                view.doc -= 1;
+            }
+        }
+    }
+
+    /// Bring view `idx` up to date with its document, if it is not: the
+    /// text was edited through another view (or reloaded from disk). A
+    /// cursor of its own is carried through the changes.
+    pub(crate) fn sync_stale_view(&mut self, idx: usize, editor: &Editor) {
+        let view = &mut self.views[idx];
+        if view.preview_code.is_some() {
+            return;
+        }
+        if view.holds_cursor {
+            if idx != self.active {
+                (view.cursor, view.anchor) = (editor.cursor, editor.anchor);
+            }
+        } else if view.revision != editor.revision() {
+            let changes = editor.changes_since(view.revision).unwrap_or(&[]);
+            let moved = |cursor: Cursor| {
+                let pos = changes.iter().fold(cursor.into(), map_pos);
+                editor.clamp_cursor(Cursor::new(pos.line, pos.index))
+            };
+            (view.cursor, view.anchor) = (moved(view.cursor), moved(view.anchor));
+        }
+        if view.revision == editor.revision() {
+            return;
+        }
+        self.update_line_number_width(idx, editor.lines().len());
+        self.sync_view_text(idx, editor);
+        self.views[idx]
+            .text_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        self.update_scroll_range(idx);
+        self.window.request_redraw();
+    }
+
+    /// `sync_stale_view` for every view but the active one, which the
+    /// editing code keeps current itself.
+    pub(crate) fn sync_background_views(&mut self, editors: &[Editor]) {
+        for idx in 0..self.views.len() {
+            if idx != self.active {
+                self.sync_stale_view(idx, &editors[self.views[idx].doc]);
+            }
+        }
+    }
+
+    /// View `idx` is getting the keyboard: make the editor's cursor its
+    /// cursor. The view that had it keeps a copy.
+    pub(crate) fn take_cursor(&mut self, idx: usize, editor: &mut Editor) {
+        self.sync_stale_view(idx, editor);
+        if self.views[idx].holds_cursor {
+            return;
+        }
+        let doc = self.views[idx].doc;
+        for view in &mut self.views {
+            if view.doc == doc && view.holds_cursor {
+                (view.cursor, view.anchor) = (editor.cursor, editor.anchor);
+                view.holds_cursor = false;
+            }
+        }
+        let view = &mut self.views[idx];
+        editor.cursor = editor.clamp_cursor(view.cursor);
+        editor.anchor = editor.clamp_cursor(view.anchor);
+        view.holds_cursor = true;
     }
 
     /// Drop the view of a removed editor. Returns the document now shown
@@ -229,17 +331,21 @@ impl WindowState {
     /// Replace view `idx` with a fresh one, for when its editor was replaced
     /// by a different document.
     pub(crate) fn reset_view(&mut self, idx: usize, editor: &Editor) {
-        self.views[idx] = self.build_view(editor, self.panes.of(idx));
+        let doc = self.views[idx].doc;
+        self.views[idx] = self.build_view(editor, doc, self.panes.of(idx));
+        self.views[idx].holds_cursor = true;
         self.update_scroll_range(idx);
     }
 
-    /// The document behind view `idx` changed its file name (Save As): pick
-    /// the highlighter for the new name and re-color the text. Scroll
-    /// position is kept.
-    pub(crate) fn rehighlight_view(&mut self, idx: usize, editor: &Editor) {
-        self.views[idx].highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);
-        self.resync_view_text(idx, editor, true);
-        self.views[idx].gutter_lines = changed_lines(editor);
+    /// Document `doc` changed its file name (Save As): pick the
+    /// highlighter for the new name and re-color the text in its views.
+    /// Scroll positions are kept.
+    pub(crate) fn rehighlight_doc(&mut self, doc: usize, editor: &Editor) {
+        for idx in self.views_of(doc) {
+            self.views[idx].highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);
+            self.resync_view_text(idx, editor, true);
+            self.views[idx].gutter_lines = changed_lines(editor);
+        }
     }
 
     /// Bring view `idx` up to date with `editor`'s text, by applying the

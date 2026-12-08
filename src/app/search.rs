@@ -14,8 +14,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        let editor = &mut self.editors[active];
+        let doc = state.active_doc();
+        let editor = &mut self.editors[doc];
         let seed = editor.selected_text().filter(|t| !t.contains('\n'));
         let find = state.find.get_or_insert(FindState {
             query: String::new(),
@@ -47,8 +47,8 @@ impl Application {
         if state.find.is_none() {
             return;
         }
-        let active = state.active;
-        state.find_jump(&mut self.editors[active], jump);
+        let doc = state.active_doc();
+        state.find_jump(&mut self.editors[doc], jump);
         state.window.request_redraw();
     }
 
@@ -59,11 +59,11 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return false;
         };
+        let doc = state.active_doc();
         let Some(find) = state.find.as_mut() else {
             return false;
         };
-        let active = state.active;
-        let editor = &mut self.editors[active];
+        let editor = &mut self.editors[doc];
         let step = if shift {
             FindJump::Prev
         } else {
@@ -125,8 +125,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        let editor = &mut self.editors[active];
+        let doc = state.active_doc();
+        let editor = &mut self.editors[doc];
         let Some(find) = state.find.as_ref() else {
             return;
         };
@@ -149,7 +149,7 @@ impl Application {
                 // The cursor now sits after the replacement, so searching
                 // from it can't re-match inside the new text.
                 if let Some(state) = self.window_state.as_mut() {
-                    state.find_jump(&mut self.editors[active], FindJump::Here);
+                    state.find_jump(&mut self.editors[doc], FindJump::Here);
                     state.window.request_redraw();
                 }
             }
@@ -165,7 +165,7 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
+        let doc = state.active_doc();
         let Some(find) = state.find.as_ref() else {
             return;
         };
@@ -177,7 +177,7 @@ impl Application {
             .iter()
             .map(|m| (m.line, m.start, m.end))
             .collect();
-        let n = self.editors[active].replace_all(&ranges, &replacement);
+        let n = self.editors[doc].replace_all(&ranges, &replacement);
         if n == 0 {
             return;
         }
@@ -197,8 +197,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        let editor = &mut self.editors[active];
+        let doc = state.active_doc();
+        let editor = &mut self.editors[doc];
         if let Some(find) = state.find.as_mut() {
             let line = text.lines().next().unwrap_or("");
             match find.replace.as_mut().filter(|_| find.in_replace) {

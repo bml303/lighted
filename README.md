@@ -109,11 +109,11 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle the tabs of the focused pane
 
 **Panes** (the document area split into columns, each with its own tabs):
-- **Ctrl+\\** — split right: a new pane opens next to the focused one and takes the active tab (or a new empty document, if that tab is the pane's only one)
+- **Ctrl+\\** — split right: a new pane opens next to the focused one, showing the active document a second time at the same place. The two tabs scroll and move their cursors independently; an edit in one shows in the other at once.
 - **Alt+→ / Alt+←** — focus the next / previous pane; clicking into a pane focuses it too
 - **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side
 - A pane closes when its last tab is closed or moved away. The mouse wheel and the scrollbar work on the pane under the mouse, focused or not.
-- A document is a tab of one pane: the same file cannot be shown in two panes yet.
+- Closing a tab asks about unsaved changes only when it is the last one showing that document.
 
 **Markdown preview:**
 - **Ctrl+Shift+V** in a Markdown file opens its preview in the pane to the right (a new pane, if there is none); again closes it. The preview follows the source as you type.
@@ -214,7 +214,8 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
-- Panes (`view/panes.rs`): each pane lists the documents that are its tabs and the one it shows; panes share the document area in equal columns. `active` stays the one document with the keyboard, and the focused pane is simply the one holding it. Each frame draws every pane's current view — text, line numbers, selection, diagnostics, scrollbar — clipped to the pane; only the active one gets a cursor.
+- Tabs are views, not documents: a `DocView` names the document it shows (`doc`, an index into the editors), and a document can have several — the same file in two panes. The editor's cursor belongs to the view that last had the keyboard; the others keep their own and carry it through edits using the change log (`map_pos`). Views that are not active catch up with their document once per event-loop pass.
+- Panes (`view/panes.rs`): each pane lists the views that are its tabs and the one it shows; panes share the document area in equal columns. `active` stays the one document with the keyboard, and the focused pane is simply the one holding it. Each frame draws every pane's current view — text, line numbers, selection, diagnostics, scrollbar — clipped to the pane; only the active one gets a cursor.
 - A Markdown preview is an ordinary read-only document whose text is the laid-out Markdown; its view's buffer gets fonts and sizes from the layout's styles instead of colors from a highlighter. Selection, search and scrolling therefore work as everywhere else.
 - One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, with one `BufferLine` per editor line. After an edit only the lines that were edited or re-colored are replaced (`update_document_text` in `view/doc.rs`); every other line keeps its shaping and layout. On a 20 000-line Rust file that takes a keystroke from ~60 ms to ~0.5 ms (release build; `cargo test --release sync_timing -- --ignored --nocapture`). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
@@ -328,8 +329,7 @@ Phase 3 is delivered in sub-phases:
   its own tabs.
 - ~~**Phase 8c — Markdown preview**~~ ✅ done: a live preview in the
   pane next to the source.
-- **Next:** LSP hover and go-to-definition, the same
-  document in two panes, embedded languages (injections), multiple
+- **Next:** LSP hover and go-to-definition, embedded languages (injections), multiple
   cursors, settings.
 - **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.

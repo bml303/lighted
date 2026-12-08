@@ -27,7 +27,7 @@ impl Application {
         let Some(editor) = self
             .window_state
             .as_ref()
-            .and_then(|s| self.editors.get(s.active))
+            .and_then(|s| self.editors.get(s.active_doc()))
         else {
             return;
         };
@@ -116,7 +116,7 @@ impl Application {
         let Some(editor) = self
             .window_state
             .as_ref()
-            .and_then(|s| self.editors.get(s.active))
+            .and_then(|s| self.editors.get(s.active_doc()))
             .filter(|e| {
                 e.source
                     .as_deref()
