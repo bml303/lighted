@@ -361,7 +361,8 @@ impl Editor {
     /// Move the current line up (-1) or down (+1), like VSCode's Alt+Up/Down.
     /// Returns false when the line cannot move. The cursor follows the line
     /// (column preserved, clamped to the new line length); an anchor on the
-    /// moved line follows too.
+    /// moved line follows too, and an anchor elsewhere shifts when the move
+    /// crosses over it (so a selection keeps pointing at the same text).
     pub fn move_line(&mut self, delta: i32) -> bool {
         let old = self.cursor.line;
         let target = old as i64 + i64::from(delta);
@@ -373,8 +374,18 @@ impl Editor {
         self.lines.insert(target as usize, line);
         self.cursor.line = target as usize;
         self.cursor.index = self.cursor.index.min(self.lines[target as usize].len());
-        if self.anchor.line == old {
+
+        // Keep the anchor pointing at the same text:
+        // - on the moved line: follow it (and clamp the column),
+        // - between old and target: shift by one in the direction of the move.
+        let a = self.anchor.line;
+        if a == old {
             self.anchor.line = target as usize;
+            self.anchor.index = self.anchor.index.min(self.lines[target as usize].len());
+        } else if delta > 0 && old < a && a <= target as usize {
+            self.anchor.line = a - 1;
+        } else if delta < 0 && target as usize <= a && a < old {
+            self.anchor.line = a + 1;
         }
         self.dirty = true;
         true
@@ -407,16 +418,24 @@ impl Editor {
     fn delete_selection_between(&mut self, a: Cursor, b: Cursor) {
         let (start, end) = if a < b { (a, b) } else { (b, a) };
 
+        // Clamp indices to the actual line lengths: a stale cursor (from a
+        // line move, undo, or a motion that landed past the end) must not
+        // panic the delete.
+        let start_line_len = self.lines[start.line].len();
+        let start_idx = start.index.min(start_line_len);
+        let end_line_len = self.lines[end.line].len();
+        let end_idx = end.index.min(end_line_len);
+
         if start.line == end.line {
             // Selection within a single line.
             let line = &mut self.lines[start.line];
-            line.replace_range(start.index..end.index, "");
+            line.replace_range(start_idx..end_idx, "");
         } else {
             // Multi-line selection: join the lines.
             let start_line = &self.lines[start.line];
             let end_line = &self.lines[end.line];
-            let prefix = start_line[..start.index].to_string();
-            let suffix = end_line[end.index..].to_string();
+            let prefix = start_line[..start_idx].to_string();
+            let suffix = end_line[end_idx..].to_string();
             let joined = format!("{}{}", prefix, suffix);
 
             // Remove lines from start.line to end.line, then insert the joined line.
@@ -424,8 +443,8 @@ impl Editor {
             self.lines.insert(start.line, joined);
         }
 
-        self.cursor = start;
-        self.anchor = start;
+        self.cursor = Cursor::new(start.line, start_idx);
+        self.anchor = self.cursor;
         self.dirty = true;
     }
 
@@ -547,6 +566,39 @@ mod tests {
         assert_eq!(ed.cursor.line, 0);
         // Moving the first line up again is a no-op.
         assert!(!ed.move_line(-1));
+    }
+
+    #[test]
+    fn move_line_shifts_anchor_across() {
+        // Crossing case: move line 2 up to line 0, crossing over lines 0 and 1.
+        let mut ed = Editor::new_empty();
+        ed.insert_text("aaa");
+        ed.insert_newline();
+        ed.insert_text("bbb");
+        ed.insert_newline();
+        ed.insert_text("ccc");
+        ed.anchor = Cursor::new(0, 0); // anchor on "aaa" (line 0)
+        ed.cursor = Cursor::new(2, 0); // cursor on "ccc" (line 2)
+        // Move line 2 up twice: first to line 1, then to line 0.
+        assert!(ed.move_line(-1)); // "ccc" now on line 1; lines ["aaa", "ccc", "bbb"]
+        assert!(ed.move_line(-1)); // "ccc" now on line 0; lines ["ccc", "aaa", "bbb"]
+        // The anchor (on "aaa") shifted from line 0 to line 1 because the
+        // moved line crossed over it.
+        assert_eq!(ed.anchor.line, 1);
+        assert_eq!(ed.anchor.index, 0);
+        assert_eq!(ed.text(), "ccc\naaa\nbbb");
+    }
+
+    #[test]
+    fn delete_clamps_stale_cursor() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("abcde");
+        // Simulate a stale selection whose end index is past the line end
+        // (as can happen after a line move leaves the anchor behind).
+        ed.anchor = Cursor::new(0, 0);
+        ed.cursor = Cursor::new(0, 6); // one past the 5-char line
+        ed.backspace(); // must not panic
+        assert_eq!(ed.text(), "");
     }
 
     #[test]
