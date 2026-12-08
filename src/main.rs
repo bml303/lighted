@@ -48,6 +48,13 @@ use winit::{
     window::Window,
 };
 
+/// Gap between the line-number column and the document text, in physical
+/// pixels. The git change bar lives inside this gap.
+const LINE_NUMBER_GAP: f32 = 18.0;
+/// The line-number column is always at least this many digits wide, so the
+/// text doesn't shift when a short file grows past 9 lines.
+const LINE_NUMBER_MIN_DIGITS: usize = 3;
+
 /// Width of the cursor bar, in physical pixels.
 const CURSOR_WIDTH: f32 = 3.0;
 
@@ -1459,6 +1466,20 @@ struct WindowState {
     /// top edge), so the thumb doesn't jump to the cursor on pickup.
     scrollbar_drag: Option<f32>,
 
+    /// Line numbers: a small text buffer holding one row per *visible* layout
+    /// row (blank for wrapped continuation rows), rebuilt only when
+    /// `line_number_key` — the visible rows + cursor line — changes.
+    line_number_buffer: Buffer,
+    line_number_key: (Vec<Option<usize>>, usize),
+    /// Screen y offset (relative to the text origin) of the first row.
+    line_number_top: f32,
+    /// Digits the column currently reserves, and the resulting width in
+    /// pixels (digits × monospace advance + `LINE_NUMBER_GAP`).
+    line_number_digits: usize,
+    line_number_width: f32,
+    /// Advance width of one monospace digit at the editor font size.
+    char_width: f32,
+
     /// True while the left button is held after a single press in the
     /// document: mouse motion then extends the selection (drag select).
     selecting: bool,
@@ -1581,6 +1602,22 @@ impl WindowState {
         );
         text_buffer.shape_until_scroll(&mut font_system, false);
 
+        // Line numbers: same metrics as the document so rows line up 1:1.
+        let mut line_number_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(editor.font_size, editor.line_height),
+        );
+        line_number_buffer.set_size(None, None);
+        // Measure one monospace digit; the column width derives from it.
+        line_number_buffer.set_text("0", &base_attrs(theme), Shaping::Advanced, None);
+        line_number_buffer.shape_until_scroll(&mut font_system, false);
+        let char_width = line_number_buffer
+            .layout_runs()
+            .next()
+            .map(|run| run.line_w)
+            .filter(|w| *w > 0.0)
+            .unwrap_or(editor.font_size * 0.6);
+
         // Sidebar text buffer (empty until the sidebar is opened).
         let sidebar_buffer = Buffer::new(
             &mut font_system,
@@ -1674,6 +1711,12 @@ impl WindowState {
             dropdown_width: 0.0,
             wheel_accum: 0.0,
             scrollbar_drag: None,
+            line_number_buffer,
+            line_number_key: (Vec::new(), usize::MAX),
+            line_number_top: 0.0,
+            line_number_digits: 0,
+            line_number_width: 0.0,
+            char_width,
             selecting: false,
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
@@ -1692,6 +1735,10 @@ impl WindowState {
             rect_vertex_buffer,
             window,
         };
+        // Reserve the line-number column (this also re-flows the text to the
+        // width that remains).
+        state.update_line_number_width(editor.lines().len());
+        state.reflow_text();
         // Populate the sidebar's entries + shaped buffer (open by default).
         state.rebuild_sidebar();
         state
@@ -1705,7 +1752,73 @@ impl WindowState {
         } else {
             0.0
         };
-        (sx + PADDING, TOP_BAR_HEIGHT + PADDING)
+        (
+            sx + PADDING + self.line_number_width,
+            TOP_BAR_HEIGHT + PADDING,
+        )
+    }
+
+    // --- line numbers (Phase 5b) ---------------------------------------------
+
+    /// Size the line-number column for a document of `n_lines` lines. When
+    /// the digit count changes (9 → 10 → 100 … lines, or a tab switch) the
+    /// text origin moves, so the document is re-flowed.
+    fn update_line_number_width(&mut self, n_lines: usize) {
+        let digits = n_lines.max(1).to_string().len().max(LINE_NUMBER_MIN_DIGITS);
+        if digits == self.line_number_digits {
+            return;
+        }
+        self.line_number_digits = digits;
+        self.line_number_width = digits as f32 * self.char_width + LINE_NUMBER_GAP;
+        self.line_number_key.1 = usize::MAX; // force a rebuild (padding changed)
+        self.reflow_text();
+    }
+
+    /// Rebuild the line-number buffer to match the rows currently visible in
+    /// the document buffer. Called every frame; does nothing unless the
+    /// visible rows or the cursor line changed.
+    fn update_line_numbers(&mut self) {
+        // One entry per visible layout row: `Some(line)` on the first row of
+        // a document line, `None` on the continuation rows of a wrapped line.
+        let mut rows: Vec<Option<usize>> = Vec::new();
+        let mut top = 0.0;
+        for run in self.text_buffer.layout_runs() {
+            if rows.is_empty() {
+                top = run.line_top;
+            }
+            let first_row = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0) == 0;
+            rows.push(first_row.then_some(run.line_i));
+        }
+        self.line_number_top = top;
+        if self.line_number_key.0 == rows && self.line_number_key.1 == self.cursor_line {
+            return;
+        }
+
+        // Right-aligned numbers; the cursor's line is drawn in the full
+        // foreground color, the rest dimmed toward the background.
+        let digits = self.line_number_digits;
+        let labels: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                Some(line) => format!("{:>digits$}\n", line + 1),
+                None => "\n".to_string(),
+            })
+            .collect();
+        let base = base_attrs(&self.theme);
+        let (fg, bg) = (self.theme.foreground, self.theme.background);
+        let mix = |a: u8, b: u8| ((a as f32) * 0.45 + (b as f32) * 0.55) as u8;
+        let dim = base
+            .clone()
+            .color(Color::rgb(mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2)));
+        let spans = labels.iter().zip(&rows).map(|(label, row)| {
+            let current = *row == Some(self.cursor_line);
+            (label.as_str(), if current { base.clone() } else { dim.clone() })
+        });
+        self.line_number_buffer
+            .set_rich_text(spans, &base, Shaping::Advanced, None);
+        self.line_number_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        self.line_number_key = (rows, self.cursor_line);
     }
 
     /// Height of the visible document area: the window minus the top chrome
@@ -2038,6 +2151,7 @@ impl WindowState {
     /// the view back to line 1. Afterwards we ask cosmic-text to keep the
     /// cursor in view (it only scrolls when the cursor is off-screen).
     fn sync_text_buffer(&mut self, editor: &Editor) {
+        self.update_line_number_width(editor.lines().len());
         let text = editor.text();
         let spans = self.highlighter.highlight(&text);
         let theme = self.theme.clone();
@@ -2143,6 +2257,15 @@ impl WindowState {
                 editor.delete_forward();
                 return true;
             }
+            // Tab indents (or inserts whitespace to the next indent stop);
+            // Shift+Tab outdents.
+            KeyCode::Tab => {
+                if extend {
+                    return editor.outdent();
+                }
+                editor.indent();
+                return true;
+            }
 
             // VSCode-compatible editing shortcuts that don't need the buffer
             // for layout information (the word/doc motions below do).
@@ -2242,6 +2365,7 @@ impl WindowState {
         }
 
         // --- text areas: the document + one per tab label --------------------
+        self.update_line_numbers();
         let (origin_x, origin_y) = self.text_origin();
         // The document is clipped below the top chrome, so a line scrolled up
         // past the top never bleeds into the menu/tab bars. (The buffer also
@@ -2268,6 +2392,17 @@ impl WindowState {
             default_color: fg,
             custom_glyphs: &[],
         }];
+
+        // Line numbers: left of the document, aligned row-for-row with it.
+        areas.push(TextArea {
+            buffer: &self.line_number_buffer,
+            left: origin_x - self.line_number_width,
+            top: origin_y + self.line_number_top,
+            scale: 1.0,
+            bounds: doc_bounds,
+            default_color: fg,
+            custom_glyphs: &[],
+        });
 
         // Menu bar titles (one text area each, positioned by `menu_hit_rects`).
         let menu_top = (MENU_BAR_HEIGHT - MENU_FONT * 1.5) / 2.0;

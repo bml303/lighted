@@ -2,7 +2,7 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
-**Current state: Phase 5a.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, starting with the system clipboard and mouse drag selection.
+**Current state: Phase 5b.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers and indentation.
 
 ## The stack
 
@@ -52,6 +52,9 @@ cargo run -- path/to/file  # opens a file
 - **Ctrl+C / Ctrl+X / Ctrl+V** — copy / cut / paste (system clipboard)
 - **Ctrl+Z**, **Ctrl+Shift+Z / Ctrl+Y** — undo, redo
 - **Ctrl+A** — select all
+- **Tab** — indent the selected lines, or insert whitespace to the next indent stop
+- **Shift+Tab** — outdent the selected lines (or the cursor's line)
+- **Enter** — new line, keeping the current indentation (one level deeper after `{`, `(` or `[`)
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
@@ -166,8 +169,12 @@ Phase 3 is delivered in sub-phases:
   the system clipboard (`arboard`, Wayland data-control with X11 fallback;
   paste is one undo step and normalizes line endings), an Edit menu, mouse
   drag selection with edge auto-scroll, and Shift+click to extend.
-- **Phase 5 — daily-driver basics (next):** line numbers, auto-indent and
-  Tab/Shift+Tab indent, find in file, Save As / Open dialogs, and an
+- ~~**Phase 5b — line numbers + indentation**~~ ✅ done: a line-number
+  column (built from the visible layout rows, so wrapped lines and scrolling
+  stay aligned; the cursor's line is highlighted), auto-indent on Enter
+  (including the `{|}` three-line split), and Tab / Shift+Tab indent and
+  outdent. Indentation is 4 spaces, or tabs when the file already uses them.
+- **Phase 5 — daily-driver basics (next):** find in file, Save As / Open dialogs, and an
   unsaved-changes guard.
 - **Phase 6 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.

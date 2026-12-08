@@ -11,6 +11,9 @@ use glyphon::Cursor;
 /// Padding around the text area, in physical pixels.
 pub const PADDING: f32 = 16.0;
 
+/// Spaces per indentation level (when the document doesn't use tabs).
+pub const INDENT_WIDTH: usize = 4;
+
 /// One undoable step: the full document state before a change, plus a
 /// label describing what the step did (used to coalesce consecutive
 /// typing into a single undo entry).
@@ -256,14 +259,43 @@ impl Editor {
 
         self.push_undo(Some("newline"));
 
-        let idx = self.cursor.index;
+        let unit = self.indent_unit();
+        let idx = self.cursor.index.min(self.lines[self.cursor.line].len());
         let line = self.lines.remove(self.cursor.line);
         let before = line[..idx].to_string();
         let after = line[idx..].to_string();
+
+        // Auto-indent: the new line inherits the current line's leading
+        // whitespace (only the part left of the cursor), plus one level
+        // after an opening bracket.
+        let ws_len = before.len() - before.trim_start_matches([' ', '\t']).len();
+        let base = before[..ws_len].to_string();
+        let opener = before.trim_end().chars().last();
+        let closer = match opener {
+            Some('{') => Some('}'),
+            Some('(') => Some(')'),
+            Some('[') => Some(']'),
+            _ => None,
+        };
+        let mut indent = base.clone();
+        if closer.is_some() {
+            indent.push_str(&unit);
+        }
+        // Enter between a bracket pair (`{|}`) opens an indented line and
+        // pushes the closer onto its own line at the original indent.
+        let between_pair = closer.is_some() && after.trim_start().chars().next() == closer;
+
         self.lines.insert(self.cursor.line, before);
-        self.lines.insert(self.cursor.line + 1, after);
+        if between_pair {
+            self.lines.insert(self.cursor.line + 1, indent.clone());
+            self.lines
+                .insert(self.cursor.line + 2, format!("{base}{}", after.trim_start()));
+        } else {
+            self.lines
+                .insert(self.cursor.line + 1, format!("{indent}{after}"));
+        }
         self.cursor.line += 1;
-        self.cursor.index = 0;
+        self.cursor.index = indent.len();
         // Collapse the anchor to the cursor.
         self.anchor = self.cursor;
         self.dirty = true;
@@ -402,6 +434,99 @@ impl Editor {
     /// visually identical to (L, I, Before) — they shouldn't count as a selection.
     pub fn has_selection(&self) -> bool {
         self.cursor.line != self.anchor.line || self.cursor.index != self.anchor.index
+    }
+
+    // --- indentation ---------------------------------------------------------
+
+    /// One indentation level for this document: a tab if the file already
+    /// indents with tabs, otherwise `INDENT_WIDTH` spaces.
+    pub fn indent_unit(&self) -> String {
+        if self.lines.iter().take(500).any(|l| l.starts_with('\t')) {
+            "\t".to_string()
+        } else {
+            " ".repeat(INDENT_WIDTH)
+        }
+    }
+
+    /// The lines an indent/outdent applies to: every line the selection
+    /// touches — except a last line where the selection ends at column 0
+    /// (nothing on it is actually selected, VSCode-style).
+    fn selected_line_range(&self) -> std::ops::RangeInclusive<usize> {
+        let (start, end) = if self.anchor < self.cursor {
+            (self.anchor, self.cursor)
+        } else {
+            (self.cursor, self.anchor)
+        };
+        let last = if end.line > start.line && end.index == 0 {
+            end.line - 1
+        } else {
+            end.line
+        };
+        start.line..=last
+    }
+
+    /// Tab. With a multi-line selection, indent every selected line one
+    /// level. Otherwise insert whitespace up to the next indent stop
+    /// (replacing a single-line selection, like typing would).
+    pub fn indent(&mut self) {
+        let unit = self.indent_unit();
+        if self.cursor.line == self.anchor.line {
+            if unit == "\t" {
+                self.insert_text("\t");
+            } else {
+                // Column of the insertion point, in characters.
+                let at = self.cursor.index.min(self.anchor.index);
+                let line = &self.lines[self.cursor.line];
+                let col = line[..at.min(line.len())].chars().count();
+                let n = INDENT_WIDTH - col % INDENT_WIDTH;
+                self.insert_text(&" ".repeat(n));
+            }
+            return;
+        }
+        self.push_undo(None);
+        for i in self.selected_line_range() {
+            if self.lines[i].is_empty() {
+                continue; // don't create trailing whitespace on blank lines
+            }
+            self.lines[i].insert_str(0, &unit);
+            if self.cursor.line == i {
+                self.cursor.index += unit.len();
+            }
+            if self.anchor.line == i {
+                self.anchor.index += unit.len();
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Shift+Tab: remove one indentation level (a tab, or up to
+    /// `INDENT_WIDTH` leading spaces) from every line the selection touches,
+    /// or from the cursor's line. Returns false if nothing changed.
+    pub fn outdent(&mut self) -> bool {
+        let range = self.selected_line_range();
+        let removal = |line: &str| -> usize {
+            if line.starts_with('\t') {
+                1
+            } else {
+                line.bytes().take(INDENT_WIDTH).take_while(|b| *b == b' ').count()
+            }
+        };
+        if range.clone().all(|i| removal(&self.lines[i]) == 0) {
+            return false;
+        }
+        self.push_undo(None);
+        for i in range {
+            let n = removal(&self.lines[i]);
+            self.lines[i].replace_range(..n, "");
+            if self.cursor.line == i {
+                self.cursor.index = self.cursor.index.saturating_sub(n);
+            }
+            if self.anchor.line == i {
+                self.anchor.index = self.anchor.index.saturating_sub(n);
+            }
+        }
+        self.dirty = true;
+        true
     }
 
     /// The selected text (lines joined with `\n`), or `None` when the
@@ -803,5 +928,89 @@ mod tests {
         assert_eq!(e.lines(), &["oree"]);
         assert!(e.undo());
         assert_eq!(e.lines(), &["one", "two", "three"]);
+    }
+
+    #[test]
+    fn newline_keeps_indentation() {
+        let mut e = Editor::new_empty();
+        e.paste("    let x = 1;");
+        e.insert_newline();
+        assert_eq!(e.lines(), &["    let x = 1;", "    "]);
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 4));
+    }
+
+    #[test]
+    fn newline_after_opener_indents_one_level() {
+        let mut e = Editor::new_empty();
+        e.paste("fn main() {");
+        e.insert_newline();
+        assert_eq!(e.lines(), &["fn main() {", "    "]);
+    }
+
+    #[test]
+    fn newline_between_brackets_splits_into_three_lines() {
+        let mut e = Editor::new_empty();
+        e.paste("    if x {}");
+        e.cursor = Cursor::new(0, 10);
+        e.anchor = e.cursor;
+        e.insert_newline();
+        assert_eq!(e.lines(), &["    if x {", "        ", "    }"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 8));
+    }
+
+    #[test]
+    fn newline_inside_leading_whitespace_does_not_double_indent() {
+        let mut e = Editor::new_empty();
+        e.paste("        foo");
+        e.cursor = Cursor::new(0, 4);
+        e.anchor = e.cursor;
+        e.insert_newline();
+        assert_eq!(e.lines(), &["    ", "        foo"]);
+    }
+
+    #[test]
+    fn tab_inserts_to_next_indent_stop() {
+        let mut e = Editor::new_empty();
+        e.paste("ab");
+        e.indent();
+        assert_eq!(e.lines(), &["ab  "]);
+        e.indent();
+        assert_eq!(e.lines(), &["ab      "]);
+    }
+
+    #[test]
+    fn tab_uses_tabs_in_tab_indented_files() {
+        let mut e = Editor::new_empty();
+        e.paste("a\n\tb");
+        e.indent();
+        assert_eq!(e.lines(), &["a", "\tb\t"]);
+    }
+
+    #[test]
+    fn indent_and_outdent_selected_lines() {
+        let mut e = Editor::new_empty();
+        e.paste("one\n\ntwo\nthree");
+        // Selection ends at column 0 of "three": that line is left alone.
+        e.anchor = Cursor::new(0, 1);
+        e.cursor = Cursor::new(3, 0);
+        e.indent();
+        assert_eq!(e.lines(), &["    one", "", "    two", "three"]);
+        assert_eq!((e.anchor.index, e.cursor.index), (5, 0));
+        assert!(e.outdent());
+        assert_eq!(e.lines(), &["one", "", "two", "three"]);
+        assert_eq!(e.anchor.index, 1);
+        assert!(!e.outdent());
+        // Two undo steps: the outdent, then the indent.
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["    one", "", "    two", "three"]);
+    }
+
+    #[test]
+    fn outdent_removes_partial_indent_on_cursor_line() {
+        let mut e = Editor::new_empty();
+        e.paste("  x");
+        assert!(e.outdent());
+        assert_eq!(e.lines(), &["x"]);
+        assert_eq!(e.cursor.index, 1);
     }
 }
