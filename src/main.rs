@@ -21,6 +21,7 @@
 //! pass; rectangles are drawn in two ranges (behind / in front of the text).
 
 mod editor;
+mod git;
 mod highlight;
 mod lsp;
 
@@ -309,6 +310,31 @@ impl Application {
         true
     }
 
+    /// Ctrl+S: write the active document to its file, clear the dirty flag,
+    /// and refresh the git gutter (the file may now match HEAD again).
+    fn save_active(&mut self) {
+        let Some(source) = self
+            .window_state
+            .as_ref()
+            .and_then(|s| self.editors.get(s.active))
+            .and_then(|e| e.source.clone())
+        else {
+            return; // untitled document: nowhere to save to (yet)
+        };
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let text = self.editors[active].text();
+        if std::fs::write(&source, text).is_ok() {
+            self.editors[active].dirty = false;
+            state.rebuild_tabs(&self.editors);
+            state.update_title(&self.editors[active]);
+            state.update_gutter(&self.editors[active]);
+            state.window.request_redraw();
+        }
+    }
+
     /// Open a file from the sidebar: switch to its tab if already open,
     /// otherwise open it in a new tab.
     fn open_file(&mut self, path: std::path::PathBuf) {
@@ -340,6 +366,7 @@ impl Application {
         state.sync_text_buffer(&self.editors[active]);
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[active]);
+        state.update_gutter(&self.editors[active]);
         state.window.request_redraw();
         // Keep the language server in sync with the active document.
         self.ensure_lsp();
@@ -508,6 +535,7 @@ impl Application {
                 KeyCode::KeyN => self.new_tab(),
                 KeyCode::KeyW => self.close_tab(),
                 KeyCode::KeyB => self.toggle_sidebar(),
+                KeyCode::KeyS => self.save_active(),
                 KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
                 _ => {}
             }
@@ -767,6 +795,10 @@ struct WindowState {
     status_message: String,
     status_buffer: Buffer,
 
+    /// 0-based line indices that differ from HEAD, for the change gutter
+    /// (Phase 3e). Recomputed on tab switch and after save.
+    gutter_lines: Vec<usize>,
+
     rect_pipeline: wgpu::RenderPipeline,
     rect_bind_group: wgpu::BindGroup,
     rect_uniform_buffer: wgpu::Buffer,
@@ -887,6 +919,7 @@ impl WindowState {
             last_mouse: None,
             status_message: String::new(),
             status_buffer,
+            gutter_lines: Vec::new(),
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,
@@ -977,24 +1010,43 @@ impl WindowState {
 
         self.sidebar_entries = entries;
 
-        // Rebuild the shaped text buffer: one line per entry.
-        let text: String = self
-            .sidebar_entries
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Rebuild the shaped text buffer: one line per entry, colored by
+        // git state (Phase 3e): untracked = green, modified/added/renamed =
+        // amber, clean = default gray.
+        let statuses = self
+            .sidebar_root
+            .as_ref()
+            .and_then(|root| git::repo_root(root))
+            .map(|root| {
+                let map = git::statuses(&root);
+                (root, map)
+            });
+        let entry_state = |e: &SidebarEntry| -> Option<git::FileState> {
+            let (root, map) = statuses.as_ref()?;
+            let rel = e.path.strip_prefix(root).ok()?;
+            map.get(rel.to_string_lossy().as_ref()).copied()
+        };
+        let base = Attrs::new().family(Family::Monospace);
         let mut buf = Buffer::new(
             &mut self.font_system,
             Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT),
         );
         buf.set_size(Some(SIDEBAR_WIDTH - 2.0 * PADDING), None);
-        buf.set_text(
-            &text,
-            &Attrs::new().family(Family::Monospace),
-            Shaping::Advanced,
-            None,
-        );
+        let mut spans: Vec<(&str, Attrs)> = Vec::new();
+        for (i, e) in self.sidebar_entries.iter().enumerate() {
+            let color = match entry_state(e) {
+                Some(git::FileState::Untracked) => Color::rgb(0x98, 0xC3, 0x79), // green
+                Some(git::FileState::Modified)
+                | Some(git::FileState::Added)
+                | Some(git::FileState::Renamed) => Color::rgb(0xE5, 0xC0, 0x7B), // amber
+                _ => Color::rgb(0xB8, 0xB8, 0xB8),                               // clean / unknown
+            };
+            spans.push((e.name.as_str(), base.clone().color(color)));
+            if i + 1 < self.sidebar_entries.len() {
+                spans.push(("\n", base.clone()));
+            }
+        }
+        buf.set_rich_text(spans, &base, Shaping::Advanced, None);
         buf.shape_until_scroll(&mut self.font_system, false);
         self.sidebar_buffer = buf;
     }
@@ -1056,6 +1108,24 @@ impl WindowState {
         let dot = if editor.dirty { " ●" } else { "" };
         self.window
             .set_title(&format!("lighted — {}{}", editor.title(), dot));
+    }
+
+    /// Recompute the change gutter for `editor` (Phase 3e): which lines
+    /// differ from HEAD, per `git diff`. Cheap enough to redo on tab
+    /// switches and saves; a real editor would cache per file.
+    fn update_gutter(&mut self, editor: &Editor) {
+        self.gutter_lines.clear();
+        let Some(source) = editor.source.as_deref() else {
+            return; // untitled document: no git history
+        };
+        let path = std::path::Path::new(source);
+        let Some(root) = git::repo_root(path) else {
+            return; // not in a repository
+        };
+        let Ok(rel) = path.strip_prefix(&root) else {
+            return;
+        };
+        self.gutter_lines = git::changed_lines(&root, &rel.to_string_lossy());
     }
 
     /// Route a key press to the editor. Returns true if the editor changed.
@@ -1317,6 +1387,20 @@ impl WindowState {
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
+        }
+
+        // Git change gutter (Phase 3e): a small amber bar left of every
+        // line that differs from HEAD.
+        for &line in &self.gutter_lines {
+            let y = origin_y + line as f32 * self.line_height + 2.0;
+            push_rect(
+                &mut vertices,
+                origin_x - 10.0,
+                y,
+                4.0,
+                self.line_height - 4.0,
+                [0.90, 0.72, 0.35, 1.0],
+            );
         }
 
         // Diagnostic underlines (Phase 3d): a thin colored bar under each
