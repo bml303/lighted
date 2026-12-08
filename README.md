@@ -100,7 +100,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -114,6 +114,9 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side
 - A pane closes when its last tab is closed or moved away. The mouse wheel and the scrollbar work on the pane under the mouse, focused or not.
 - Closing a tab asks about unsaved changes only when it is the last one showing that document.
+
+**Word wrap:**
+- **Alt+Z** turns word wrap off and on for all documents (on by default). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
 
 **Markdown preview:**
 - **Ctrl+Shift+V** in a Markdown file opens its preview in the pane to the right (a new pane, if there is none); again closes it. The preview follows the source as you type.
@@ -214,6 +217,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
+- Sideways scrolling (word wrap off) is cosmic-text's `scroll.horizontal`, which it maintains to keep the cursor in view but applies nowhere. `text_origin_of` subtracts it, so everything positioned relative to the text — glyphs, selections, underlines, clicks — follows; what sticks out of the text area is clipped (`clip_to_text`).
 - Tabs are views, not documents: a `DocView` names the document it shows (`doc`, an index into the editors), and a document can have several — the same file in two panes. The editor's cursor belongs to the view that last had the keyboard; the others keep their own and carry it through edits using the change log (`map_pos`). Views that are not active catch up with their document once per event-loop pass.
 - Panes (`view/panes.rs`): each pane lists the views that are its tabs and the one it shows; panes share the document area in equal columns. `active` stays the one document with the keyboard, and the focused pane is simply the one holding it. Each frame draws every pane's current view — text, line numbers, selection, diagnostics, scrollbar — clipped to the pane; only the active one gets a cursor.
 - A Markdown preview is an ordinary read-only document whose text is the laid-out Markdown; its view's buffer gets fonts and sizes from the layout's styles instead of colors from a highlighter. Selection, search and scrolling therefore work as everywhere else.

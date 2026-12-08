@@ -349,13 +349,20 @@ impl winit::application::ApplicationHandler for Application {
             // down" = scroll *up*, so we negate. Document scrolls only.
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(state) = self.window_state.as_mut() {
-                    let d_lines = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => -y,
+                    let (d_lines, sideways) = match delta {
+                        // A wheel notch sideways is a few characters.
+                        MouseScrollDelta::LineDelta(x, y) => (-y, -x * 4.0 * state.char_width),
                         MouseScrollDelta::PixelDelta(pos) => {
                             // Convert pixels to lines via the editor line height.
                             let lh = state.line_height * state.ui_scale;
-                            -(pos.y as f32) / lh
+                            (-(pos.y as f32) / lh, -(pos.x as f32) / state.ui_scale)
                         }
+                    };
+                    // With Shift, the wheel scrolls sideways instead.
+                    let (d_lines, sideways) = if state.modifiers.shift_key() && sideways == 0.0 {
+                        (0.0, d_lines * 4.0 * state.char_width)
+                    } else {
+                        (d_lines, sideways)
                     };
                     // Over the file tree the wheel scrolls the tree.
                     let over_sidebar = state.sidebar_open
@@ -376,6 +383,7 @@ impl winit::application::ApplicationHandler for Application {
                             .and_then(|(x, y)| state.pane_at(x, y))
                             .map_or(state.active, |p| state.panes.list[p].current);
                         state.scroll_view_by(view, d_lines);
+                        state.scroll_view_sideways(view, sideways);
                     }
                     state.window.request_redraw();
                 }

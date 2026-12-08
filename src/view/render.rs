@@ -97,6 +97,7 @@ impl WindowState {
         for &(p, v) in &shown {
             let (pane_x, pane_w) = self.pane_rect(p);
             let (ox, oy) = self.text_origin_of(v);
+            let text_left = self.text_left_of(v);
             // A document is clipped to its pane, and below the top chrome,
             // so a line scrolled up past the top never bleeds into the
             // menu/tab bars. It stops at the status bar: a partially
@@ -113,14 +114,20 @@ impl WindowState {
                 left: ox,
                 top: oy,
                 scale: 1.0,
-                bounds: doc_bounds,
+                // Text scrolled sideways disappears under the line
+                // numbers and the scrollbar.
+                bounds: TextBounds {
+                    left: text_left as i32,
+                    right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                    ..doc_bounds
+                },
                 default_color: fg,
                 custom_glyphs: &[],
             });
             // Line numbers: left of the document, aligned row-for-row.
             areas.push(TextArea {
                 buffer: &view.line_number_buffer,
-                left: ox - view.line_number_width,
+                left: text_left - view.line_number_width,
                 top: oy + view.line_number_top,
                 scale: 1.0,
                 bounds: doc_bounds,
@@ -389,7 +396,7 @@ impl WindowState {
         let gutter_color = rgba(self.theme.modified);
         let doc_bottom = self.height() - STATUS_BAR_HEIGHT;
         for &(_, v) in &shown {
-            let (ox, oy) = self.text_origin_of(v);
+            let (ox, oy) = (self.text_left_of(v), TOP_BAR_HEIGHT + PADDING);
             let view = &self.views[v];
             for &line in &view.gutter_lines {
                 let Some((_, line_top)) = view.text_buffer.cursor_position(&Cursor::new(line, 0))
@@ -466,15 +473,21 @@ impl WindowState {
         // The cursor bar (drawn in front of the text), in the theme's
         // foreground so it stays visible on light themes too. (A preview
         // cannot be typed into: no cursor.)
-        if self.views[self.active].preview_code.is_none() {
-            push_rect(
-                &mut vertices,
-                origin_x + cursor_pos.0,
-                origin_y + cursor_pos.1,
-                CURSOR_WIDTH,
-                self.line_height,
-                rgba(self.theme.foreground),
-            );
+        let cursor_rect = (
+            origin_x + cursor_pos.0,
+            origin_y + cursor_pos.1,
+            CURSOR_WIDTH,
+            self.line_height,
+        );
+        // (Scrolled out sideways, it is not drawn either.)
+        let cursor_x = cursor_rect.0;
+        let text_left = self.text_left_of(self.active);
+        let (pane_x, pane_w) = self.pane_rect(self.focused_pane());
+        let in_view =
+            cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
+        if self.views[self.active].preview_code.is_none() && in_view {
+            let (x, y, w, h) = cursor_rect;
+            push_rect(&mut vertices, x, y, w, h, rgba(self.theme.foreground));
         }
 
         // Dropdown menu (when open): background box + border + hover highlight,
@@ -713,7 +726,8 @@ impl WindowState {
                     continue;
                 }
                 // run.line_top is relative to the buffer origin; add the origin.
-                rects.push((ox + x_left, oy + run.line_top, x_width, run.line_height));
+                let rect = (ox + x_left, oy + run.line_top, x_width, run.line_height);
+                rects.extend(self.clip_to_text(idx, rect));
             }
         }
         rects
@@ -764,7 +778,7 @@ impl WindowState {
                     .cursor_position(&Cursor::new(line, eb))
                     .unwrap_or((x0, y));
                 // Thin bar just below the text baseline area of the line.
-                out.push((
+                let rect = (
                     ox + x0,
                     oy + y + self.line_height - 3.0,
                     // Some diagnostics (a syntax error "expected
@@ -773,7 +787,12 @@ impl WindowState {
                     (x1 - x0).max(self.char_width),
                     2.0,
                     color,
-                ));
+                );
+                if let Some((rx, ry, rw, rh)) =
+                    self.clip_to_text(idx, (rect.0, rect.1, rect.2, rect.3))
+                {
+                    out.push((rx, ry, rw, rh, rect.4));
+                }
             }
         }
         out

@@ -1,6 +1,6 @@
 //! Scrolling: mouse wheel, drag-select auto-scroll and the scrollbar.
 
-use glyphon::Cursor;
+use glyphon::{Cursor, Wrap};
 
 use crate::editor::Editor;
 use crate::view::WindowState;
@@ -35,6 +35,56 @@ impl WindowState {
         view.text_buffer.set_scroll(scroll);
         view.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
+    }
+
+    /// What the setting means for a document's text buffer.
+    pub(crate) fn wrap(&self) -> Wrap {
+        if self.word_wrap {
+            Wrap::WordOrGlyph
+        } else {
+            Wrap::None
+        }
+    }
+
+    /// Turn word wrap on or off for every document (previews keep it).
+    pub(crate) fn set_word_wrap(&mut self, on: bool) {
+        self.word_wrap = on;
+        let wrap = self.wrap();
+        for view in &mut self.views {
+            if view.preview_code.is_some() {
+                continue;
+            }
+            view.text_buffer.set_wrap(wrap);
+            let mut scroll = view.text_buffer.scroll();
+            scroll.horizontal = 0.0;
+            view.text_buffer.set_scroll(scroll);
+            view.line_number_key.1 = usize::MAX; // rows changed: rebuild
+        }
+        self.reflow_text();
+        self.window.request_redraw();
+    }
+
+    /// Scroll view `idx` sideways by `dx` pixels (positive = toward the
+    /// ends of the lines). Only with word wrap off; stops when the longest
+    /// line in view ends at the right edge.
+    pub(crate) fn scroll_view_sideways(&mut self, idx: usize, dx: f32) {
+        if self.word_wrap || self.views[idx].preview_code.is_some() {
+            return;
+        }
+        let width = self.text_width_in(self.panes.of(idx), self.views[idx].line_number_width);
+        let view = &mut self.views[idx];
+        let longest = view
+            .text_buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0, f32::max);
+        // A little room after the end, for the cursor.
+        let max = (longest + self.char_width * 2.0 - width).max(0.0);
+        let mut scroll = view.text_buffer.scroll();
+        // Already further right (a longer line was in view): don't jump back.
+        let max = max.max(scroll.horizontal);
+        scroll.horizontal = (scroll.horizontal + dx).clamp(0.0, max);
+        view.text_buffer.set_scroll(scroll);
     }
 
     /// Drag selection: move the cursor to the text position under the mouse,

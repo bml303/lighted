@@ -90,6 +90,10 @@ pub(crate) struct WindowState {
     /// in logical pixels; only the renderer and incoming mouse positions
     /// convert (see `view::zoom`).
     pub(crate) ui_scale: f32,
+    /// Long lines continue on the next row (the default). When off, they
+    /// run on to the right and the text scrolls sideways (see
+    /// `view::scroll`). Previews always wrap.
+    pub(crate) word_wrap: bool,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -347,6 +351,7 @@ impl WindowState {
             sidebar_focused: false,
             sidebar_selected: 0,
             ui_scale: 1.0,
+            word_wrap: true,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,
             sidebar_top: 0,
@@ -406,14 +411,36 @@ impl WindowState {
         self.text_origin_of(self.active)
     }
 
-    /// The same for any view: inside its pane, right of the padding and
-    /// its line-number column.
+    /// The same for any view: where the first character of its first
+    /// visible row is. With word wrap off the text may be scrolled
+    /// sideways, and this is then left of the area the text shows in (see
+    /// `text_left_of`). Everything positioned relative to the text —
+    /// selections, underlines, clicks — goes through here and so follows.
     pub(crate) fn text_origin_of(&self, idx: usize) -> (f32, f32) {
+        let scrolled = self.views[idx].text_buffer.scroll().horizontal;
+        (self.text_left_of(idx) - scrolled, TOP_BAR_HEIGHT + PADDING)
+    }
+
+    /// Left edge of the area view `idx`'s text shows in: inside its pane,
+    /// right of the padding and its line-number column.
+    pub(crate) fn text_left_of(&self, idx: usize) -> f32 {
         let (x, _) = self.pane_rect(self.panes.of(idx));
-        (
-            x + PADDING + self.views[idx].line_number_width,
-            TOP_BAR_HEIGHT + PADDING,
-        )
+        x + PADDING + self.views[idx].line_number_width
+    }
+
+    /// The part of the rectangle `(x, y, w, h)` inside view `idx`'s text
+    /// area, horizontally — what sticks out after scrolling sideways is cut
+    /// off. `None` if nothing is left.
+    pub(crate) fn clip_to_text(
+        &self,
+        idx: usize,
+        (x, y, w, h): (f32, f32, f32, f32),
+    ) -> Option<(f32, f32, f32, f32)> {
+        let left = self.text_left_of(idx);
+        let right =
+            left + self.text_width_in(self.panes.of(idx), self.views[idx].line_number_width);
+        let (x0, x1) = (x.max(left), (x + w).min(right));
+        (x1 > x0).then_some((x0, y, x1 - x0, h))
     }
 
     /// The window's size in logical pixels (see `ui_scale`).

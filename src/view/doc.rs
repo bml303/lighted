@@ -188,6 +188,7 @@ impl WindowState {
             Some(self.text_width_in(pane, line_number_width)),
             Some(self.text_viewport_height()),
         );
+        text_buffer.set_wrap(self.wrap());
 
         // Same metrics as the document, so the rows line up 1:1.
         let mut line_number_buffer = Buffer::new(
@@ -542,5 +543,31 @@ mod tests {
             "{} lines, per keystroke: {full:.2} ms from scratch, {incremental:.3} ms incremental",
             editor.lines().len(),
         );
+    }
+
+    /// Without word wrap a long line stays one row, and keeping the cursor
+    /// in view scrolls the text sideways (which `text_origin_of` relies on).
+    #[test]
+    fn without_wrap_the_view_follows_the_cursor_sideways() {
+        let mut font_system = FontSystem::new();
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(Some(200.0), Some(100.0));
+        let long = "word ".repeat(40);
+        buffer.set_text(&long, &glyphon::Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut font_system, false);
+        assert!(buffer.layout_runs().count() > 1); // wrapped
+
+        buffer.set_wrap(glyphon::Wrap::None);
+        buffer.shape_until_scroll(&mut font_system, false);
+        assert_eq!(buffer.layout_runs().count(), 1);
+        assert_eq!(buffer.scroll().horizontal, 0.0);
+        buffer.shape_until_cursor(&mut font_system, Cursor::new(0, long.len()), false);
+        let scrolled = buffer.scroll().horizontal;
+        assert!(scrolled > 0.0);
+        // Positions are not shifted by the scroll: we do that ourselves.
+        let (x, _) = buffer.cursor_position(&Cursor::new(0, long.len())).unwrap();
+        assert!((x - scrolled - 200.0).abs() < 1.0, "{x} {scrolled}");
+        buffer.shape_until_cursor(&mut font_system, Cursor::new(0, 0), false);
+        assert_eq!(buffer.scroll().horizontal, 0.0);
     }
 }
