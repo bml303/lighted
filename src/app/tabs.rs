@@ -4,6 +4,7 @@ use winit::keyboard::KeyCode;
 
 use crate::app::{Application, PendingAction};
 use crate::editor::Editor;
+use crate::view::sidebar::SidebarEntry;
 
 impl Application {
     pub(crate) fn activate_tab(&mut self, idx: usize) {
@@ -111,6 +112,7 @@ impl Application {
         };
         state.sidebar_root = Some(path);
         state.sidebar_selected = 0;
+        state.sidebar_top = 0;
         let was_open = state.sidebar_open;
         state.sidebar_open = true;
         state.sidebar_focused = true;
@@ -177,23 +179,51 @@ impl Application {
         if !state.sidebar_open || !state.sidebar_focused {
             return false;
         }
+        let entry = state.sidebar_entries.get(state.sidebar_selected).cloned();
+        let last = state.sidebar_entries.len().saturating_sub(1);
+        let page = state.sidebar_visible_rows().saturating_sub(1).max(1);
+        let is_open = |state: &crate::view::WindowState, entry: &SidebarEntry| {
+            state.sidebar_expanded.contains(&entry.path)
+        };
         match key_code {
-            KeyCode::ArrowUp => {
-                state.sidebar_selected = state.sidebar_selected.saturating_sub(1);
+            KeyCode::ArrowUp => state.sidebar_selected = state.sidebar_selected.saturating_sub(1),
+            KeyCode::ArrowDown => state.sidebar_selected = (state.sidebar_selected + 1).min(last),
+            KeyCode::PageUp => {
+                state.sidebar_selected = state.sidebar_selected.saturating_sub(page);
             }
-            KeyCode::ArrowDown => {
-                let max = state.sidebar_entries.len().saturating_sub(1);
-                state.sidebar_selected = (state.sidebar_selected + 1).min(max);
-            }
-            KeyCode::Enter => {
-                let entry = state.sidebar_entries.get(state.sidebar_selected).cloned();
+            KeyCode::PageDown => state.sidebar_selected = (state.sidebar_selected + page).min(last),
+            KeyCode::Home => state.sidebar_selected = 0,
+            KeyCode::End => state.sidebar_selected = last,
+            // Right opens a directory; Left closes it, or — on a file or a
+            // closed directory — moves to the directory it is in.
+            KeyCode::ArrowRight => match entry {
+                Some(entry) if entry.is_dir && !is_open(state, &entry) => {
+                    state.toggle_sidebar_dir(&entry.path);
+                }
+                _ => {}
+            },
+            KeyCode::ArrowLeft => match entry {
+                Some(entry) if entry.is_dir && is_open(state, &entry) => {
+                    state.toggle_sidebar_dir(&entry.path);
+                }
+                Some(entry) => {
+                    let parent = entry.path.parent();
+                    if let Some(row) = state
+                        .sidebar_entries
+                        .iter()
+                        .position(|e| Some(e.path.as_path()) == parent)
+                    {
+                        state.sidebar_selected = row;
+                    }
+                }
+                None => {}
+            },
+            KeyCode::Enter | KeyCode::NumpadEnter => {
                 let Some(entry) = entry else {
                     return false;
                 };
                 if entry.is_dir {
-                    state.sidebar_root = Some(entry.path);
-                    state.rebuild_sidebar();
-                    state.sidebar_selected = 0;
+                    state.toggle_sidebar_dir(&entry.path);
                 } else {
                     // Hand control back to the editor and open the file.
                     state.sidebar_focused = false;
@@ -205,7 +235,7 @@ impl Application {
             KeyCode::Escape => state.sidebar_focused = false,
             _ => return false,
         }
-        state.window.request_redraw();
+        state.sidebar_reveal_selected();
         true
     }
 }

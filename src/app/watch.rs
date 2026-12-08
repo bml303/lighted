@@ -1,12 +1,14 @@
 //! Noticing changes made to files by other programs.
 //!
-//! The directories of the open files and the file tree's folder are
-//! watched (not their subdirectories). When something in them changes:
+//! The directories of the open files and the directories the file tree
+//! shows (its folder and every expanded directory) are watched. When
+//! something in them changes:
 //!
 //! - an open document whose file now has different content is reloaded —
 //!   unless it has unsaved changes, in which case it is left alone and the
 //!   status bar says so;
-//! - the file tree is listed again if the change was in its folder.
+//! - the file tree is listed again if the change was in a directory it
+//!   shows.
 //!
 //! Whether a file "changed" is decided by its content, not by the event:
 //! our own saves, and events that touch a file without altering it, cause
@@ -22,6 +24,9 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use crate::app::Application;
 use crate::view::doc::changed_lines;
 
+/// At most this many of the file tree's directories are watched.
+const MAX_TREE_WATCHES: usize = 256;
+
 /// The watcher and what it is watching.
 pub(crate) struct FileWatcher {
     watcher: RecommendedWatcher,
@@ -29,9 +34,10 @@ pub(crate) struct FileWatcher {
     changed: Receiver<PathBuf>,
     /// The directories being watched (canonical).
     watched: BTreeSet<PathBuf>,
-    /// What `watched` was last computed from: the open files and the file
-    /// tree's folder. Lets `sync_watches` return early when neither changed.
-    wanted_for: (Vec<Option<String>>, Option<PathBuf>),
+    /// What `watched` was last computed from: the open files, and the
+    /// directories the file tree shows. Lets `sync_watches` return early
+    /// when neither changed.
+    wanted_for: (Vec<Option<String>>, Vec<PathBuf>),
 }
 
 impl FileWatcher {
@@ -61,7 +67,7 @@ impl FileWatcher {
             watcher,
             changed,
             watched: BTreeSet::new(),
-            wanted_for: (Vec::new(), None),
+            wanted_for: (Vec::new(), Vec::new()),
         })
     }
 
@@ -96,11 +102,12 @@ impl Application {
             return;
         };
         let sources: Vec<Option<String>> = self.editors.iter().map(|e| e.source.clone()).collect();
-        let sidebar_root = self
+        let tree_dirs = self
             .window_state
             .as_ref()
-            .and_then(|s| s.sidebar_root.clone());
-        if files.wanted_for.0 == sources && files.wanted_for.1 == sidebar_root {
+            .map(|s| s.sidebar_dirs())
+            .unwrap_or_default();
+        if files.wanted_for.0 == sources && files.wanted_for.1 == tree_dirs {
             return;
         }
 
@@ -110,12 +117,13 @@ impl Application {
             .filter_map(|source| watch_dir(Path::new(source)))
             .collect();
         wanted.extend(
-            sidebar_root
-                .as_ref()
-                .and_then(|root| root.canonicalize().ok()),
+            tree_dirs
+                .iter()
+                .take(MAX_TREE_WATCHES)
+                .filter_map(|dir| dir.canonicalize().ok()),
         );
         files.set_watched(wanted);
-        files.wanted_for = (sources, sidebar_root);
+        files.wanted_for = (sources, tree_dirs);
     }
 
     /// Collect what the watcher reported (woken by `user_event`) and act
@@ -147,17 +155,17 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let root = state
-            .sidebar_root
-            .as_ref()
-            .and_then(|r| r.canonicalize().ok());
+        let shown: BTreeSet<PathBuf> = state
+            .sidebar_dirs()
+            .iter()
+            .filter_map(|dir| dir.canonicalize().ok())
+            .collect();
         if state.sidebar_open
-            && root.is_some_and(|root| changed.iter().any(|p| p.parent() == Some(root.as_path())))
+            && changed
+                .iter()
+                .any(|path| path.parent().is_some_and(|dir| shown.contains(dir)))
         {
             state.rebuild_sidebar();
-            let last = state.sidebar_entries.len().saturating_sub(1);
-            state.sidebar_selected = state.sidebar_selected.min(last);
-            state.window.request_redraw();
         }
     }
 

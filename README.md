@@ -48,7 +48,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Drag** to select text (dragging past the top/bottom edge scrolls)
 - **Double-click** selects a word, **triple-click** a line
 - **Click a tab** to switch; **click the ×** on a tab to close it
-- **Click a sidebar entry** to open a file or enter a directory
+- **Click a sidebar entry** to open a file, or to open/close a directory in the tree
 - **Scroll the mouse wheel** over the document to scroll it
 
 **Editing shortcuts:**
@@ -108,12 +108,13 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace / Find in Files…
-- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`)
+- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%.
 - **Esc** — close an open menu
 
 **File tree shortcuts:**
 - **Ctrl+B** — toggle the file-tree sidebar
-- **↑/↓** — move through the tree (while the sidebar is focused)
+- **↑/↓**, **PageUp/PageDown**, **Home/End** — move through the tree (while the sidebar is focused); **→** opens a directory, **←** closes it or moves to the enclosing directory
+- **Mouse wheel** over the tree scrolls it; **drag its right edge** to change its width
 - **Enter** — open the selected entry
 - **Esc** — return control to the editor (clicking in the document also works)
 

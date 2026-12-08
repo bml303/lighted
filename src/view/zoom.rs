@@ -1,9 +1,9 @@
-//! Zoom: the document font size, shared by every tab.
+//! Zoom: one factor for the whole window, and the document's font size.
 
 use glyphon::{Metrics, Shaping};
 
 use crate::view::WindowState;
-use crate::view::layout::{DEFAULT_FONT_SIZE, LINE_NUMBER_GAP, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::view::layout::{LINE_NUMBER_GAP, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::view::style::base_attrs;
 
 /// Line height for a font size: 1.25×, on whole pixels so rows stay crisp.
@@ -11,20 +11,44 @@ pub(crate) fn line_height_for(font_size: f32) -> f32 {
     (font_size * 1.25).round()
 }
 
+/// The zoom factors Ctrl+= / Ctrl+- step through.
+const ZOOM_STEP: f32 = 0.1;
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 3.0;
+
 impl WindowState {
-    /// Change the font size by `delta` pixels, within the allowed range.
-    pub(crate) fn zoom_by(&mut self, delta: f32) {
-        self.set_font_size(self.font_size + delta);
+    /// Zoom in (`steps` > 0) or out by that many steps of 10%.
+    pub(crate) fn zoom_by(&mut self, steps: f32) {
+        self.set_ui_scale(self.ui_scale + steps * ZOOM_STEP);
     }
 
-    /// Back to the default font size.
+    /// Back to 100%.
     pub(crate) fn zoom_reset(&mut self) {
-        self.set_font_size(DEFAULT_FONT_SIZE);
+        self.set_ui_scale(1.0);
+    }
+
+    /// Set the zoom factor (clamped, on whole steps) for the whole window:
+    /// document, menus, tabs, file tree and status bar alike. Nothing is
+    /// re-measured — sizes are logical — but the window now holds more or
+    /// fewer logical pixels, so everything that fills it is laid out again.
+    pub(crate) fn set_ui_scale(&mut self, scale: f32) {
+        let scale = ((scale / ZOOM_STEP).round() * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+        if scale == self.ui_scale {
+            return;
+        }
+        self.ui_scale = scale;
+        // The window may have become too narrow for the sidebar's width.
+        self.set_sidebar_width(self.sidebar_width);
+        self.reflow_text();
+        self.sidebar_scroll_by(0);
+        self.reshape_sidebar();
+        self.palette_rebuild();
+        self.window.request_redraw();
     }
 
     /// Set the document font size (clamped) and re-lay-out everything that
     /// depends on it: every tab's text, the line-number column and its
-    /// width. Chrome (menus, tabs, file tree, status bar) keeps its size.
+    /// width. (Zooming does not go through here; it scales everything.)
     pub(crate) fn set_font_size(&mut self, font_size: f32) {
         self.font_size = font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         self.line_height = line_height_for(self.font_size);

@@ -32,6 +32,8 @@ pub(crate) const TAB_LABEL_FONT: f32 = 13.0;
 
 /// Width of the file-tree sidebar, in physical pixels.
 pub(crate) const SIDEBAR_WIDTH: f32 = 220.0;
+/// The narrowest the sidebar can be dragged.
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 100.0;
 
 /// Font size for sidebar entries.
 pub(crate) const SIDEBAR_FONT: f32 = 14.0;

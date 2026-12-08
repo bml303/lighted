@@ -67,7 +67,7 @@ impl WindowState {
     /// (column x, track top, thumb top, thumb height), or `None` when the
     /// document fits the viewport and no scrollbar is needed.
     pub(crate) fn scrollbar_geometry(&self, n_lines: usize) -> Option<(f32, f32, f32, f32)> {
-        let track_x = self.surface_config.width as f32 - SCROLLBAR_WIDTH;
+        let track_x = self.width() - SCROLLBAR_WIDTH;
         let track_y = TOP_BAR_HEIGHT;
         let track_h = self.doc_viewport_height();
         let scroll_line = self.views[self.active].text_buffer.scroll().line;

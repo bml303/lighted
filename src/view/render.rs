@@ -6,11 +6,23 @@ use crate::editor::{Editor, PADDING};
 use crate::view::WindowState;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
-    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X,
-    TOP_BAR_HEIGHT, TabHit,
+    STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabHit,
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
+
+/// Turn a text area laid out in logical pixels into physical ones: its
+/// position, its clip rectangle and the size its glyphs are drawn at.
+fn zoom_area(area: &mut TextArea, scale: f32) {
+    area.left *= scale;
+    area.top *= scale;
+    area.scale *= scale;
+    let bounds = &mut area.bounds;
+    bounds.left = (bounds.left as f32 * scale).floor() as i32;
+    bounds.top = (bounds.top as f32 * scale).floor() as i32;
+    bounds.right = (bounds.right as f32 * scale).ceil() as i32;
+    bounds.bottom = (bounds.bottom as f32 * scale).ceil() as i32;
+}
 
 impl WindowState {
     /// Grow the vertex buffer if this frame needs more capacity.
@@ -61,16 +73,16 @@ impl WindowState {
         let doc_bounds = TextBounds {
             left: 0,
             top: origin_y as i32,
-            right: self.surface_config.width as i32,
+            right: self.width().ceil() as i32,
             // Stop at the status bar: a partially visible last row must not
             // draw over it.
-            bottom: (self.surface_config.height as f32 - STATUS_BAR_HEIGHT) as i32,
+            bottom: (self.height() - STATUS_BAR_HEIGHT) as i32,
         };
         let bounds = TextBounds {
             left: 0,
             top: 0,
-            right: self.surface_config.width as i32,
-            bottom: self.surface_config.height as i32,
+            right: self.width().ceil() as i32,
+            bottom: self.height().ceil() as i32,
         };
         let fg = rgb(self.theme.foreground);
         let mut areas: Vec<TextArea> = vec![TextArea {
@@ -133,7 +145,13 @@ impl WindowState {
                 left: PADDING,
                 top: TOP_BAR_HEIGHT + PADDING,
                 scale: 1.0,
-                bounds,
+                // Long names are cut off at the sidebar's edge.
+                bounds: TextBounds {
+                    left: 0,
+                    top: TOP_BAR_HEIGHT as i32,
+                    right: (self.sidebar_width - 4.0) as i32,
+                    bottom: (self.height() - STATUS_BAR_HEIGHT) as i32,
+                },
                 default_color: fg,
                 custom_glyphs: &[],
             });
@@ -144,12 +162,18 @@ impl WindowState {
             areas.push(TextArea {
                 buffer: &self.status_buffer,
                 left: PADDING,
-                top: self.surface_config.height as f32 - STATUS_BAR_HEIGHT + 4.0,
+                top: self.height() - STATUS_BAR_HEIGHT + 4.0,
                 scale: 1.0,
                 bounds,
                 default_color: fg,
                 custom_glyphs: &[],
             });
+        }
+
+        // Everything above is laid out in logical pixels; the zoom factor
+        // turns that into the physical pixels glyphon works in.
+        for area in &mut areas {
+            zoom_area(area, self.ui_scale);
         }
 
         // Shape + rasterize any dirty glyphs into the atlas.
@@ -175,7 +199,7 @@ impl WindowState {
         // Build the vertex buffer. Draw order matters:
         //   [tab bar + selections]  -> behind the text
         //   [cursor]                -> in front of the text
-        let w = self.surface_config.width as f32;
+        let w = self.width();
         let mut vertices: Vec<RectVertex> = Vec::new();
 
         // Top chrome: menu bar + tab bar + separators. All derived from the
@@ -248,27 +272,32 @@ impl WindowState {
                 &mut vertices,
                 0.0,
                 TOP_BAR_HEIGHT,
-                SIDEBAR_WIDTH,
-                self.surface_config.height as f32 - TOP_BAR_HEIGHT,
+                self.sidebar_width,
+                self.height() - TOP_BAR_HEIGHT,
                 chrome,
             );
             push_rect(
                 &mut vertices,
-                SIDEBAR_WIDTH - 1.0,
+                self.sidebar_width - 1.0,
                 TOP_BAR_HEIGHT,
                 1.0,
-                self.surface_config.height as f32 - TOP_BAR_HEIGHT,
+                self.height() - TOP_BAR_HEIGHT,
                 separator,
             );
             // Highlight the selected row while the sidebar is focused.
-            if self.sidebar_focused && self.sidebar_selected < self.sidebar_entries.len() {
-                let ry =
-                    TOP_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
+            if self.sidebar_focused
+                && self.sidebar_selected < self.sidebar_entries.len()
+                && (self.sidebar_top..self.sidebar_top + self.sidebar_visible_rows())
+                    .contains(&self.sidebar_selected)
+            {
+                let ry = TOP_BAR_HEIGHT
+                    + PADDING
+                    + (self.sidebar_selected - self.sidebar_top) as f32 * SIDEBAR_LINE_HEIGHT;
                 push_rect(
                     &mut vertices,
                     0.0,
                     ry,
-                    SIDEBAR_WIDTH,
+                    self.sidebar_width,
                     SIDEBAR_LINE_HEIGHT,
                     [0.23, 0.38, 0.7, 0.5],
                 );
@@ -292,7 +321,7 @@ impl WindowState {
         // Positions come from the (scroll-aware) buffer so markers track
         // scrolled text; lines outside the viewport are skipped.
         let gutter_color = rgba(self.theme.modified);
-        let doc_bottom = self.surface_config.height as f32 - STATUS_BAR_HEIGHT;
+        let doc_bottom = self.height() - STATUS_BAR_HEIGHT;
         for &line in &self.views[self.active].gutter_lines {
             let Some((_, line_top)) = self.views[self.active]
                 .text_buffer
@@ -346,7 +375,7 @@ impl WindowState {
 
         // Status bar background (bottom strip) + top border. Behind the text
         // range: the status message rides the glyphon pass on top of it.
-        let h = self.surface_config.height as f32;
+        let h = self.height();
         push_rect(
             &mut vertices,
             0.0,
@@ -413,7 +442,7 @@ impl WindowState {
         self.queue
             .write_buffer(&self.rect_vertex_buffer, 0, bytemuck::cast_slice(&vertices));
         let viewport_uniforms = RectUniforms {
-            viewport: [w, self.surface_config.height as f32],
+            viewport: [w, self.height()],
             pad: [0.0, 0.0],
         };
         self.queue.write_buffer(
@@ -513,7 +542,7 @@ impl WindowState {
                 _ => None,
             };
             if let Some((buffer, left, top)) = overlay {
-                let overlay_areas = [TextArea {
+                let mut overlay_areas = [TextArea {
                     buffer,
                     left,
                     top,
@@ -522,6 +551,7 @@ impl WindowState {
                     default_color: fg,
                     custom_glyphs: &[],
                 }];
+                zoom_area(&mut overlay_areas[0], self.ui_scale);
                 self.text_renderer
                     .prepare(
                         &self.device,

@@ -78,8 +78,23 @@ pub(crate) struct WindowState {
     pub(crate) sidebar_focused: bool,
     /// Currently highlighted row (when the sidebar is focused).
     pub(crate) sidebar_selected: usize,
-    /// Directory currently listed in the sidebar.
+    /// The zoom factor: how many physical pixels one logical pixel is.
+    /// Everything — layout, hit-testing, the sizes in `view::layout` — is
+    /// in logical pixels; only the renderer and incoming mouse positions
+    /// convert (see `view::zoom`).
+    pub(crate) ui_scale: f32,
+    /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
+    /// The directories of the tree that are open.
+    pub(crate) sidebar_expanded: std::collections::BTreeSet<std::path::PathBuf>,
+    /// The first listed row (the tree scrolls), and the fractional
+    /// remainder of trackpad scrolling over it.
+    pub(crate) sidebar_top: usize,
+    pub(crate) sidebar_wheel: f32,
+    /// The sidebar's width in pixels (its right edge can be dragged), and
+    /// whether it is being dragged right now.
+    pub(crate) sidebar_width: f32,
+    pub(crate) sidebar_resizing: bool,
     /// Rows currently listed (dirs first, then files; ".." leads).
     pub(crate) sidebar_entries: Vec<SidebarEntry>,
     /// Pre-shaped text buffer for the sidebar rows (one line per entry).
@@ -292,14 +307,25 @@ impl WindowState {
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
             create_rect_pipeline(&device, swapchain_format);
 
-        // The sidebar starts open, rooted at the first document's directory
-        // (or the working directory for untitled documents).
-        let sidebar_root = editor
+        // The sidebar starts open on the project of the first document (or
+        // of the working directory, for untitled documents), with the
+        // directories down to that document expanded.
+        let first_file = editor
             .source
             .as_deref()
-            .and_then(|p| std::path::Path::new(p).parent().map(|p| p.to_path_buf()))
+            .and_then(|p| std::path::absolute(p).ok());
+        let start_dir = first_file
+            .as_deref()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let sidebar_root = crate::project::project_root(&start_dir);
+        let sidebar_expanded = first_file
+            .as_deref()
+            .map(|file| sidebar::dirs_leading_to(&sidebar_root, file))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
 
         let mut state = Self {
             theme: theme.clone(),
@@ -320,7 +346,13 @@ impl WindowState {
             sidebar_open: true,
             sidebar_focused: false,
             sidebar_selected: 0,
+            ui_scale: 1.0,
             sidebar_root: Some(sidebar_root),
+            sidebar_expanded,
+            sidebar_top: 0,
+            sidebar_wheel: 0.0,
+            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_resizing: false,
             sidebar_entries: Vec::new(),
             sidebar_buffer,
             tab_buffers: Vec::new(),
@@ -376,11 +408,20 @@ impl WindowState {
         (self.text_origin_x_for(width), TOP_BAR_HEIGHT + PADDING)
     }
 
+    /// The window's size in logical pixels (see `ui_scale`).
+    pub(crate) fn width(&self) -> f32 {
+        self.surface_config.width as f32 / self.ui_scale
+    }
+
+    pub(crate) fn height(&self) -> f32 {
+        self.surface_config.height as f32 / self.ui_scale
+    }
+
     /// Left edge of the document text for a line-number column of the given
     /// width: right of the sidebar (when open), the padding and the column.
     fn text_origin_x_for(&self, line_number_width: f32) -> f32 {
         let sx = if self.sidebar_open {
-            SIDEBAR_WIDTH
+            self.sidebar_width
         } else {
             0.0
         };
@@ -392,14 +433,14 @@ impl WindowState {
     /// underneath it.
     pub(crate) fn text_width_for(&self, line_number_width: f32) -> f32 {
         let ox = self.text_origin_x_for(line_number_width);
-        (self.surface_config.width as f32 - ox - SCROLLBAR_WIDTH).max(1.0)
+        (self.width() - ox - SCROLLBAR_WIDTH).max(1.0)
     }
 
     /// Height of the visible document area: the window minus the top chrome
     /// (menu + tab bars) and the bottom status bar. Also the cosmic-text
     /// buffer's viewport height, which drives scroll clamping and shaping.
     pub(crate) fn doc_viewport_height(&self) -> f32 {
-        (self.surface_config.height as f32 - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0)
+        (self.height() - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0)
     }
 
     /// Height available to the document *text*: the document area minus the
