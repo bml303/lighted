@@ -80,6 +80,7 @@ impl WindowState {
         view.line_number_width = PREVIEW_MARGIN;
         let height = self.text_viewport_height();
         let view = &mut self.views[idx];
+        view.text_buffer.set_wrap(glyphon::Wrap::WordOrGlyph);
         view.text_buffer.set_size(Some(width), Some(height));
         view.text_buffer
             .shape_until_scroll(&mut self.font_system, false);

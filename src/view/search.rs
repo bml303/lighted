@@ -106,7 +106,8 @@ impl WindowState {
             // A match broken across two rows of a wrapped line is skipped
             // (the current match is still shown by the selection).
             if y0 == y1 && x1 > x0 {
-                out.push((ox + x0, oy + y0, x1 - x0, self.line_height));
+                let rect = (ox + x0, oy + y0, x1 - x0, self.line_height);
+                out.extend(self.clip_to_text(self.active, rect));
             }
         }
         out

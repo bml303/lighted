@@ -320,6 +320,23 @@ impl Application {
     }
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
+    /// Alt+Z: long lines wrap, or run on to the right.
+    fn toggle_word_wrap(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        state.set_word_wrap(!state.word_wrap);
+        // Keep the cursor on screen in the new layout.
+        let cursor = self.editors[state.active_doc()].cursor;
+        state.views[state.active].text_buffer.shape_until_cursor(
+            &mut state.font_system,
+            cursor,
+            false,
+        );
+        let on = if state.word_wrap { "on" } else { "off" };
+        self.notify(format!("Word wrap {on}"));
+    }
+
     /// Zoom the whole window in or out by `delta` steps, or back to 100%
     /// for `None`, and say what the zoom is now.
     fn zoom(&mut self, delta: Option<f32>) {
@@ -411,6 +428,7 @@ impl Application {
             Command::ReplaceAll if find_focused => self.replace_all(),
             Command::ReplaceAll => {}
             Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::ToggleWordWrap => self.toggle_word_wrap(),
             Command::ShowPalette => self.toggle_palette(),
             Command::FindFile => self.toggle_file_finder(),
             Command::FindInFiles => self.toggle_project_search(),
