@@ -75,6 +75,21 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Command palette:**
 - **Ctrl+Shift+P** — open the command palette: type to filter (fuzzy, e.g. `zi` finds *Zoom In*), **↑/↓** to select, **Enter** to run, **Esc** to close. Every command is listed with its shortcut.
 
+**Custom key bindings:**
+- Run **Open Keymap File** from the command palette. It opens `~/.config/lighted/keymap.json` (or `$XDG_CONFIG_HOME/lighted/keymap.json`, or the path in `$LIGHTED_KEYMAP`), creating it if needed.
+- The file is a JSON object mapping keys to command names; `null` removes a binding. Entries are applied on top of the defaults, and saving the file from lighted applies it immediately:
+
+  ```json
+  {
+    "ctrl-shift-d": "toggle-sidebar",
+    "ctrl-s": "save-as",
+    "ctrl-q": null
+  }
+  ```
+- Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `toggle-sidebar`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
+
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
@@ -106,6 +121,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
   - `palette.rs` — command palette keys and clicks.
+  - `keymap.rs` — locating, loading and re-loading the user keymap file.
   - `language.rs` — starting the language server and keeping it in sync.
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
@@ -229,8 +245,9 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 6d — zoom + command palette**~~ ✅ done: `Ctrl+=` / `Ctrl+-` /
   `Ctrl+0`, a wrap-aware scroll range, and a fuzzy command palette
   (`Ctrl+Shift+P`).
-- **Next:** user-configurable key bindings (a keymap file on top of the
-  command registry), then the incremental core (rope text
+- ~~**Phase 6e — user keymap**~~ ✅ done: `keymap.json` layered over the
+  default bindings, applied on save.
+- **Next:** the incremental core (rope text
   model, incremental tree-sitter and LSP sync).
 - **Phase 7 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.

@@ -6,6 +6,7 @@ mod edit;
 mod files;
 mod guard;
 pub(crate) mod input;
+mod keymap;
 mod language;
 mod palette;
 mod search;
@@ -123,6 +124,8 @@ impl Application {
             initial_root,
             prompt: None,
             after_save_as: None,
+            // Replaced by the user's keymap once the window is up (see
+            // `resumed`), where problems with the file can be shown.
             keymap: Keymap::default_keymap(),
             should_quit: false,
         }
@@ -158,6 +161,8 @@ impl winit::application::ApplicationHandler for Application {
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }
+        // Apply the user's keymap file (and report anything wrong with it).
+        self.reload_keymap(false);
 
         // Open the LSP for the initial document (if it's a supported file).
         self.ensure_lsp();
