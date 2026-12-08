@@ -258,13 +258,15 @@ impl Editor {
     /// Insert a string at the cursor, replacing an active selection first
     /// (VSCode behavior: typing over a selection replaces it).
     pub fn insert_text(&mut self, text: &str) {
-        // If there's a selection, delete it first (VSCode: typing over a selection replaces it).
+        // Snapshot before mutating. Consecutive printable inserts coalesce
+        // into one undo step — but replacing a selection is always its own
+        // step, so undo brings the replaced text back.
         if self.has_selection() {
+            self.push_undo(None);
             self.delete_selection();
+        } else {
+            self.push_undo(Some("insert"));
         }
-
-        // Snapshot before mutating; consecutive printable inserts coalesce.
-        self.push_undo(Some("insert"));
 
         let line = &mut self.lines[self.cursor.line];
         let idx = self.cursor.index;
@@ -276,14 +278,122 @@ impl Editor {
         self.dirty = true;
     }
 
-    /// Insert a newline at the cursor, splitting the current line.
-    pub fn insert_newline(&mut self) {
-        // If there's a selection, delete it first.
+    // --- auto-closing pairs --------------------------------------------------
+
+    /// The closing character typed text auto-inserts for `open`, if any.
+    /// Single quotes are left alone in Rust files, where `'` mostly starts
+    /// a lifetime (`&'a str`) rather than a character literal.
+    fn closer_for(&self, open: char) -> Option<char> {
+        match open {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            '"' => Some('"'),
+            '`' => Some('`'),
+            '\'' if !self.source.as_deref().is_some_and(|s| s.ends_with(".rs")) => Some('\''),
+            _ => None,
+        }
+    }
+
+    /// The characters just before and just after the cursor on its line.
+    fn chars_around_cursor(&self) -> (Option<char>, Option<char>) {
+        let line = &self.lines[self.cursor.line];
+        let idx = self.cursor.index.min(line.len());
+        (line[..idx].chars().next_back(), line[idx..].chars().next())
+    }
+
+    /// Text typed on the keyboard (as opposed to pasted). Like
+    /// `insert_text`, plus the bracket and quote helpers:
+    ///
+    /// - typing an opener (`(`, `[`, `{`, `"`, `` ` ``, `'`) with a selection
+    ///   wraps the selection in the pair;
+    /// - typing an opener otherwise also inserts its closer, cursor between
+    ///   — when what follows is whitespace, a closer or the end of the line
+    ///   (and, for quotes, what precedes isn't a word character, so
+    ///   apostrophes in prose stay single);
+    /// - typing a closer that is already right after the cursor steps over
+    ///   it instead of doubling it.
+    pub fn type_text(&mut self, text: &str) {
+        let mut chars = text.chars();
+        let (Some(typed), None) = (chars.next(), chars.next()) else {
+            self.insert_text(text);
+            return;
+        };
+        let closer = self.closer_for(typed);
+
         if self.has_selection() {
-            self.delete_selection();
+            match closer {
+                Some(close) => self.surround_selection(typed, close),
+                None => self.insert_text(text),
+            }
+            return;
         }
 
-        self.push_undo(Some("newline"));
+        let (before, after) = self.chars_around_cursor();
+        let is_closer = matches!(typed, ')' | ']' | '}' | '"' | '`' | '\'');
+        if is_closer && after == Some(typed) {
+            // Step over the existing closer.
+            self.cursor.index += typed.len_utf8();
+            self.anchor = self.cursor;
+            return;
+        }
+
+        let Some(close) = closer else {
+            self.insert_text(text);
+            return;
+        };
+        let room_after = after.is_none_or(|c| c.is_whitespace() || ")]}>,;:.".contains(c));
+        let is_quote = typed == close;
+        let word_before = before.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !room_after || (is_quote && (word_before || before == Some(typed))) {
+            self.insert_text(text);
+            return;
+        }
+        // Insert the pair and put the cursor between the two.
+        let mut pair = String::from(typed);
+        pair.push(close);
+        self.insert_text(&pair);
+        self.cursor.index -= close.len_utf8();
+        self.anchor = self.cursor;
+    }
+
+    /// Wrap the selection in `open` … `close`, keeping the same text
+    /// selected. One undo step.
+    fn surround_selection(&mut self, open: char, close: char) {
+        self.push_undo(None);
+        let forward = self.anchor < self.cursor;
+        let (mut start, mut end) = if forward {
+            (self.anchor, self.cursor)
+        } else {
+            (self.cursor, self.anchor)
+        };
+        start.index = start.index.min(self.lines[start.line].len());
+        end.index = end.index.min(self.lines[end.line].len());
+        // Closer first, so inserting the opener can't shift its position
+        // before it is used.
+        self.lines[end.line].insert(end.index, close);
+        self.lines[start.line].insert(start.index, open);
+        start.index += open.len_utf8();
+        if end.line == start.line {
+            end.index += open.len_utf8();
+        }
+        let (start, end) = (
+            Cursor::new(start.line, start.index),
+            Cursor::new(end.line, end.index),
+        );
+        (self.anchor, self.cursor) = if forward { (start, end) } else { (end, start) };
+        self.dirty = true;
+    }
+
+    /// Insert a newline at the cursor, splitting the current line.
+    pub fn insert_newline(&mut self) {
+        // Replacing a selection is its own undo step (see `insert_text`).
+        if self.has_selection() {
+            self.push_undo(None);
+            self.delete_selection();
+        } else {
+            self.push_undo(Some("newline"));
+        }
 
         let unit = self.indent_unit();
         let idx = self.cursor.index.min(self.lines[self.cursor.line].len());
@@ -334,6 +444,7 @@ impl Editor {
     /// collapsed first, or the selection would vanish un-deleted.
     pub fn backspace(&mut self) {
         if self.has_selection() {
+            self.push_undo(None);
             self.delete_selection();
             return;
         }
@@ -341,6 +452,19 @@ impl Editor {
         self.anchor = self.cursor;
 
         self.push_undo(Some("backspace"));
+
+        // Between an empty pair — `(|)`, `"|"` — remove both halves.
+        if let (Some(before), Some(after)) = self.chars_around_cursor()
+            && self.closer_for(before) == Some(after)
+        {
+            let idx = self.cursor.index;
+            let line = &mut self.lines[self.cursor.line];
+            line.replace_range(idx - before.len_utf8()..idx + after.len_utf8(), "");
+            self.cursor.index = idx - before.len_utf8();
+            self.anchor = self.cursor;
+            self.dirty = true;
+            return;
+        }
 
         if self.cursor.index > 0 {
             // Delete the previous character.
@@ -380,6 +504,7 @@ impl Editor {
     /// selection, delete the selection instead.
     pub fn delete_forward(&mut self) {
         if self.has_selection() {
+            self.push_undo(None);
             self.delete_selection();
             return;
         }
@@ -1136,5 +1261,124 @@ mod tests {
         assert_eq!(e.lines(), &["long long long"]);
         assert_eq!(e.cursor.index, 14);
         assert_eq!(e.replace_all(&[], "x"), 0);
+    }
+
+    fn typed(text: &str, keys: &str) -> Editor {
+        let mut e = Editor::new_empty();
+        e.paste(text);
+        for c in keys.chars() {
+            e.type_text(&c.to_string());
+        }
+        e
+    }
+
+    #[test]
+    fn typing_an_opener_inserts_the_pair() {
+        let e = typed("", "(");
+        assert_eq!(e.lines(), &["()"]);
+        assert_eq!(e.cursor.index, 1);
+        assert!(!e.has_selection());
+        assert_eq!(typed("", "foo(a[1").lines(), &["foo(a[1])"]);
+        assert_eq!(typed("", "{").lines(), &["{}"]);
+        assert_eq!(typed("x = ", "\"").lines(), &["x = \"\""]);
+    }
+
+    #[test]
+    fn typing_the_closer_steps_over_it() {
+        let e = typed("", "(a)");
+        assert_eq!(e.lines(), &["(a)"]);
+        assert_eq!(e.cursor.index, 3);
+        let e = typed("", "\"hi\"");
+        assert_eq!(e.lines(), &["\"hi\""]);
+        assert_eq!(e.cursor.index, 4);
+        // A closer with nothing to step over is just typed.
+        assert_eq!(typed("", ")").lines(), &[")"]);
+    }
+
+    #[test]
+    fn no_pair_before_text_or_after_a_word() {
+        // Opener directly before existing text: just the opener.
+        let mut e = Editor::new_empty();
+        e.paste("foo");
+        e.cursor = Cursor::new(0, 0);
+        e.anchor = e.cursor;
+        e.type_text("(");
+        assert_eq!(e.lines(), &["(foo"]);
+        // Apostrophe inside a word, and a quote closing a string.
+        assert_eq!(typed("", "don't").lines(), &["don't"]);
+        assert_eq!(typed("say \"hi", "\"").lines(), &["say \"hi\""]);
+    }
+
+    #[test]
+    fn single_quote_pairs_except_in_rust() {
+        assert_eq!(typed("", "'").lines(), &["''"]);
+        let mut e = Editor::new_empty();
+        e.source = Some("lib.rs".into());
+        e.type_text("&");
+        e.type_text("'");
+        e.type_text("a");
+        assert_eq!(e.lines(), &["&'a"]);
+    }
+
+    #[test]
+    fn opener_wraps_a_selection() {
+        let mut e = Editor::new_empty();
+        e.paste("a b c");
+        e.anchor = Cursor::new(0, 2);
+        e.cursor = Cursor::new(0, 3);
+        e.type_text("(");
+        assert_eq!(e.lines(), &["a (b) c"]);
+        assert_eq!(e.selected_text().as_deref(), Some("b"));
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["a b c"]);
+
+        // Backwards, multi-line selection.
+        let mut e = Editor::new_empty();
+        e.paste("one\ntwo");
+        e.anchor = Cursor::new(1, 3);
+        e.cursor = Cursor::new(0, 0);
+        e.type_text("[");
+        assert_eq!(e.lines(), &["[one", "two]"]);
+        assert_eq!(e.selected_text().as_deref(), Some("one\ntwo"));
+        assert_eq!((e.cursor.line, e.cursor.index), (0, 1));
+    }
+
+    #[test]
+    fn backspace_inside_an_empty_pair_removes_both() {
+        let mut e = typed("", "f(");
+        e.backspace();
+        assert_eq!(e.lines(), &["f"]);
+        assert_eq!(e.cursor.index, 1);
+        // Not between a pair: ordinary backspace.
+        let mut e = typed("", "(a");
+        e.backspace();
+        assert_eq!(e.lines(), &["()"]);
+    }
+
+    #[test]
+    fn typed_pair_then_enter_opens_an_indented_block() {
+        let mut e = typed("", "fn f() {");
+        e.insert_newline();
+        assert_eq!(e.lines(), &["fn f() {", "    ", "}"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 4));
+    }
+
+    #[test]
+    fn deleting_or_replacing_a_selection_can_be_undone() {
+        for op in 0..4 {
+            let mut e = Editor::new_empty();
+            e.insert_text("hello world");
+            e.anchor = Cursor::new(0, 0);
+            e.cursor = Cursor::new(0, 5);
+            match op {
+                0 => e.backspace(),
+                1 => e.delete_forward(),
+                2 => e.insert_text("x"),
+                _ => e.insert_newline(),
+            }
+            assert_ne!(e.lines(), &["hello world"], "op {op}");
+            assert!(e.undo(), "op {op}");
+            assert_eq!(e.lines(), &["hello world"], "op {op}");
+        }
     }
 }

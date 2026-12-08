@@ -88,6 +88,12 @@ pub(crate) struct WindowState {
     pub(crate) menu_buffers: Vec<Buffer>,
     /// Screen-space rectangles of the menu titles (static; built once).
     pub(crate) menu_hit_rects: Vec<TabHit>,
+    /// Dropdown rows per menu ("Save    Ctrl+S"), parallel to `MENUS` and
+    /// its items. Built by `set_menu_labels` from the keymap.
+    pub(crate) menu_labels: Vec<Vec<String>>,
+    /// What the mouse is over in the menus: (menu-bar title, dropdown row).
+    /// Tracked so a redraw is requested only when the highlight changes.
+    pub(crate) menu_hover: (Option<usize>, Option<usize>),
     /// Index into `MENUS` of the currently open dropdown (if any).
     pub(crate) open_menu: Option<usize>,
     /// Shaped buffer of the open menu's dropdown items.
@@ -313,6 +319,8 @@ impl WindowState {
             tab_hit_rects: Vec::new(),
             menu_buffers,
             menu_hit_rects,
+            menu_labels: Vec::new(),
+            menu_hover: (None, None),
             open_menu: None,
             dropdown_buffer,
             dropdown_width: 0.0,
@@ -445,7 +453,6 @@ impl WindowState {
     ) -> bool {
         // Shift is the conventional modifier for extending a selection.
         let extend = modifiers.shift_key();
-        let alt = modifiers.alt_key();
 
         // Specific keys first: on X11 winit reports `text: Some(...)` even for
         // Backspace/Delete (raw keysym -> utf8 can yield a space or similar),
@@ -472,24 +479,12 @@ impl WindowState {
                 editor.indent();
                 return true;
             }
-
-            // VSCode-compatible editing shortcuts that don't need the buffer
-            // for layout information (the word/doc motions below do).
-            // Alt+Up/Down: move the current line (VSCode binding).
-            KeyCode::ArrowUp if alt => {
-                editor.move_line(-1);
-                return true;
-            }
-            KeyCode::ArrowDown if alt => {
-                editor.move_line(1);
-                return true;
-            }
             _ => {}
         }
 
         // Printable text -> insert it (replaces any selection, VSCode-style).
         if let Some(s) = text {
-            editor.insert_text(&s);
+            editor.type_text(&s);
             return true;
         }
 

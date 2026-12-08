@@ -128,6 +128,16 @@ impl Application {
         self.notify_doc_change();
     }
 
+    /// Alt+Up / Alt+Down: move the cursor's line up or down.
+    pub(crate) fn move_line(&mut self, delta: i32) {
+        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+            return;
+        };
+        if self.editors[active].move_line(delta) {
+            self.sync_active_after_edit();
+        }
+    }
+
     /// Ctrl+Backspace: delete the word left of the cursor (VSCode binding).
     pub(crate) fn delete_word_left(&mut self) {
         let Some(state) = self.window_state.as_mut() else {

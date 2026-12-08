@@ -2,7 +2,7 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
-**Current state: Phase 5e.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find and replace, Open / Save As dialogs, and an unsaved-changes guard.
+**Current state: Phase 6c.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find and replace, Open / Save As dialogs, and an unsaved-changes guard.
 
 ## The stack
 
@@ -57,6 +57,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Tab** — indent the selected lines, or insert whitespace to the next indent stop
 - **Shift+Tab** — outdent the selected lines (or the cursor's line)
 - **Enter** — new line, keeping the current indentation (one level deeper after `{`, `(` or `[`)
+- **Brackets and quotes** — typing `(`, `[`, `{`, `"` or a backtick also inserts the closer (and `'` outside Rust files); typing the closer steps over it; with a selection the opener wraps it; Backspace inside an empty pair removes both
+- **Alt+↑ / Alt+↓** — move the current line up or down
 
 **Find in file:**
 - **Ctrl+F** — open the find bar (shown in the status bar); a single-line selection becomes the query
@@ -94,7 +96,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
   - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
-  - `input.rs` — routes key presses and clicks to the menu, tabs, sidebar, find bar or document.
+  - `input.rs` — routes key presses and clicks to the menu, tabs, sidebar, find bar or document; `run_command` executes a `Command`.
   - `tabs.rs` — opening, switching and closing documents; the file tree's root.
   - `files.rs` — saving and the native Open / Save As dialogs.
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
@@ -109,6 +111,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
   - `menu.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+- `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
 - `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
@@ -213,7 +216,16 @@ Phase 3 is delivered in sub-phases:
   replace (current match or all), a save / discard / cancel prompt in the
   status bar before a tab close or quit would lose changes (including the
   window's close button), and status-bar notices for save errors.
-- **Phase 6 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
+- ~~**Phase 6a–6c — structure**~~ ✅ done: `main.rs` split into `app/` and
+  `view/` modules; one `DocView` per tab (scroll position survives tab
+  switches, no re-parse on switch); and a command registry with a keymap
+  table (`src/command.rs`) that both the menus and the keyboard go through.
+  Menus show each command's shortcut and highlight on hover; brackets and
+  quotes auto-close.
+- **Next:** command palette and user-configurable key bindings (both build
+  directly on the command registry), then the incremental core (rope text
+  model, incremental tree-sitter and LSP sync).
+- **Phase 7 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)

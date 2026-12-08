@@ -189,6 +189,20 @@ impl WindowState {
         // Menu bar background + bottom separator; highlight the open title.
         push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
         push_rect(&mut vertices, 0.0, MENU_BAR_HEIGHT - 1.0, w, 1.0, separator);
+        // A hovered title gets a fainter highlight than the open one.
+        if let Some(hi) = self.menu_hover.0
+            && self.open_menu != Some(hi)
+            && let Some(title) = self.menu_hit_rects.get(hi).copied()
+        {
+            push_rect(
+                &mut vertices,
+                title.x,
+                0.0,
+                title.w,
+                MENU_BAR_HEIGHT - 1.0,
+                tab_inactive,
+            );
+        }
         if let Some(mi) = self.open_menu
             && let Some(title) = self.menu_hit_rects.get(mi).copied()
         {
@@ -368,10 +382,8 @@ impl WindowState {
             push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
             push_rect(&mut vertices, bx, by, 1.0, bh, separator);
             push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
-            if let Some((mx, my)) = self.last_mouse
-                && let Some(i) = items.iter().position(|(ix, iy, iw, ih)| {
-                    mx >= *ix && mx < ix + iw && my >= *iy && my < iy + ih
-                })
+            if let Some(i) = self.menu_hover.1
+                && i < items.len()
             {
                 let (ix, iy, iw, ih) = items[i];
                 push_rect(&mut vertices, ix, iy, iw, ih, tab_active);

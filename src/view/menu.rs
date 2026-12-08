@@ -3,70 +3,77 @@
 
 use glyphon::{Attrs, Buffer, Cursor, Family, Metrics, Shaping};
 
+use crate::command::{Command, Keymap};
 use crate::view::WindowState;
 use crate::view::layout::{MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect};
 
-/// An action a menu item can trigger. Only things that actually exist yet.
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub(crate) enum MenuAction {
-    NewTab,
-    OpenFile,
-    OpenFolder,
-    Save,
-    SaveAs,
-    CloseTab,
-    Quit,
-    Undo,
-    Redo,
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-    Find,
-    Replace,
-    ToggleSidebar,
-}
-
-/// One menu-bar title and its dropdown items.
+/// One menu-bar title and the commands in its dropdown.
 pub(crate) struct MenuDef {
     pub(crate) title: &'static str,
-    pub(crate) items: &'static [(&'static str, MenuAction)],
+    pub(crate) items: &'static [Command],
 }
 
-/// The main menu. (Deliberately limited to implemented actions.)
+/// The main menu. Item labels come from `Command::title`, shortcuts from
+/// the keymap (see `set_menu_labels`).
 pub(crate) const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "File",
         items: &[
-            ("New Tab", MenuAction::NewTab),
-            ("Open File…", MenuAction::OpenFile),
-            ("Open Folder…", MenuAction::OpenFolder),
-            ("Save", MenuAction::Save),
-            ("Save As…", MenuAction::SaveAs),
-            ("Close Tab", MenuAction::CloseTab),
-            ("Quit", MenuAction::Quit),
+            Command::NewTab,
+            Command::OpenFile,
+            Command::OpenFolder,
+            Command::Save,
+            Command::SaveAs,
+            Command::CloseTab,
+            Command::Quit,
         ],
     },
     MenuDef {
         title: "Edit",
         items: &[
-            ("Undo", MenuAction::Undo),
-            ("Redo", MenuAction::Redo),
-            ("Cut", MenuAction::Cut),
-            ("Copy", MenuAction::Copy),
-            ("Paste", MenuAction::Paste),
-            ("Select All", MenuAction::SelectAll),
-            ("Find", MenuAction::Find),
-            ("Replace", MenuAction::Replace),
+            Command::Undo,
+            Command::Redo,
+            Command::Cut,
+            Command::Copy,
+            Command::Paste,
+            Command::SelectAll,
+            Command::Find,
+            Command::Replace,
         ],
     },
     MenuDef {
         title: "View",
-        items: &[("Toggle Sidebar", MenuAction::ToggleSidebar)],
+        items: &[Command::ToggleSidebar],
     },
 ];
 
 impl WindowState {
+    /// Build the dropdown rows for every menu: each command's title, with
+    /// its key binding (if it has one) in a second, aligned column. The
+    /// menu font is monospace, so padding with spaces lines the column up.
+    pub(crate) fn set_menu_labels(&mut self, keymap: &Keymap) {
+        self.menu_labels = MENUS
+            .iter()
+            .map(|menu| {
+                let title_w = menu
+                    .items
+                    .iter()
+                    .map(|c| c.title().chars().count())
+                    .max()
+                    .unwrap_or(0);
+                menu.items
+                    .iter()
+                    .map(|command| match keymap.chord_for(*command) {
+                        Some(chord) => {
+                            format!("{:<title_w$}    {}", command.title(), chord.label())
+                        }
+                        None => command.title().to_string(),
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+
     /// Open the dropdown for menu `idx`, or close the menu if `idx` is None
     /// or the same menu is already open. Rebuilds the dropdown's text buffer.
     pub(crate) fn open_menu_at(&mut self, idx: Option<usize>) {
@@ -82,7 +89,11 @@ impl WindowState {
         );
         let mut max_w: f32 = 0.0;
         if let Some(mi) = self.open_menu {
-            let labels: Vec<&str> = MENUS[mi].items.iter().map(|(l, _)| *l).collect();
+            let labels: Vec<&str> = self
+                .menu_labels
+                .get(mi)
+                .map(|rows| rows.iter().map(String::as_str).collect())
+                .unwrap_or_default();
             // Measure the widest item so the dropdown box fits its content.
             let base = Attrs::new().family(Family::Monospace);
             for label in &labels {
@@ -108,6 +119,34 @@ impl WindowState {
         buf.shape_until_scroll(&mut self.font_system, false);
         self.dropdown_buffer = buf;
         self.window.request_redraw();
+    }
+
+    /// The mouse moved to `(x, y)`: work out which menu title or dropdown
+    /// row it is over. With a dropdown open, moving onto another title
+    /// switches to that menu. Returns true when the highlight changed and
+    /// the window needs a redraw.
+    pub(crate) fn update_menu_hover(&mut self, x: f32, y: f32) -> bool {
+        let title = if y < MENU_BAR_HEIGHT {
+            self.menu_hit_rects
+                .iter()
+                .find(|t| x >= t.x && x < t.x + t.w)
+                .map(|t| t.index)
+        } else {
+            None
+        };
+        if let (Some(open), Some(over)) = (self.open_menu, title)
+            && open != over
+        {
+            self.open_menu_at(Some(over));
+        }
+        let (_, items) = self.dropdown_geometry();
+        let row = items
+            .iter()
+            .position(|(ix, iy, iw, ih)| x >= *ix && x < ix + iw && y >= *iy && y < iy + ih);
+        let hover = (title, row);
+        let changed = hover != self.menu_hover;
+        self.menu_hover = hover;
+        changed
     }
 
     /// Screen-space geometry of the open dropdown: the box `(x, y, w, h)` and

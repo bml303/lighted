@@ -28,6 +28,7 @@
 //! colors ride along with the normal shaping pipeline — no extra passes.
 
 mod app;
+mod command;
 mod editor;
 mod find;
 mod git;

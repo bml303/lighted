@@ -17,6 +17,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
+use crate::command::Keymap;
 use crate::editor::Editor;
 use crate::lsp;
 use crate::theme::Theme;
@@ -88,6 +89,8 @@ pub(crate) struct Application {
     /// An action to finish once a Save As dialog succeeds — the user chose
     /// "save" in the prompt for a document that has no file yet.
     after_save_as: Option<PendingAction>,
+    /// Key bindings: which chord runs which command.
+    keymap: Keymap,
     /// Set when the app should exit; acted on in `about_to_wait`, which has
     /// the event-loop handle.
     should_quit: bool,
@@ -119,6 +122,7 @@ impl Application {
             initial_root,
             prompt: None,
             after_save_as: None,
+            keymap: Keymap::default_keymap(),
             should_quit: false,
         }
     }
@@ -145,6 +149,7 @@ impl winit::application::ApplicationHandler for Application {
             &self.editors[0],
             &self.theme,
         ));
+        state.set_menu_labels(&self.keymap);
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
@@ -200,6 +205,10 @@ impl winit::application::ApplicationHandler for Application {
                     .is_some_and(|s| s.scrollbar_drag.is_some());
                 if let Some(state) = self.window_state.as_mut() {
                     state.last_mouse = Some((x, y));
+                    // Menu hover highlight (and switching between open menus).
+                    if state.update_menu_hover(x, y) {
+                        state.window.request_redraw();
+                    }
                     if dragging {
                         let n_lines = self.editors[state.active].lines().len();
                         state.scrollbar_drag_to(y, n_lines);
@@ -209,6 +218,15 @@ impl winit::application::ApplicationHandler for Application {
                         state.drag_select_to(&mut self.editors[active], x, y);
                         state.window.request_redraw();
                     }
+                }
+            }
+
+            // The mouse left the window: nothing is hovered any more.
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(state) = self.window_state.as_mut()
+                    && state.update_menu_hover(-1.0, -1.0)
+                {
+                    state.window.request_redraw();
                 }
             }
 

@@ -5,9 +5,11 @@ use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind};
+use crate::command::{Chord, Command};
 use crate::editor::Editor;
 use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
-use crate::view::menu::{MENUS, MenuAction};
+use crate::view::menu::MENUS;
+use crate::view::search::FindJump;
 
 impl Application {
     pub(crate) fn on_key(&mut self, key_event: KeyEvent) {
@@ -28,9 +30,9 @@ impl Application {
             state.window.request_redraw();
         }
 
-        // Ctrl shortcuts (tab management; more arrive in later phases).
-        // (Ctrl+Q is handled in `window_event`, which has the event loop
-        // handle needed to exit.)
+        // Shortcuts: a key press that is bound in the keymap runs its
+        // command, whatever has focus. (Bindings use the *logical* key for
+        // characters, so they follow the keyboard layout — see `Chord`.)
         let (ctrl, shift, alt) = self
             .window_state
             .as_ref()
@@ -41,59 +43,19 @@ impl Application {
                     s.modifiers.alt_key(),
                 )
             });
-        let find_focused = self
-            .window_state
-            .as_ref()
-            .and_then(|s| s.find.as_ref())
-            .is_some_and(|f| f.focused);
-        if ctrl {
-            // Letter-based shortcuts use the *logical* key (the character the
-            // keyboard layout produces), so they work on any layout: on a Swiss
-            // keyboard, for example, the key labeled "Y" is in the US-QWERTY Z
-            // position, and vice versa. Matching on physical keys would bind
-            // the wrong actions there. Non-letter keys (arrows, Tab, Home/End,
-            // Backspace) keep physical matching — they have no logical form.
-            let letter = match &key_event.logical_key {
-                winit::keyboard::Key::Character(c) => c.to_ascii_lowercase().chars().next(),
-                _ => None,
-            };
-            match letter {
-                Some('n') => self.new_tab(),
-                Some('w') => self.close_tab(),
-                Some('b') => self.toggle_sidebar(),
-                Some('s') if shift => self.request_dialog(DialogKind::SaveAs),
-                Some('s') => self.save_active(),
-                Some('o') if shift => self.request_dialog(DialogKind::OpenFolder),
-                Some('o') => self.request_dialog(DialogKind::OpenFile),
-                Some('a') => self.select_all(),
-                Some('c') => self.copy_selection(),
-                Some('x') => self.cut_selection(),
-                Some('v') if find_focused => self.paste_into_find(),
-                Some('v') => self.paste_clipboard(),
-                Some('f') => self.open_find(false),
-                Some('h') => self.open_find(true),
-                Some('q') => self.request_quit(),
-                Some('z') if shift => self.redo_active(),
-                Some('z') => self.undo_active(),
-                Some('y') => self.redo_active(),
-                _ => match key_code {
-                    KeyCode::Enter | KeyCode::NumpadEnter if find_focused => self.replace_all(),
-                    KeyCode::Backspace => self.delete_word_left(),
-                    // Word / document motions need the text layout: they run
-                    // through the shaped buffer, so they live in helpers below.
-                    KeyCode::ArrowLeft => {
-                        self.layout_motion(glyphon::cosmic_text::Motion::LeftWord)
-                    }
-                    KeyCode::ArrowRight => {
-                        self.layout_motion(glyphon::cosmic_text::Motion::RightWord)
-                    }
-                    KeyCode::Home => self.layout_motion(glyphon::cosmic_text::Motion::BufferStart),
-                    KeyCode::End => self.layout_motion(glyphon::cosmic_text::Motion::BufferEnd),
-                    KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
-                    _ => {}
-                },
-            }
+        let chord = Chord::from_key(
+            &key_event.logical_key,
+            key_event.physical_key,
+            ctrl,
+            shift,
+            alt,
+        );
+        if let Some(command) = chord.and_then(|c| self.keymap.lookup(&c)) {
+            self.run_command(command);
             return;
+        }
+        if ctrl {
+            return; // an unbound Ctrl combination must not type its letter
         }
 
         // Escape closes an open menu before anything else sees the key.
@@ -110,13 +72,12 @@ impl Application {
         }
 
         // The find bar (when open) gets the next look at the key.
-        if !alt && self.find_key(key_code, key_event.text.as_deref(), shift) {
+        if self.find_key(key_code, key_event.text.as_deref(), shift) {
             return;
         }
 
-        // Sidebar navigation intercepts Up/Down/Enter while it's focused
-        // (unless Alt is held: Alt+Up/Down moves the line instead).
-        if !alt && self.sidebar_key(key_code) {
+        // Sidebar navigation intercepts Up/Down/Enter while it's focused.
+        if self.sidebar_key(key_code) {
             return;
         }
 
@@ -164,11 +125,11 @@ impl Application {
                 Some((mi, row))
             });
             if let Some((mi, row)) = clicked {
-                let action = MENUS[mi].items[row].1;
+                let command = MENUS[mi].items[row];
                 if let Some(s) = self.window_state.as_mut() {
                     s.open_menu_at(None); // close the menu
                 }
-                self.run_menu_action(action);
+                self.run_command(command);
                 return;
             }
             // Menu-bar clicks fall through to the toggle/switch below; clicks
@@ -301,24 +262,49 @@ impl Application {
     }
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
-    pub(crate) fn run_menu_action(&mut self, action: MenuAction) {
-        match action {
-            MenuAction::NewTab => self.new_tab(),
-            MenuAction::Save => self.save_active(),
-            MenuAction::OpenFile => self.request_dialog(DialogKind::OpenFile),
-            MenuAction::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
-            MenuAction::SaveAs => self.request_dialog(DialogKind::SaveAs),
-            MenuAction::CloseTab => self.close_tab(),
-            MenuAction::ToggleSidebar => self.toggle_sidebar(),
-            MenuAction::Undo => self.undo_active(),
-            MenuAction::Redo => self.redo_active(),
-            MenuAction::Cut => self.cut_selection(),
-            MenuAction::Copy => self.copy_selection(),
-            MenuAction::Paste => self.paste_clipboard(),
-            MenuAction::SelectAll => self.select_all(),
-            MenuAction::Find => self.open_find(false),
-            MenuAction::Replace => self.open_find(true),
-            MenuAction::Quit => self.request_quit(),
+    /// Run a command — the single entry point for everything the menu bar
+    /// and the keymap can trigger.
+    pub(crate) fn run_command(&mut self, command: Command) {
+        use glyphon::cosmic_text::Motion;
+        let find_focused = self
+            .window_state
+            .as_ref()
+            .and_then(|s| s.find.as_ref())
+            .is_some_and(|f| f.focused);
+        match command {
+            Command::NewTab => self.new_tab(),
+            Command::CloseTab => self.close_tab(),
+            Command::NextTab => self.cycle_tab(1),
+            Command::PrevTab => self.cycle_tab(-1),
+            Command::OpenFile => self.request_dialog(DialogKind::OpenFile),
+            Command::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
+            Command::Save => self.save_active(),
+            Command::SaveAs => self.request_dialog(DialogKind::SaveAs),
+            Command::Quit => self.request_quit(),
+            Command::Undo => self.undo_active(),
+            Command::Redo => self.redo_active(),
+            Command::Cut => self.cut_selection(),
+            Command::Copy => self.copy_selection(),
+            // While the find bar has focus, paste goes into its field.
+            Command::Paste if find_focused => self.paste_into_find(),
+            Command::Paste => self.paste_clipboard(),
+            Command::SelectAll => self.select_all(),
+            Command::Find => self.open_find(false),
+            Command::Replace => self.open_find(true),
+            Command::FindNext => self.find_step(FindJump::Next),
+            Command::FindPrev => self.find_step(FindJump::Prev),
+            Command::ReplaceAll if find_focused => self.replace_all(),
+            Command::ReplaceAll => {}
+            Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::DeleteWordLeft => self.delete_word_left(),
+            // Word / document motions need the text layout: they run
+            // through the shaped buffer.
+            Command::WordLeft => self.layout_motion(Motion::LeftWord),
+            Command::WordRight => self.layout_motion(Motion::RightWord),
+            Command::DocumentStart => self.layout_motion(Motion::BufferStart),
+            Command::DocumentEnd => self.layout_motion(Motion::BufferEnd),
+            Command::MoveLineUp => self.move_line(-1),
+            Command::MoveLineDown => self.move_line(1),
         }
     }
 }

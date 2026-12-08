@@ -38,9 +38,23 @@ impl Application {
         state.window.request_redraw();
     }
 
+    /// Find Next / Find Previous (F3 / Shift+F3): step through the matches
+    /// whenever the find bar is open, focused or not.
+    pub(crate) fn find_step(&mut self, jump: FindJump) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        if state.find.is_none() {
+            return;
+        }
+        let active = state.active;
+        state.find_jump(&mut self.editors[active], jump);
+        state.window.request_redraw();
+    }
+
     /// Keys for the find bar. Returns true when the key was consumed.
-    /// While the bar is focused it takes all typing; F3 / Shift+F3 and
-    /// Escape work whenever the bar is open.
+    /// While the bar is focused it takes all typing; Escape closes it
+    /// whenever it is open.
     pub(crate) fn find_key(&mut self, key_code: KeyCode, text: Option<&str>, shift: bool) -> bool {
         let Some(state) = self.window_state.as_mut() else {
             return false;
@@ -57,7 +71,6 @@ impl Application {
         };
         match key_code {
             KeyCode::Escape => state.find = None,
-            KeyCode::F3 => state.find_jump(editor, step),
             _ if !find.focused => return false,
             KeyCode::Enter | KeyCode::NumpadEnter if find.in_replace => {
                 self.replace_current();
