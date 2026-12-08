@@ -1,4 +1,4 @@
-//! lighted — Phase 3b: a native, GPU-rendered editor in Rust.
+//! lighted — a native, GPU-rendered editor in Rust.
 //!
 //! Rendering pipeline (this file):
 //!
@@ -19,11 +19,16 @@
 //! tab); each tab gets its own small cosmic-text `Buffer` for its label, drawn
 //! as an extra glyphon `TextArea`. The tab bar and document share one render
 //! pass; rectangles are drawn in two ranges (behind / in front of the text).
+//!
+//! Phase 4a adds Zed asset compatibility: highlighting runs real `.scm`
+//! queries (Zed's `highlights.scm` assets when installed), and the whole UI
+//! is themed from Zed theme JSONs (see `theme.rs`).
 
 mod editor;
 mod git;
 mod highlight;
 mod lsp;
+mod theme;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -34,6 +39,7 @@ use glyphon::{
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 use highlight::{Highlighter, Span};
+use theme::{Rgb, Theme};
 use winit::{
     dpi::LogicalSize,
     event::{ElementState, KeyEvent, MouseButton, WindowEvent},
@@ -64,14 +70,42 @@ const SIDEBAR_LINE_HEIGHT: f32 = 20.0;
 /// Height of the bottom status bar (diagnostic message), physical pixels.
 const STATUS_BAR_HEIGHT: f32 = 24.0;
 
-/// Underline color per diagnostic severity (1=error .. 4=hint).
-fn severity_color(severity: u8) -> [f32; 4] {
+/// Underline color per diagnostic severity (1=error .. 4=hint), from the
+/// theme's diagnostic colors.
+fn severity_color(theme: &Theme, severity: u8) -> [f32; 4] {
     match severity {
-        1 => [0.96, 0.28, 0.28, 1.0], // error: red
-        2 => [0.90, 0.75, 0.48, 1.0], // warning: amber
-        3 => [0.38, 0.68, 0.94, 1.0], // info: blue
-        _ => [0.55, 0.55, 0.55, 1.0], // hint: gray
+        1 => rgba(theme.error),
+        2 => rgba(theme.warning),
+        3 => rgba(theme.info),
+        _ => rgba(theme.hint),
     }
+}
+
+/// A theme RGB triple as a linear-ish RGBA float vector for the rect pipeline.
+fn rgba(rgb: Rgb) -> [f32; 4] {
+    [
+        rgb.0 as f32 / 255.0,
+        rgb.1 as f32 / 255.0,
+        rgb.2 as f32 / 255.0,
+        1.0,
+    ]
+}
+
+/// A theme RGB triple as a glyphon text `Color`.
+fn rgb(color: Rgb) -> Color {
+    Color::rgb(color.0, color.1, color.2)
+}
+
+/// The theme background, brightened by `factor` (1.0 = unchanged, >1 = lighter,
+/// <1 = darker). Used to derive the chrome colors (tab bar, separators) from
+/// whichever theme is active, so light themes get light chrome.
+fn shade(rgb: Rgb, factor: f32) -> [f32; 4] {
+    [
+        (rgb.0 as f32 / 255.0 * factor).min(1.0),
+        (rgb.1 as f32 / 255.0 * factor).min(1.0),
+        (rgb.2 as f32 / 255.0 * factor).min(1.0),
+        1.0,
+    ]
 }
 
 /// Convert an LSP character offset (UTF-16 code units from line start)
@@ -111,19 +145,21 @@ struct SidebarEntry {
     is_dir: bool,
 }
 
-/// Base text attributes: monospace, the default light-gray foreground.
-fn base_attrs() -> Attrs<'static> {
-    Attrs::new()
-        .family(Family::Monospace)
-        .color(Color::rgb(0xD4, 0xD4, 0xD4))
+/// Base text attributes: monospace, the theme's foreground color.
+fn base_attrs(theme: &Theme) -> Attrs<'static> {
+    Attrs::new().family(Family::Monospace).color(Color::rgb(
+        theme.foreground.0,
+        theme.foreground.1,
+        theme.foreground.2,
+    ))
 }
 
 /// Split `text` at the highlight spans into `(slice, attrs)` pairs for
 /// cosmic-text's `set_rich_text`. Spans must be byte-aligned to char
 /// boundaries (tree-sitter guarantees this) and are applied in order;
 /// overlapping spans are dropped (outermost wins).
-fn rich_text<'a>(text: &'a str, spans: Vec<Span>) -> Vec<(&'a str, Attrs<'a>)> {
-    let base = base_attrs();
+fn rich_text<'a>(text: &'a str, spans: Vec<Span>, theme: &Theme) -> Vec<(&'a str, Attrs<'a>)> {
+    let base = base_attrs(theme);
     let mut out = Vec::new();
     let mut pos = 0;
     for span in spans {
@@ -151,12 +187,18 @@ fn main() {
     let path = std::env::args().nth(1).map(std::path::PathBuf::from);
     let editor = Editor::load(path.as_deref());
 
+    // Phase 4a: Zed theme compatibility. Loads a Zed theme JSON from Zed's
+    // extensions dir (or $LIGHTED_THEME), falling back to the built-in palette.
+    let theme = Theme::load();
+    eprintln!("lighted: theme '{}'", theme.name);
+
     let event_loop = EventLoop::new().expect("failed to create event loop");
     // The proxy lets the LSP reader thread wake the event loop (created here
     // because in winit 0.30 only `EventLoop` — not `ActiveEventLoop` — has
     // `create_proxy`).
     let lsp_wakeup = event_loop.create_proxy();
     let mut app = Application {
+        theme,
         editors: vec![editor],
         window_state: None,
         lsp: None,
@@ -172,6 +214,8 @@ fn main() {
 
 /// The app: owns all documents (tabs) and the single window's GPU state.
 struct Application {
+    /// The active color scheme (Phase 4a: possibly a Zed theme JSON).
+    theme: Theme,
     editors: Vec<Editor>,
     window_state: Option<WindowState>,
 
@@ -361,8 +405,8 @@ impl Application {
             return;
         };
         let active = state.active;
-        // The highlighter's grammar depends on the file being edited.
-        state.highlighter = Highlighter::new(self.editors[active].source.as_deref());
+        // The highlighter's grammar + colors depend on the file being edited.
+        state.highlighter = Highlighter::new(self.editors[active].source.as_deref(), &self.theme);
         state.sync_text_buffer(&self.editors[active]);
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[active]);
@@ -650,7 +694,12 @@ impl winit::application::ApplicationHandler for Application {
             .with_title(title);
         let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
 
-        let mut state = pollster::block_on(WindowState::new(window, event_loop, &self.editors[0]));
+        let mut state = pollster::block_on(WindowState::new(
+            window,
+            event_loop,
+            &self.editors[0],
+            &self.theme,
+        ));
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
@@ -735,6 +784,9 @@ impl winit::application::ApplicationHandler for Application {
 }
 
 struct WindowState {
+    /// The active color scheme; drives chrome, text, gutter, diagnostics.
+    theme: Theme,
+
     instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -809,7 +861,12 @@ struct WindowState {
 }
 
 impl WindowState {
-    async fn new(window: Arc<Window>, event_loop: &ActiveEventLoop, editor: &Editor) -> Self {
+    async fn new(
+        window: Arc<Window>,
+        event_loop: &ActiveEventLoop,
+        editor: &Editor,
+        theme: &Theme,
+    ) -> Self {
         let physical = window.inner_size();
         let scale_factor = window.scale_factor();
 
@@ -860,12 +917,12 @@ impl WindowState {
         text_buffer.set_size(Some(phys_w), Some(phys_h));
 
         // Syntax highlighting: parse + color spans, then set as rich text.
-        let mut highlighter = Highlighter::new(editor.source.as_deref());
+        let mut highlighter = Highlighter::new(editor.source.as_deref(), theme);
         let text = editor.text();
         let spans = highlighter.highlight(&text);
         text_buffer.set_rich_text(
-            rich_text(&text, spans),
-            &base_attrs(),
+            rich_text(&text, spans, theme),
+            &base_attrs(theme),
             Shaping::Advanced,
             None,
         );
@@ -888,6 +945,7 @@ impl WindowState {
             create_rect_pipeline(&device, swapchain_format);
 
         Self {
+            theme: theme.clone(),
             instance,
             device,
             queue,
@@ -1011,8 +1069,9 @@ impl WindowState {
         self.sidebar_entries = entries;
 
         // Rebuild the shaped text buffer: one line per entry, colored by
-        // git state (Phase 3e): untracked = green, modified/added/renamed =
-        // amber, clean = default gray.
+        // git state (Phase 3e), using the theme's VCS colors:
+        // untracked = created (green), modified/added/renamed = modified,
+        // clean = foreground.
         let statuses = self
             .sidebar_root
             .as_ref()
@@ -1026,7 +1085,10 @@ impl WindowState {
             let rel = e.path.strip_prefix(root).ok()?;
             map.get(rel.to_string_lossy().as_ref()).copied()
         };
-        let base = Attrs::new().family(Family::Monospace);
+        let fg = self.theme.foreground;
+        let base = Attrs::new()
+            .family(Family::Monospace)
+            .color(Color::rgb(fg.0, fg.1, fg.2));
         let mut buf = Buffer::new(
             &mut self.font_system,
             Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT),
@@ -1035,11 +1097,11 @@ impl WindowState {
         let mut spans: Vec<(&str, Attrs)> = Vec::new();
         for (i, e) in self.sidebar_entries.iter().enumerate() {
             let color = match entry_state(e) {
-                Some(git::FileState::Untracked) => Color::rgb(0x98, 0xC3, 0x79), // green
+                Some(git::FileState::Untracked) => rgb(self.theme.created),
                 Some(git::FileState::Modified)
                 | Some(git::FileState::Added)
-                | Some(git::FileState::Renamed) => Color::rgb(0xE5, 0xC0, 0x7B), // amber
-                _ => Color::rgb(0xB8, 0xB8, 0xB8),                               // clean / unknown
+                | Some(git::FileState::Renamed) => rgb(self.theme.modified),
+                _ => rgb(self.theme.foreground),
             };
             spans.push((e.name.as_str(), base.clone().color(color)));
             if i + 1 < self.sidebar_entries.len() {
@@ -1057,9 +1119,10 @@ impl WindowState {
     fn sync_text_buffer(&mut self, editor: &Editor) {
         let text = editor.text();
         let spans = self.highlighter.highlight(&text);
+        let theme = self.theme.clone();
         self.text_buffer.set_rich_text(
-            rich_text(&text, spans),
-            &base_attrs(),
+            rich_text(&text, spans, &theme),
+            &base_attrs(&theme),
             Shaping::Advanced,
             None,
         );
@@ -1245,13 +1308,14 @@ impl WindowState {
             right: self.surface_config.width as i32,
             bottom: self.surface_config.height as i32,
         };
+        let fg = rgb(self.theme.foreground);
         let mut areas: Vec<TextArea> = vec![TextArea {
             buffer: &self.text_buffer,
             left: origin_x,
             top: origin_y,
             scale: 1.0,
             bounds,
-            default_color: Color::rgb(0xD4, 0xD4, 0xD4),
+            default_color: fg,
             custom_glyphs: &[],
         }];
         let label_top = (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
@@ -1263,11 +1327,7 @@ impl WindowState {
                 top: label_top,
                 scale: 1.0,
                 bounds,
-                default_color: if active {
-                    Color::rgb(0xF0, 0xF0, 0xF0)
-                } else {
-                    Color::rgb(0x8A, 0x8A, 0x8A)
-                },
+                default_color: if active { fg } else { rgb(self.theme.hint) },
                 custom_glyphs: &[],
             });
         }
@@ -1281,7 +1341,7 @@ impl WindowState {
                 top: TAB_BAR_HEIGHT + PADDING,
                 scale: 1.0,
                 bounds,
-                default_color: Color::rgb(0xB8, 0xB8, 0xB8),
+                default_color: fg,
                 custom_glyphs: &[],
             });
         }
@@ -1294,7 +1354,7 @@ impl WindowState {
                 top: self.surface_config.height as f32 - STATUS_BAR_HEIGHT + 4.0,
                 scale: 1.0,
                 bounds,
-                default_color: Color::rgb(0xC8, 0xC8, 0xC8),
+                default_color: fg,
                 custom_glyphs: &[],
             });
         }
@@ -1325,31 +1385,23 @@ impl WindowState {
         let w = self.surface_config.width as f32;
         let mut vertices: Vec<RectVertex> = Vec::new();
 
-        // Tab bar background + per-tab backgrounds + separator line.
-        push_rect(
-            &mut vertices,
-            0.0,
-            0.0,
-            w,
-            TAB_BAR_HEIGHT,
-            [0.09, 0.09, 0.11, 1.0],
-        );
+        // Tab bar background + per-tab backgrounds + separator line. All
+        // derived from the theme background so light themes get light chrome.
+        let bg = self.theme.background;
+        let chrome = shade(bg, 0.85);
+        let tab_inactive = shade(bg, 1.1);
+        let tab_active = shade(bg, 1.35);
+        let separator = shade(bg, 1.6);
+        push_rect(&mut vertices, 0.0, 0.0, w, TAB_BAR_HEIGHT, chrome);
         for hit in &self.tab_hit_rects {
             let color = if hit.index == self.active {
-                [0.16, 0.16, 0.19, 1.0]
+                tab_active
             } else {
-                [0.12, 0.12, 0.14, 1.0]
+                tab_inactive
             };
             push_rect(&mut vertices, hit.x, 0.0, hit.w, TAB_BAR_HEIGHT, color);
         }
-        push_rect(
-            &mut vertices,
-            0.0,
-            TAB_BAR_HEIGHT - 1.0,
-            w,
-            1.0,
-            [0.22, 0.22, 0.26, 1.0],
-        );
+        push_rect(&mut vertices, 0.0, TAB_BAR_HEIGHT - 1.0, w, 1.0, separator);
 
         // Sidebar background + separator (when open).
         if self.sidebar_open {
@@ -1359,7 +1411,7 @@ impl WindowState {
                 TAB_BAR_HEIGHT,
                 SIDEBAR_WIDTH,
                 self.surface_config.height as f32 - TAB_BAR_HEIGHT,
-                [0.09, 0.09, 0.11, 1.0],
+                chrome,
             );
             push_rect(
                 &mut vertices,
@@ -1367,7 +1419,7 @@ impl WindowState {
                 TAB_BAR_HEIGHT,
                 1.0,
                 self.surface_config.height as f32 - TAB_BAR_HEIGHT,
-                [0.22, 0.22, 0.26, 1.0],
+                separator,
             );
             // Highlight the selected row while the sidebar is focused.
             if self.sidebar_focused && self.sidebar_selected < self.sidebar_entries.len() {
@@ -1389,8 +1441,9 @@ impl WindowState {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
         }
 
-        // Git change gutter (Phase 3e): a small amber bar left of every
-        // line that differs from HEAD.
+        // Git change gutter (Phase 3e): a small bar left of every line that
+        // differs from HEAD, colored by the theme's "modified" color.
+        let gutter_color = rgba(self.theme.modified);
         for &line in &self.gutter_lines {
             let y = origin_y + line as f32 * self.line_height + 2.0;
             push_rect(
@@ -1399,7 +1452,7 @@ impl WindowState {
                 y,
                 4.0,
                 self.line_height - 4.0,
-                [0.90, 0.72, 0.35, 1.0],
+                gutter_color,
             );
         }
 
@@ -1419,25 +1472,19 @@ impl WindowState {
             h - STATUS_BAR_HEIGHT,
             w,
             STATUS_BAR_HEIGHT,
-            [0.09, 0.09, 0.11, 1.0],
+            chrome,
         );
-        push_rect(
-            &mut vertices,
-            0.0,
-            h - STATUS_BAR_HEIGHT,
-            w,
-            1.0,
-            [0.22, 0.22, 0.26, 1.0],
-        );
+        push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, 1.0, separator);
 
-        // The cursor bar (drawn in front of the text).
+        // The cursor bar (drawn in front of the text), in the theme's
+        // foreground so it stays visible on light themes too.
         push_rect(
             &mut vertices,
             origin_x + cursor_pos.0,
             origin_y + cursor_pos.1,
             CURSOR_WIDTH,
             self.line_height,
-            [1.0, 1.0, 1.0, 1.0],
+            rgba(self.theme.foreground),
         );
 
         // Upload this frame's geometry + viewport uniforms.
@@ -1495,11 +1542,14 @@ impl WindowState {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.11,
-                            g: 0.11,
-                            b: 0.13,
-                            a: 1.0,
+                        load: wgpu::LoadOp::Clear({
+                            let bg = rgba(self.theme.background);
+                            wgpu::Color {
+                                r: bg[0] as f64,
+                                g: bg[1] as f64,
+                                b: bg[2] as f64,
+                                a: 1.0,
+                            }
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1559,7 +1609,7 @@ impl WindowState {
         let mut out = Vec::new();
         let max_line = editor.lines().len().saturating_sub(1);
         for d in &editor.diagnostics {
-            let color = severity_color(d.severity);
+            let color = severity_color(&self.theme, d.severity);
             let start_line = d.start_line.min(max_line);
             let end_line = d.end_line.min(max_line);
             for line in start_line..=end_line {

@@ -58,15 +58,17 @@ cargo run -- path/to/file  # opens a file
 **Git shortcuts:**
 - **Ctrl+S** — save the active document (clears the `●` dirty marker)
 
-A window opens with the text rendered in a monospace font on a dark background. The cursor is a white bar; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting (keywords, strings, comments, numbers, types). The tab bar at the top shows open documents; a `●` marks unsaved changes. When `rust-analyzer` is installed, opening a `.rs` file also starts a language server: errors/warnings appear as colored underlines, and the message under the cursor shows in the status bar at the bottom.
+A window opens with the text rendered in a monospace font, colored by whichever theme is active — a Zed theme JSON is picked up automatically if Zed is installed (see *Theming* below). The cursor is a bar in the theme's foreground color; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting driven by a real `.scm` query. The tab bar at the top shows open documents; a `●` marks unsaved changes. When `rust-analyzer` is installed, opening a `.rs` file also starts a language server: errors/warnings appear as colored underlines, and the message under the cursor shows in the status bar at the bottom.
 
 ## Layout
 
 - `src/main.rs` — window, wgpu surface, event loop, render loop, keyboard handling, rectangle pipeline.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
-- `src/highlight.rs` — tree-sitter syntax highlighting: parses the doc, emits colored byte-range spans.
+- `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
+- `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing.
+- `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
 
 ### Architecture
 
@@ -75,10 +77,15 @@ A window opens with the text rendered in a monospace font on a dark background. 
 - Cursor/anchor: cosmic-text `Cursor { line, index }` where `index` is a byte offset within the line.
 - Editing operations: insert text, insert newline, backspace, forward delete, delete selection (handles multi-line splices).
 
-**Syntax highlighting** (`highlight.rs`):
-- `Highlighter` holds a tree-sitter `Parser` + the grammar chosen by file extension.
-- `highlight(text)` parses and walks the tree, emitting `Span { range, color }` for keywords, strings, comments, numbers, and types.
+**Syntax highlighting** (`highlight.rs`, Phase 4a):
+- `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file extension, plus a compiled `tree_sitter::Query`.
+- The query comes from a **Zed extension asset** if one is installed (`languages/<lang>/highlights.scm` — query files are portable, so we reuse them verbatim), otherwise from lighted's bundled `assets/queries/<lang>.scm`.
+- Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
 - Spans are turned into cosmic-text `Attrs` in `main.rs` and applied via `set_rich_text`.
+
+**Theming** (`theme.rs`, Phase 4a):
+- Loads Zed theme JSONs straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json` — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
+- Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
 **Rendering mirror** (`main.rs`):
 - `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from `Editor` via `set_rich_text()` (text + highlight spans).
@@ -120,7 +127,13 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 3c — file tree sidebar**~~ ✅ done.
 - ~~**Phase 3d — LSP**~~ ✅ done (rust-analyzer: diagnostics underlines + status bar; completion/hover later).
 - ~~**Phase 3e — git integration**~~ ✅ done (Ctrl+S save, status-colored file tree, change gutter).
-- **Phase 4 — ecosystem:** plugins (WASM), embedded terminal, and optionally real-time collaboration.
+- ~~**Phase 4a — Zed asset compatibility**~~ ✅ done: highlighting now runs real
+  `.scm` *queries* (Zed's `highlights.scm` assets when installed, bundled
+  fallback otherwise), and the whole UI is themed from Zed theme JSONs
+  (`zedokai` et al., picked up automatically from Zed's extensions dir, or
+  `LIGHTED_THEME=<name-or-path>`).
+- **Phase 4 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
+  and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)
 
