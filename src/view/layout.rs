@@ -9,6 +9,11 @@ pub(crate) const LINE_NUMBER_GAP: f32 = 18.0;
 /// text doesn't shift when a short file grows past 9 lines.
 pub(crate) const LINE_NUMBER_MIN_DIGITS: usize = 3;
 
+/// Document font size, in physical pixels: the default and the zoom range.
+pub(crate) const DEFAULT_FONT_SIZE: f32 = 16.0;
+pub(crate) const MIN_FONT_SIZE: f32 = 8.0;
+pub(crate) const MAX_FONT_SIZE: f32 = 40.0;
+
 /// Width of the cursor bar, in physical pixels.
 pub(crate) const CURSOR_WIDTH: f32 = 3.0;
 
@@ -71,77 +76,96 @@ pub(crate) struct TabHit {
 /// A screen-space rectangle `(x, y, width, height)` in physical pixels.
 pub(crate) type MenuRect = (f32, f32, f32, f32);
 
-/// Number of text lines fully visible in a viewport of `viewport_h` pixels.
-pub(crate) fn visible_lines(viewport_h: f32, line_height: f32) -> usize {
+/// Number of text rows fully visible in a viewport of `viewport_h` pixels.
+pub(crate) fn visible_rows(viewport_h: f32, line_height: f32) -> usize {
+    if line_height <= 0.0 {
+        return 1;
+    }
     (viewport_h / line_height).floor().max(1.0) as usize
 }
 
-/// Compute the vertical scrollbar thumb rectangle from document geometry.
+/// The largest scroll position (document line at the top of the viewport)
+/// that still fills the viewport: the first line of the last page.
+///
+/// A wrapped line takes several rows, so this cannot be computed from the
+/// line count alone. `rows_from_end` yields the row count of each document
+/// line, last line first; lines are taken from the end until `visible` rows
+/// are used up. Only the tail of the document is ever inspected.
+///
+/// Returns 0 when the whole document fits.
+pub(crate) fn max_scroll_line(
+    rows_from_end: impl Iterator<Item = usize>,
+    n_lines: usize,
+    visible: usize,
+) -> usize {
+    let mut used = 0;
+    let mut first = n_lines; // first line of the last page (exclusive so far)
+    for rows in rows_from_end {
+        if used + rows.max(1) > visible {
+            // This line no longer fits. If nothing fit at all (the last
+            // line alone is taller than the viewport), it still goes on top.
+            return first.min(n_lines.saturating_sub(1));
+        }
+        used += rows.max(1);
+        first -= 1;
+        if first == 0 {
+            break;
+        }
+    }
+    0
+}
+
+/// Compute the vertical scrollbar thumb from document geometry.
 ///
 /// Pure function (no wgpu / cosmic-text state) so it is unit-testable.
 ///
-/// * `viewport_h` — height of the visible document area, in physical pixels.
-/// * `line_height` — height of one text line, in physical pixels.
+/// * `track_h` — height of the scrollbar track, in physical pixels.
 /// * `n_lines` — total lines in the document.
+/// * `max_scroll` — the largest scroll line (see [`max_scroll_line`]).
 /// * `scroll_line` — the 0-based line currently at the top of the viewport.
 ///
-/// Returns `Some((thumb_y, thumb_h))` as offsets within the scrollbar track
-/// (which spans the document viewport), or `None` when the document fits
-/// entirely and no scrollbar is needed. The thumb height is proportional to
-/// the visible fraction, clamped to a minimum so long documents stay
-/// grabbable; `thumb_y` maps the scroll position linearly onto the track.
+/// Returns `Some((thumb_y, thumb_h))` as offsets within the track, or `None`
+/// when the document fits entirely and no scrollbar is needed. The thumb
+/// height is proportional to the visible fraction (the share of lines on
+/// the last page), clamped to a minimum so long documents stay grabbable;
+/// `thumb_y` maps the scroll position linearly onto the track, so the thumb
+/// reaches the bottom exactly when the document's end is in view.
 pub(crate) fn scrollbar_thumb(
-    viewport_h: f32,
-    line_height: f32,
+    track_h: f32,
     n_lines: usize,
+    max_scroll: usize,
     scroll_line: usize,
 ) -> Option<(f32, f32)> {
-    if line_height <= 0.0 || viewport_h <= 0.0 {
+    if track_h <= 0.0 || max_scroll == 0 || n_lines == 0 {
         return None;
     }
-    let visible = visible_lines(viewport_h, line_height);
-    // Document fits: nothing to scroll, no scrollbar.
-    if n_lines <= visible {
-        return None;
-    }
-    // Thumb height ∝ visible fraction, with a floor so it stays grabbable.
-    let frac = visible as f32 / n_lines as f32;
-    let thumb_h = (viewport_h * frac).max(SCROLLBAR_MIN_THUMB).min(viewport_h);
-    // How far the thumb can travel within the track.
-    let travel = viewport_h - thumb_h;
-    // The maximum scroll line is "total minus visible" (last page).
-    let max_scroll = n_lines.saturating_sub(visible);
+    let thumb_h = thumb_height(track_h, n_lines, max_scroll);
+    let travel = track_h - thumb_h;
     let scroll_line = scroll_line.min(max_scroll);
-    // Linear map of scroll position onto the track.
-    let thumb_y = if max_scroll == 0 {
-        0.0
-    } else {
-        travel * scroll_line as f32 / max_scroll as f32
-    };
-    Some((thumb_y, thumb_h))
+    Some((travel * scroll_line as f32 / max_scroll as f32, thumb_h))
+}
+
+/// Thumb height ∝ the visible fraction, with a floor so it stays grabbable.
+fn thumb_height(track_h: f32, n_lines: usize, max_scroll: usize) -> f32 {
+    let on_last_page = n_lines.saturating_sub(max_scroll);
+    let frac = on_last_page as f32 / n_lines as f32;
+    (track_h * frac).max(SCROLLBAR_MIN_THUMB).min(track_h)
 }
 
 /// Inverse of [`scrollbar_thumb`]: map a thumb offset within the track back
-/// to the document line it represents. Used when dragging the thumb or
+/// to the scroll line it represents. Used when dragging the thumb or
 /// clicking the track. Returns `None` when the document needs no scrollbar.
 pub(crate) fn scroll_line_for_thumb_y(
-    viewport_h: f32,
-    line_height: f32,
+    track_h: f32,
     n_lines: usize,
+    max_scroll: usize,
     thumb_y: f32,
 ) -> Option<usize> {
-    if line_height <= 0.0 || viewport_h <= 0.0 {
+    if track_h <= 0.0 || max_scroll == 0 || n_lines == 0 {
         return None;
     }
-    let visible = visible_lines(viewport_h, line_height);
-    if n_lines <= visible {
-        return None;
-    }
-    let frac = visible as f32 / n_lines as f32;
-    let thumb_h = (viewport_h * frac).max(SCROLLBAR_MIN_THUMB).min(viewport_h);
-    let travel = viewport_h - thumb_h;
-    let max_scroll = n_lines.saturating_sub(visible);
-    if travel <= 0.0 || max_scroll == 0 {
+    let travel = track_h - thumb_height(track_h, n_lines, max_scroll);
+    if travel <= 0.0 {
         return Some(0);
     }
     let frac = (thumb_y / travel).clamp(0.0, 1.0);
@@ -153,34 +177,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn max_scroll_without_wrapping_is_lines_minus_visible() {
+        // 400 single-row lines, 40 rows visible: last page starts at 360.
+        assert_eq!(max_scroll_line(std::iter::repeat(1), 400, 40), 360);
+        // Fits entirely (with room to spare, and exactly).
+        assert_eq!(max_scroll_line(std::iter::repeat(1), 5, 40), 0);
+        assert_eq!(max_scroll_line(std::iter::repeat(1), 40, 40), 0);
+        assert_eq!(max_scroll_line(std::iter::repeat(1), 41, 40), 1);
+    }
+
+    #[test]
+    fn max_scroll_accounts_for_wrapped_lines() {
+        // 100 lines, 10 rows visible, and the last 4 lines wrap to 3 rows
+        // each: only 3 of them (9 rows) fit, so the last page starts at 97
+        // — not at 90, which would leave the end below the viewport.
+        let rows = [3usize, 3, 3, 3].into_iter().chain(std::iter::repeat(1));
+        assert_eq!(max_scroll_line(rows, 100, 10), 97);
+        // A last line taller than the viewport still gets shown on top.
+        assert_eq!(
+            max_scroll_line([50usize].into_iter().chain(std::iter::repeat(1)), 100, 10),
+            99
+        );
+    }
+
+    #[test]
     fn scrollbar_hidden_when_document_fits() {
-        // 100px viewport, 20px lines -> 5 visible lines; up to 5 fit.
-        assert!(scrollbar_thumb(100.0, 20.0, 5, 0).is_none());
-        assert!(scrollbar_thumb(100.0, 20.0, 1, 0).is_none());
+        assert!(scrollbar_thumb(100.0, 5, 0, 0).is_none());
+        assert!(scroll_line_for_thumb_y(100.0, 5, 0, 0.0).is_none());
     }
 
     #[test]
     fn scrollbar_thumb_proportions_and_range() {
-        // 800px viewport, 20px lines -> 40 visible; 400 lines total.
-        // Thumb = 800 * 40/400 = 80px; travel = 720; max_scroll = 360.
-        let (y0, h) = scrollbar_thumb(800.0, 20.0, 400, 0).unwrap();
+        // 800px track; 400 lines, last page starts at 360 (40 visible).
+        // Thumb = 800 * 40/400 = 80px; travel = 720.
+        let (y0, h) = scrollbar_thumb(800.0, 400, 360, 0).unwrap();
         assert_eq!(h, 80.0);
         assert_eq!(y0, 0.0);
-        // Bottom of the document: thumb sits at the end of the track.
-        let (y1, _) = scrollbar_thumb(800.0, 20.0, 400, 360).unwrap();
+        // End of the document: thumb sits at the end of the track.
+        let (y1, _) = scrollbar_thumb(800.0, 400, 360, 360).unwrap();
         assert_eq!(y1, 720.0);
         // Middle.
-        let (ym, _) = scrollbar_thumb(800.0, 20.0, 400, 180).unwrap();
+        let (ym, _) = scrollbar_thumb(800.0, 400, 360, 180).unwrap();
         assert_eq!(ym, 360.0);
         // A scroll line past the maximum is clamped.
-        let (yc, _) = scrollbar_thumb(800.0, 20.0, 400, 9999).unwrap();
+        let (yc, _) = scrollbar_thumb(800.0, 400, 360, 9999).unwrap();
         assert_eq!(yc, 720.0);
     }
 
     #[test]
     fn scrollbar_thumb_has_minimum_height() {
         // Tiny visible fraction: the thumb never shrinks below the floor.
-        let (_, h) = scrollbar_thumb(800.0, 20.0, 100_000, 0).unwrap();
+        let (_, h) = scrollbar_thumb(800.0, 100_000, 99_960, 0).unwrap();
         assert_eq!(h, SCROLLBAR_MIN_THUMB);
     }
 
@@ -188,10 +235,10 @@ mod tests {
     fn scrollbar_inverse_roundtrips() {
         // Dragging the thumb to any offset maps back to a scroll line, and
         // re-projecting that line lands on the same spot (within rounding).
-        let (vh, lh, n) = (800.0, 20.0, 400usize);
+        let (th, n, max) = (800.0, 400usize, 360usize);
         for &ty in &[0.0, 100.0, 360.0, 720.0] {
-            let line = scroll_line_for_thumb_y(vh, lh, n, ty).unwrap();
-            let (y2, _) = scrollbar_thumb(vh, lh, n, line).unwrap();
+            let line = scroll_line_for_thumb_y(th, n, max, ty).unwrap();
+            let (y2, _) = scrollbar_thumb(th, n, max, line).unwrap();
             assert!(
                 (y2 - ty).abs() < 2.5,
                 "roundtrip failed at {ty}: line {line} -> {y2}"
@@ -200,9 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_inverse_clamps_and_none_when_fits() {
-        assert_eq!(scroll_line_for_thumb_y(800.0, 20.0, 400, -50.0), Some(0));
-        assert_eq!(scroll_line_for_thumb_y(800.0, 20.0, 400, 5000.0), Some(360));
-        assert!(scroll_line_for_thumb_y(800.0, 20.0, 5, 0.0).is_none());
+    fn scrollbar_inverse_clamps() {
+        assert_eq!(scroll_line_for_thumb_y(800.0, 400, 360, -50.0), Some(0));
+        assert_eq!(scroll_line_for_thumb_y(800.0, 400, 360, 5000.0), Some(360));
     }
 }

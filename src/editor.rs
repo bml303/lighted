@@ -53,12 +53,6 @@ pub struct Editor {
     /// (Phase 3d). Replaced wholesale on every `publishDiagnostics`.
     pub diagnostics: Vec<crate::lsp::Diagnostic>,
 
-    /// The font size in pixels, used for rendering.
-    pub font_size: f32,
-
-    /// The line height in pixels, used for rendering.
-    pub line_height: f32,
-
     /// Undo history: snapshots of the state *before* each change, oldest
     /// first. Capped so long editing sessions don't grow without bound.
     undo_stack: Vec<UndoEntry>,
@@ -116,8 +110,6 @@ impl Editor {
             source,
             dirty: false,
             diagnostics: Vec::new(),
-            font_size: 16.0,
-            line_height: 20.0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -133,8 +125,6 @@ impl Editor {
             source: None,
             dirty: false,
             diagnostics: Vec::new(),
-            font_size: 16.0,
-            line_height: 20.0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }

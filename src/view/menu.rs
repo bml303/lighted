@@ -43,7 +43,12 @@ pub(crate) const MENUS: &[MenuDef] = &[
     },
     MenuDef {
         title: "View",
-        items: &[Command::ToggleSidebar],
+        items: &[
+            Command::ToggleSidebar,
+            Command::ZoomIn,
+            Command::ZoomOut,
+            Command::ZoomReset,
+        ],
     },
 ];
 

@@ -289,8 +289,7 @@ impl winit::application::ApplicationHandler for Application {
                             -(pos.y as f32) / lh
                         }
                     };
-                    let n_lines = self.editors[state.active].lines().len();
-                    state.scroll_by(d_lines, n_lines);
+                    state.scroll_by(d_lines);
                     state.window.request_redraw();
                 }
             }

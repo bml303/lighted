@@ -32,6 +32,10 @@ pub(crate) struct DocView {
     /// Fractional remainder of vertical scroll, in lines — accumulates small
     /// trackpad deltas until a whole line scrolls.
     pub(crate) wheel_accum: f32,
+    /// The largest scroll line: the first line of the last page, given how
+    /// the document's last lines wrap. Kept current by
+    /// `WindowState::update_scroll_range`.
+    pub(crate) max_scroll: usize,
     /// Digits the line-number column reserves for this document, and the
     /// resulting width in pixels (digits × monospace advance +
     /// `LINE_NUMBER_GAP`).
@@ -101,7 +105,7 @@ impl WindowState {
     fn build_view(&mut self, editor: &Editor) -> DocView {
         let mut text_buffer = Buffer::new(
             &mut self.font_system,
-            Metrics::new(editor.font_size, editor.line_height),
+            Metrics::new(self.font_size, self.line_height),
         );
         let digits = line_number_digits(editor.lines().len());
         let line_number_width = digits as f32 * self.char_width + LINE_NUMBER_GAP;
@@ -119,6 +123,7 @@ impl WindowState {
             highlighter,
             gutter_lines: changed_lines(editor),
             wheel_accum: 0.0,
+            max_scroll: 0,
             line_number_digits: digits,
             line_number_width,
         }
@@ -129,6 +134,7 @@ impl WindowState {
     pub(crate) fn add_view(&mut self, editor: &Editor) {
         let view = self.build_view(editor);
         self.views.push(view);
+        self.update_scroll_range(self.views.len() - 1);
     }
 
     /// Drop the view of a removed editor.
@@ -140,6 +146,7 @@ impl WindowState {
     /// by a different document.
     pub(crate) fn reset_view(&mut self, idx: usize, editor: &Editor) {
         self.views[idx] = self.build_view(editor);
+        self.update_scroll_range(idx);
     }
 
     /// The document behind view `idx` changed its file name (Save As): pick
@@ -167,6 +174,7 @@ impl WindowState {
         view.text_buffer.set_scroll(scroll);
         view.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
+        self.update_scroll_range(idx);
     }
 }
 

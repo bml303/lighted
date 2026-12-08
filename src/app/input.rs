@@ -262,6 +262,26 @@ impl Application {
     }
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
+    /// Zoom the document text by `delta` pixels of font size, or back to
+    /// the default for `None`, and say what the size is now.
+    fn zoom(&mut self, delta: Option<f32>) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        match delta {
+            Some(d) => state.zoom_by(d),
+            None => state.zoom_reset(),
+        }
+        // Keep the cursor on screen at the new size.
+        let active = state.active;
+        let cursor = self.editors[active].cursor;
+        state.views[active]
+            .text_buffer
+            .shape_until_cursor(&mut state.font_system, cursor, false);
+        let size = state.font_size;
+        self.notify(format!("Font size {size}"));
+    }
+
     /// Run a command — the single entry point for everything the menu bar
     /// and the keymap can trigger.
     pub(crate) fn run_command(&mut self, command: Command) {
@@ -296,6 +316,9 @@ impl Application {
             Command::ReplaceAll if find_focused => self.replace_all(),
             Command::ReplaceAll => {}
             Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::ZoomIn => self.zoom(Some(1.0)),
+            Command::ZoomOut => self.zoom(Some(-1.0)),
+            Command::ZoomReset => self.zoom(None),
             Command::DeleteWordLeft => self.delete_word_left(),
             // Word / document motions need the text layout: they run
             // through the shaped buffer.

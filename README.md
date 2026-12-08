@@ -80,7 +80,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace
-- **View** — Toggle Sidebar
+- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`)
 - **Esc** — close an open menu
 
 **File tree shortcuts:**

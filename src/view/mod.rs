@@ -14,10 +14,13 @@ pub(crate) mod search;
 pub(crate) mod sidebar;
 pub(crate) mod style;
 mod tabs;
+pub(crate) mod zoom;
 
 use std::sync::Arc;
 
 use crate::view::doc::DocView;
+use crate::view::layout::DEFAULT_FONT_SIZE;
+use crate::view::zoom::line_height_for;
 
 use glyphon::{
     Attrs, Buffer, Cache, ColorMode, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache,
@@ -37,7 +40,6 @@ use crate::view::menu::MENUS;
 use crate::view::rects::create_rect_pipeline;
 use crate::view::search::FindState;
 use crate::view::sidebar::SidebarEntry;
-use crate::view::style::base_attrs;
 
 pub(crate) struct WindowState {
     /// The active color scheme; drives chrome, text, gutter, diagnostics.
@@ -59,6 +61,9 @@ pub(crate) struct WindowState {
     /// one at `active` is drawn. See `view::doc`.
     pub(crate) views: Vec<DocView>,
 
+    /// Document font size and line height, in physical pixels (see
+    /// `view::zoom`).
+    pub(crate) font_size: f32,
     pub(crate) line_height: f32,
 
     /// Index of the active tab (into `Application::editors`).
@@ -216,21 +221,13 @@ impl WindowState {
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
-        // Line numbers: same metrics as the document so rows line up 1:1.
+        // Line numbers: same metrics as the document so rows line up 1:1
+        // (`set_font_size` below sets them and measures the digit width).
         let mut line_number_buffer = Buffer::new(
             &mut font_system,
-            Metrics::new(editor.font_size, editor.line_height),
+            Metrics::new(DEFAULT_FONT_SIZE, line_height_for(DEFAULT_FONT_SIZE)),
         );
         line_number_buffer.set_size(None, None);
-        // Measure one monospace digit; the column width derives from it.
-        line_number_buffer.set_text("0", &base_attrs(theme), Shaping::Advanced, None);
-        line_number_buffer.shape_until_scroll(&mut font_system, false);
-        let char_width = line_number_buffer
-            .layout_runs()
-            .next()
-            .map(|run| run.line_w)
-            .filter(|w| *w > 0.0)
-            .unwrap_or(editor.font_size * 0.6);
 
         // Sidebar text buffer (empty until the sidebar is opened).
         let sidebar_buffer = Buffer::new(
@@ -306,7 +303,8 @@ impl WindowState {
             atlas,
             text_renderer,
             views: Vec::new(),
-            line_height: editor.line_height,
+            font_size: DEFAULT_FONT_SIZE,
+            line_height: line_height_for(DEFAULT_FONT_SIZE),
             active: 0,
             sidebar_open: true,
             sidebar_focused: false,
@@ -328,7 +326,7 @@ impl WindowState {
             line_number_buffer,
             line_number_key: (Vec::new(), usize::MAX),
             line_number_top: 0.0,
-            char_width,
+            char_width: 0.0,
             find: None,
             notice: None,
             selecting: false,
@@ -348,7 +346,9 @@ impl WindowState {
             rect_vertex_buffer,
             window,
         };
-        // The first document's view (shaped, highlighted, sized).
+        // Font metrics (and with them the line-number digit width), then the
+        // first document's view (shaped, highlighted, sized).
+        state.set_font_size(DEFAULT_FONT_SIZE);
         state.add_view(editor);
         // Populate the sidebar's entries + shaped buffer (open by default).
         state.rebuild_sidebar();
@@ -407,6 +407,7 @@ impl WindowState {
             self.views[i]
                 .text_buffer
                 .shape_until_scroll(&mut self.font_system, false);
+            self.update_scroll_range(i);
         }
     }
 
