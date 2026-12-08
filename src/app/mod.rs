@@ -7,6 +7,7 @@ mod files;
 mod guard;
 pub(crate) mod input;
 mod language;
+mod palette;
 mod search;
 mod tabs;
 
@@ -150,6 +151,7 @@ impl winit::application::ApplicationHandler for Application {
             &self.theme,
         ));
         state.set_menu_labels(&self.keymap);
+        state.set_palette_labels(&self.keymap);
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
@@ -208,6 +210,10 @@ impl winit::application::ApplicationHandler for Application {
                     // Menu hover highlight (and switching between open menus).
                     if state.update_menu_hover(x, y) {
                         state.window.request_redraw();
+                    }
+                    // In the palette, the row under the mouse is selected.
+                    if let Some(row) = state.palette_row_at(x, y) {
+                        state.palette_select_row(row);
                     }
                     if dragging {
                         let n_lines = self.editors[state.active].lines().len();

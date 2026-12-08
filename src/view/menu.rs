@@ -44,6 +44,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "View",
         items: &[
+            Command::ShowPalette,
             Command::ToggleSidebar,
             Command::ZoomIn,
             Command::ZoomOut,
@@ -83,6 +84,9 @@ impl WindowState {
     /// or the same menu is already open. Rebuilds the dropdown's text buffer.
     pub(crate) fn open_menu_at(&mut self, idx: Option<usize>) {
         // Toggle: clicking the already-open title closes it.
+        if idx.is_some() {
+            self.palette = None; // a dropdown and the palette never coexist
+        }
         self.open_menu = match (self.open_menu, idx) {
             (Some(open), Some(want)) if open == want => None,
             (_, want) => want,

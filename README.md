@@ -72,6 +72,9 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
 
+**Command palette:**
+- **Ctrl+Shift+P** — open the command palette: type to filter (fuzzy, e.g. `zi` finds *Zoom In*), **↑/↓** to select, **Enter** to run, **Esc** to close. Every command is listed with its shortcut.
+
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
@@ -102,6 +105,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
+  - `palette.rs` — command palette keys and clicks.
   - `language.rs` — starting the language server and keeping it in sync.
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
@@ -110,7 +114,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
-  - `menu.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `menu.rs`, `palette.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -222,8 +226,11 @@ Phase 3 is delivered in sub-phases:
   table (`src/command.rs`) that both the menus and the keyboard go through.
   Menus show each command's shortcut and highlight on hover; brackets and
   quotes auto-close.
-- **Next:** command palette and user-configurable key bindings (both build
-  directly on the command registry), then the incremental core (rope text
+- ~~**Phase 6d — zoom + command palette**~~ ✅ done: `Ctrl+=` / `Ctrl+-` /
+  `Ctrl+0`, a wrap-aware scroll range, and a fuzzy command palette
+  (`Ctrl+Shift+P`).
+- **Next:** user-configurable key bindings (a keymap file on top of the
+  command registry), then the incremental core (rope text
   model, incremental tree-sitter and LSP sync).
 - **Phase 7 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.

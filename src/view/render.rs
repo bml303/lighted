@@ -390,6 +390,24 @@ impl WindowState {
             }
         }
 
+        // Command palette (when open): same treatment as the dropdown — box,
+        // border, a separator under the input row, and the selected row.
+        if let Some(((bx, by, bw, bh), items)) = self.palette_geometry() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+            let input_bottom = by + 4.0 + crate::view::layout::MENU_ROW_HEIGHT;
+            push_rect(&mut vertices, bx, input_bottom - 1.0, bw, 1.0, separator);
+            if let Some(palette) = self.palette.as_ref()
+                && let Some((ix, iy, iw, ih)) =
+                    items.get(palette.selected.saturating_sub(palette.top))
+            {
+                push_rect(&mut vertices, ix + 1.0, *iy, iw - 2.0, *ih, tab_active);
+            }
+        }
+
         // Upload this frame's geometry + viewport uniforms.
         self.ensure_vertex_capacity(vertices.len());
         self.queue
@@ -483,14 +501,22 @@ impl WindowState {
             pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
             pass.draw(behind_text as u32..vertices.len() as u32, 0..1);
 
-            // 4) Dropdown item text, on top of the dropdown background.
+            // 4) Overlay text — the open dropdown's items or the command
+            //    palette's rows — on top of the overlay's background.
             //    (prepare() rebuilds the glyph vertex list, so this second
             //    pass must follow the first render.)
-            if let (Some((bx, by, _, _)), _) = self.dropdown_geometry() {
-                let dropdown_areas = [TextArea {
-                    buffer: &self.dropdown_buffer,
-                    left: bx + MENU_PADDING_X,
-                    top: by + 4.0,
+            let overlay = match (self.dropdown_geometry(), self.palette_text_origin()) {
+                ((Some((bx, by, _, _)), _), _) => {
+                    Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0))
+                }
+                (_, Some((px, py))) => Some((&self.palette_buffer, px, py)),
+                _ => None,
+            };
+            if let Some((buffer, left, top)) = overlay {
+                let overlay_areas = [TextArea {
+                    buffer,
+                    left,
+                    top,
                     scale: 1.0,
                     bounds,
                     default_color: fg,
@@ -503,13 +529,13 @@ impl WindowState {
                         &mut self.font_system,
                         &mut self.atlas,
                         &self.viewport,
-                        dropdown_areas,
+                        overlay_areas,
                         &mut self.swash_cache,
                     )
-                    .expect("failed to prepare dropdown text");
+                    .expect("failed to prepare overlay text");
                 self.text_renderer
                     .render(&self.atlas, &self.viewport, &mut pass)
-                    .expect("failed to render dropdown text");
+                    .expect("failed to render overlay text");
             }
         }
 

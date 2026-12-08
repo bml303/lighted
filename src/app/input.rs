@@ -20,6 +20,10 @@ impl Application {
         if self.prompt_key(&key_event) {
             return;
         }
+        // So is the command palette.
+        if self.palette_key(&key_event) {
+            return;
+        }
         let PhysicalKey::Code(key_code) = key_event.physical_key else {
             return;
         };
@@ -108,6 +112,10 @@ impl Application {
         // A click answers the unsaved-changes prompt with "cancel" and
         // dismisses any status-bar notice, then acts as a normal click.
         self.end_prompt();
+        // The command palette takes the click while it is open.
+        if self.palette_click(mx, my) {
+            return;
+        }
         // 0. An open dropdown menu? Decide: item click, menu-bar click
         //    (toggle/switch), or dismiss.
         if self
@@ -316,6 +324,7 @@ impl Application {
             Command::ReplaceAll if find_focused => self.replace_all(),
             Command::ReplaceAll => {}
             Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::ShowPalette => self.toggle_palette(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
             Command::ZoomReset => self.zoom(None),

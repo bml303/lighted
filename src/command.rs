@@ -38,6 +38,7 @@ pub(crate) enum Command {
     FindPrev,
     ReplaceAll,
     ToggleSidebar,
+    ShowPalette,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -51,6 +52,42 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    /// Every command, in the order the command palette lists them.
+    pub(crate) const ALL: &[Command] = &[
+        Command::NewTab,
+        Command::OpenFile,
+        Command::OpenFolder,
+        Command::Save,
+        Command::SaveAs,
+        Command::CloseTab,
+        Command::NextTab,
+        Command::PrevTab,
+        Command::Quit,
+        Command::Undo,
+        Command::Redo,
+        Command::Cut,
+        Command::Copy,
+        Command::Paste,
+        Command::SelectAll,
+        Command::Find,
+        Command::Replace,
+        Command::FindNext,
+        Command::FindPrev,
+        Command::ReplaceAll,
+        Command::ToggleSidebar,
+        Command::ShowPalette,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
+        Command::DeleteWordLeft,
+        Command::WordLeft,
+        Command::WordRight,
+        Command::DocumentStart,
+        Command::DocumentEnd,
+        Command::MoveLineUp,
+        Command::MoveLineDown,
+    ];
+
     /// Human-readable name, as shown in menus.
     pub(crate) fn title(self) -> &'static str {
         match self {
@@ -75,6 +112,7 @@ impl Command {
             Command::FindPrev => "Find Previous",
             Command::ReplaceAll => "Replace All",
             Command::ToggleSidebar => "Toggle Sidebar",
+            Command::ShowPalette => "Command Palette",
             Command::ZoomIn => "Zoom In",
             Command::ZoomOut => "Zoom Out",
             Command::ZoomReset => "Reset Zoom",
@@ -87,6 +125,32 @@ impl Command {
             Command::MoveLineDown => "Move Line Down",
         }
     }
+}
+
+/// How well `query` matches `title`, for the command palette: `None` if
+/// the query's characters don't all appear in the title in order
+/// (ignoring case), otherwise a score where higher is better. Matches at
+/// the start of a word and runs of consecutive characters score extra, so
+/// "sa" ranks "Save" and "Save As…" above "Select All".
+pub(crate) fn fuzzy_score(query: &str, title: &str) -> Option<i32> {
+    let title: Vec<char> = title.to_lowercase().chars().collect();
+    let mut score = 0;
+    let mut pos = 0; // next title index to search from
+    let mut prev: Option<usize> = None; // title index of the previous match
+    for q in query.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
+        let found = (pos..title.len()).find(|&i| title[i] == q)?;
+        score += 1;
+        if found == 0 || !title[found - 1].is_alphanumeric() {
+            score += 8; // start of a word
+        }
+        if prev.is_some_and(|p| p + 1 == found) {
+            score += 10; // continues a run (worth more than a new word start)
+        }
+        score -= (found - pos).min(3) as i32; // skipped characters cost a little
+        prev = Some(found);
+        pos = found + 1;
+    }
+    Some(score)
 }
 
 /// The key of a chord. Characters are matched by what the keyboard layout
@@ -258,6 +322,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("shift-f3", Command::FindPrev),
     ("ctrl-enter", Command::ReplaceAll),
     ("ctrl-b", Command::ToggleSidebar),
+    ("ctrl-shift-p", Command::ShowPalette),
     // Zoom: `=` and `+` share a key on US layouts, and need Shift on
     // others, so every spelling is bound.
     ("ctrl-=", Command::ZoomIn),
@@ -355,6 +420,40 @@ mod tests {
         assert_eq!(
             Chord::parse("ctrl-/"),
             Some(chord(true, false, false, ChordKey::Char('/')))
+        );
+    }
+
+    #[test]
+    fn all_lists_every_bound_command_once() {
+        for (text, command) in DEFAULT_BINDINGS {
+            assert!(Command::ALL.contains(command), "{text} missing from ALL");
+        }
+        for (i, command) in Command::ALL.iter().enumerate() {
+            assert!(!Command::ALL[..i].contains(command), "{command:?} twice");
+            assert!(!command.title().is_empty());
+        }
+    }
+
+    #[test]
+    fn fuzzy_matching_filters_and_ranks() {
+        // Subsequence, case-insensitive; an empty query matches everything.
+        assert!(fuzzy_score("", "Save").is_some());
+        assert!(fuzzy_score("SV", "Save").is_some());
+        assert!(fuzzy_score("zz", "Save").is_none());
+        assert!(fuzzy_score("as", "Save").is_none()); // order matters
+        // Word starts and runs beat scattered letters.
+        let score = |t| fuzzy_score("sa", t).unwrap();
+        assert!(score("Save") > score("Select All"));
+        assert!(score("Save As…") > score("Toggle Sidebar"));
+        // Initials work: "tsb" finds Toggle Sidebar, "zi" Zoom In.
+        assert!(fuzzy_score("tsb", "Toggle Sidebar").is_some());
+        assert!(
+            fuzzy_score("zi", "Zoom In").unwrap() > fuzzy_score("zi", "Zoom Reset").unwrap_or(-99)
+        );
+        // Spaces in the query are ignored.
+        assert_eq!(
+            fuzzy_score("zoom in", "Zoom In"),
+            fuzzy_score("zoomin", "Zoom In")
         );
     }
 

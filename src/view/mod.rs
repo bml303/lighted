@@ -7,6 +7,7 @@ pub(crate) mod doc;
 pub(crate) mod layout;
 mod line_numbers;
 pub(crate) mod menu;
+pub(crate) mod palette;
 pub(crate) mod rects;
 mod render;
 mod scroll;
@@ -18,8 +19,10 @@ pub(crate) mod zoom;
 
 use std::sync::Arc;
 
+use crate::command::Command;
 use crate::view::doc::DocView;
 use crate::view::layout::DEFAULT_FONT_SIZE;
+use crate::view::palette::Palette;
 use crate::view::zoom::line_height_for;
 
 use glyphon::{
@@ -96,6 +99,11 @@ pub(crate) struct WindowState {
     /// Dropdown rows per menu ("Save    Ctrl+S"), parallel to `MENUS` and
     /// its items. Built by `set_menu_labels` from the keymap.
     pub(crate) menu_labels: Vec<Vec<String>>,
+    /// The command palette, when open, its shaped text, and the row text
+    /// for every command (see `view::palette`).
+    pub(crate) palette: Option<Palette>,
+    pub(crate) palette_buffer: Buffer,
+    pub(crate) palette_labels: Vec<(Command, String)>,
     /// What the mouse is over in the menus: (menu-bar title, dropdown row).
     /// Tracked so a redraw is requested only when the highlight changes.
     pub(crate) menu_hover: (Option<usize>, Option<usize>),
@@ -273,6 +281,9 @@ impl WindowState {
             });
             mx += w;
         }
+        // The palette's text is rebuilt whenever it changes (empty until then).
+        let palette_buffer =
+            Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
         // Dropdown items are rebuilt when a menu opens (empty until then).
         let dropdown_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
@@ -318,6 +329,9 @@ impl WindowState {
             menu_buffers,
             menu_hit_rects,
             menu_labels: Vec::new(),
+            palette: None,
+            palette_buffer,
+            palette_labels: Vec::new(),
             menu_hover: (None, None),
             open_menu: None,
             dropdown_buffer,
