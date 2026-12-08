@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 /// One diagnostic as published by the server, in editor coordinates.
 ///
 /// LSP positions are 0-based line + UTF-16 code-unit offsets; lighted's
-/// editor uses UTF-8 byte offsets, so the conversion happens in main.rs.
+/// editor uses UTF-8 byte offsets, so the conversion happens in `view/style.rs`.
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub start_line: usize,

@@ -3,7 +3,7 @@
 //! `find_matches` scans the document's lines for a query and returns byte
 //! ranges; `next_match` / `prev_match` pick the match to jump to relative to
 //! a position, wrapping around the document. Everything here is plain data
-//! in, plain data out — the find bar's UI state lives in `main.rs`.
+//! in, plain data out — the find bar's UI state lives in `view/search.rs`.
 //!
 //! Matching is "smart case": a query without uppercase letters matches
 //! case-insensitively (ASCII), a query with any uppercase letter matches

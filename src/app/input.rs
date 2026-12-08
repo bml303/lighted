@@ -1,0 +1,350 @@
+//! Input routing: which part of the UI a key press or mouse click goes to.
+
+use glyphon::Cursor;
+use winit::event::{ElementState, KeyEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+use crate::app::{Application, DialogKind};
+use crate::editor::Editor;
+use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
+use crate::view::menu::{MENUS, MenuAction};
+
+impl Application {
+    pub(crate) fn on_key(&mut self, key_event: KeyEvent) {
+        if key_event.state != ElementState::Pressed {
+            return;
+        }
+        // The unsaved-changes prompt is modal: it sees every key first.
+        if self.prompt_key(&key_event) {
+            return;
+        }
+        let PhysicalKey::Code(key_code) = key_event.physical_key else {
+            return;
+        };
+        // Any key press dismisses a status-bar notice.
+        if let Some(state) = self.window_state.as_mut()
+            && state.notice.take().is_some()
+        {
+            state.window.request_redraw();
+        }
+
+        // Ctrl shortcuts (tab management; more arrive in later phases).
+        // (Ctrl+Q is handled in `window_event`, which has the event loop
+        // handle needed to exit.)
+        let (ctrl, shift, alt) = self
+            .window_state
+            .as_ref()
+            .map_or((false, false, false), |s| {
+                (
+                    s.modifiers.control_key(),
+                    s.modifiers.shift_key(),
+                    s.modifiers.alt_key(),
+                )
+            });
+        let find_focused = self
+            .window_state
+            .as_ref()
+            .and_then(|s| s.find.as_ref())
+            .is_some_and(|f| f.focused);
+        if ctrl {
+            // Letter-based shortcuts use the *logical* key (the character the
+            // keyboard layout produces), so they work on any layout: on a Swiss
+            // keyboard, for example, the key labeled "Y" is in the US-QWERTY Z
+            // position, and vice versa. Matching on physical keys would bind
+            // the wrong actions there. Non-letter keys (arrows, Tab, Home/End,
+            // Backspace) keep physical matching — they have no logical form.
+            let letter = match &key_event.logical_key {
+                winit::keyboard::Key::Character(c) => c.to_ascii_lowercase().chars().next(),
+                _ => None,
+            };
+            match letter {
+                Some('n') => self.new_tab(),
+                Some('w') => self.close_tab(),
+                Some('b') => self.toggle_sidebar(),
+                Some('s') if shift => self.request_dialog(DialogKind::SaveAs),
+                Some('s') => self.save_active(),
+                Some('o') if shift => self.request_dialog(DialogKind::OpenFolder),
+                Some('o') => self.request_dialog(DialogKind::OpenFile),
+                Some('a') => self.select_all(),
+                Some('c') => self.copy_selection(),
+                Some('x') => self.cut_selection(),
+                Some('v') if find_focused => self.paste_into_find(),
+                Some('v') => self.paste_clipboard(),
+                Some('f') => self.open_find(false),
+                Some('h') => self.open_find(true),
+                Some('q') => self.request_quit(),
+                Some('z') if shift => self.redo_active(),
+                Some('z') => self.undo_active(),
+                Some('y') => self.redo_active(),
+                _ => match key_code {
+                    KeyCode::Enter | KeyCode::NumpadEnter if find_focused => self.replace_all(),
+                    KeyCode::Backspace => self.delete_word_left(),
+                    // Word / document motions need the text layout: they run
+                    // through the shaped buffer, so they live in helpers below.
+                    KeyCode::ArrowLeft => {
+                        self.layout_motion(glyphon::cosmic_text::Motion::LeftWord)
+                    }
+                    KeyCode::ArrowRight => {
+                        self.layout_motion(glyphon::cosmic_text::Motion::RightWord)
+                    }
+                    KeyCode::Home => self.layout_motion(glyphon::cosmic_text::Motion::BufferStart),
+                    KeyCode::End => self.layout_motion(glyphon::cosmic_text::Motion::BufferEnd),
+                    KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
+                    _ => {}
+                },
+            }
+            return;
+        }
+
+        // Escape closes an open menu before anything else sees the key.
+        if key_code == KeyCode::Escape
+            && self
+                .window_state
+                .as_ref()
+                .is_some_and(|s| s.open_menu.is_some())
+        {
+            if let Some(state) = self.window_state.as_mut() {
+                state.open_menu_at(None);
+            }
+            return;
+        }
+
+        // The find bar (when open) gets the next look at the key.
+        if !alt && self.find_key(key_code, key_event.text.as_deref(), shift) {
+            return;
+        }
+
+        // Sidebar navigation intercepts Up/Down/Enter while it's focused
+        // (unless Alt is held: Alt+Up/Down moves the line instead).
+        if !alt && self.sidebar_key(key_code) {
+            return;
+        }
+
+        let text = key_event.text.map(|s| s.to_string());
+        let changed = {
+            let Some(state) = self.window_state.as_mut() else {
+                return;
+            };
+            let active = state.active;
+            state.handle_key(&mut self.editors[active], key_code, text, state.modifiers)
+        };
+        if changed {
+            let Some(state) = self.window_state.as_mut() else {
+                return;
+            };
+            let active = state.active;
+            state.sync_text_buffer(&self.editors[active]);
+            // The dirty dot in the tab label may have appeared/disappeared.
+            state.rebuild_tabs(&self.editors);
+            state.update_title(&self.editors[active]);
+            state.window.request_redraw();
+            // Tell the language server about the edit (full sync).
+            self.notify_doc_change();
+        }
+    }
+
+    pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
+        // A click answers the unsaved-changes prompt with "cancel" and
+        // dismisses any status-bar notice, then acts as a normal click.
+        self.end_prompt();
+        // 0. An open dropdown menu? Decide: item click, menu-bar click
+        //    (toggle/switch), or dismiss.
+        if self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.open_menu.is_some())
+        {
+            // Clicked a dropdown item?
+            let clicked = self.window_state.as_ref().and_then(|s| {
+                let mi = s.open_menu?;
+                let (_, items) = s.dropdown_geometry();
+                let row = items.iter().position(|(ix, iy, iw, ih)| {
+                    mx >= *ix && mx < ix + iw && my >= *iy && my < iy + ih
+                })?;
+                Some((mi, row))
+            });
+            if let Some((mi, row)) = clicked {
+                let action = MENUS[mi].items[row].1;
+                if let Some(s) = self.window_state.as_mut() {
+                    s.open_menu_at(None); // close the menu
+                }
+                self.run_menu_action(action);
+                return;
+            }
+            // Menu-bar clicks fall through to the toggle/switch below; clicks
+            // anywhere else dismiss the menu and are consumed.
+            if my > MENU_BAR_HEIGHT {
+                if let Some(s) = self.window_state.as_mut() {
+                    s.open_menu_at(None);
+                }
+                return;
+            }
+        }
+
+        // 1. Menu bar? Open (or toggle) the clicked title's dropdown.
+        if my <= MENU_BAR_HEIGHT {
+            if let Some(state) = self.window_state.as_mut() {
+                let idx = state
+                    .menu_hit_rects
+                    .iter()
+                    .find(|t| mx >= t.x && mx < t.x + t.w)
+                    .map(|t| t.index);
+                state.open_menu_at(idx); // None (no title hit) closes the menu
+            }
+            return;
+        }
+
+        // 2. Tab bar? (sits below the menu bar)
+        if my <= TOP_BAR_HEIGHT {
+            let hit = self.window_state.as_ref().and_then(|s| {
+                s.tab_hit_rects
+                    .iter()
+                    .find(|t| mx >= t.x && mx < t.x + t.w)
+                    .map(|t| (t.index, mx >= t.x + t.w - CLOSE_ZONE))
+            });
+            if let Some((idx, in_close_zone)) = hit {
+                if in_close_zone {
+                    self.close_tab_at(idx);
+                } else {
+                    self.activate_tab(idx);
+                }
+            }
+            return;
+        }
+
+        // 3. Sidebar (when open): a row click opens a file or enters a dir.
+        let sidebar_click = self.window_state.as_ref().and_then(|s| {
+            if mx >= SIDEBAR_WIDTH {
+                return None;
+            }
+            s.sidebar_row_at(my)
+                .map(|row| s.sidebar_entries[row].clone())
+        });
+        if let Some(entry) = sidebar_click {
+            if let Some(s) = self.window_state.as_mut() {
+                s.sidebar_focused = true;
+                s.sidebar_selected = s
+                    .sidebar_entries
+                    .iter()
+                    .position(|e| e.path == entry.path)
+                    .unwrap_or(0);
+            }
+            if entry.is_dir {
+                if let Some(s) = self.window_state.as_mut() {
+                    s.sidebar_root = Some(entry.path);
+                    s.rebuild_sidebar();
+                    s.sidebar_selected = 0;
+                    s.window.request_redraw();
+                }
+            } else {
+                self.open_file(entry.path);
+                if let Some(s) = self.window_state.as_mut() {
+                    s.window.request_redraw();
+                }
+            }
+            return;
+        }
+
+        // 4. Document area: position the cursor via cosmic-text hit-testing.
+        //    Double-click selects the word; triple-click selects the line.
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        state.sidebar_focused = false;
+        // Clicking into the document hands typing back to it; the find bar
+        // stays open (Ctrl+F re-focuses it, Esc closes it).
+        if let Some(find) = state.find.as_mut() {
+            find.focused = false;
+        }
+        let shift = state.modifiers.shift_key();
+        // A single press starts a drag selection; it ends on button release.
+        // (Double/triple clicks select a word/line and don't drag, so mouse
+        // jitter can't shrink that selection.)
+        state.selecting = clicks == 1;
+        let (ox, oy) = state.text_origin();
+        if let Some(hit) = state.text_buffer.hit(mx - ox, my - oy) {
+            // Drop the hit's affinity: it must not leak into editor state.
+            let cursor = Cursor::new(hit.line, hit.index);
+            let editor = &mut self.editors[state.active];
+
+            match clicks {
+                2 => {
+                    // Double-click: select the word under the cursor.
+                    select_word(editor, cursor);
+                }
+                3 => {
+                    // Triple-click: select the entire line.
+                    editor.anchor = Cursor::new(cursor.line, 0);
+                    let line_len = editor.lines()[cursor.line].len();
+                    editor.cursor = Cursor::new(cursor.line, line_len);
+                }
+                _ => {
+                    // Single click: position the cursor. Shift+click keeps
+                    // the anchor, extending the selection to the click.
+                    editor.cursor = cursor;
+                    if !shift {
+                        editor.anchor = cursor;
+                    }
+                }
+            }
+
+            state.sync_cursor(editor);
+            // Keep the cursor in view after a click (only scrolls if needed).
+            let cursor = Cursor::new(state.cursor_line, state.cursor_index);
+            state
+                .text_buffer
+                .shape_until_cursor(&mut state.font_system, cursor, false);
+        }
+        state.window.request_redraw();
+    }
+
+    /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
+    pub(crate) fn run_menu_action(&mut self, action: MenuAction) {
+        match action {
+            MenuAction::NewTab => self.new_tab(),
+            MenuAction::Save => self.save_active(),
+            MenuAction::OpenFile => self.request_dialog(DialogKind::OpenFile),
+            MenuAction::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
+            MenuAction::SaveAs => self.request_dialog(DialogKind::SaveAs),
+            MenuAction::CloseTab => self.close_tab(),
+            MenuAction::ToggleSidebar => self.toggle_sidebar(),
+            MenuAction::Undo => self.undo_active(),
+            MenuAction::Redo => self.redo_active(),
+            MenuAction::Cut => self.cut_selection(),
+            MenuAction::Copy => self.copy_selection(),
+            MenuAction::Paste => self.paste_clipboard(),
+            MenuAction::SelectAll => self.select_all(),
+            MenuAction::Find => self.open_find(false),
+            MenuAction::Replace => self.open_find(true),
+            MenuAction::Quit => self.request_quit(),
+        }
+    }
+}
+
+/// Select the word under `pos` (double-click behavior). A "word" is a run of
+/// alphanumeric characters or underscores; if `pos` isn't on a word, the
+/// selection collapses to `pos`.
+pub(crate) fn select_word(editor: &mut Editor, pos: Cursor) {
+    let line = &editor.lines()[pos.line];
+    let bytes = line.as_bytes();
+    let is_word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+    if pos.index >= bytes.len() || !is_word_char(bytes[pos.index]) {
+        // Not on a word: fall back to a collapsed cursor.
+        editor.cursor = pos;
+        editor.anchor = pos;
+        return;
+    }
+
+    let mut start = pos.index;
+    while start > 0 && is_word_char(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = pos.index + 1;
+    while end < bytes.len() && is_word_char(bytes[end]) {
+        end += 1;
+    }
+
+    editor.anchor = Cursor::new(pos.line, start);
+    editor.cursor = Cursor::new(pos.line, end);
+}

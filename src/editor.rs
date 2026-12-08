@@ -314,8 +314,10 @@ impl Editor {
         self.lines.insert(self.cursor.line, before);
         if between_pair {
             self.lines.insert(self.cursor.line + 1, indent.clone());
-            self.lines
-                .insert(self.cursor.line + 2, format!("{base}{}", after.trim_start()));
+            self.lines.insert(
+                self.cursor.line + 2,
+                format!("{base}{}", after.trim_start()),
+            );
         } else {
             self.lines
                 .insert(self.cursor.line + 1, format!("{indent}{after}"));
@@ -570,7 +572,10 @@ impl Editor {
             if line.starts_with('\t') {
                 1
             } else {
-                line.bytes().take(INDENT_WIDTH).take_while(|b| *b == b' ').count()
+                line.bytes()
+                    .take(INDENT_WIDTH)
+                    .take_while(|b| *b == b' ')
+                    .count()
             }
         };
         if range.clone().all(|i| removal(&self.lines[i]) == 0) {
@@ -949,7 +954,10 @@ mod tests {
         // Backwards selection across lines.
         e.anchor = Cursor::new(2, 3);
         e.cursor = Cursor::new(0, 6);
-        assert_eq!(e.selected_text().as_deref(), Some("world\nsecond line\nthi"));
+        assert_eq!(
+            e.selected_text().as_deref(),
+            Some("world\nsecond line\nthi")
+        );
     }
 
     #[test]

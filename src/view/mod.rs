@@ -1,0 +1,583 @@
+//! The window's view state: GPU resources, the shaped text buffers and
+//! everything needed to lay out and draw one frame. `WindowState` is split
+//! across this module's files by concern; this file holds the struct, its
+//! construction, and the document-text plumbing (sync, re-flow, key motions).
+
+pub(crate) mod layout;
+mod line_numbers;
+pub(crate) mod menu;
+pub(crate) mod rects;
+mod render;
+mod scroll;
+pub(crate) mod search;
+pub(crate) mod sidebar;
+pub(crate) mod style;
+mod tabs;
+
+use std::sync::Arc;
+
+use glyphon::{
+    Attrs, Buffer, Cache, ColorMode, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache,
+    TextAtlas, TextRenderer, Viewport,
+};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, ModifiersState};
+use winit::window::Window;
+
+use crate::editor::{Editor, PADDING};
+use crate::git;
+use crate::highlight::Highlighter;
+use crate::theme::Theme;
+use crate::view::layout::{
+    MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, SCROLLBAR_WIDTH, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT,
+    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit,
+};
+use crate::view::menu::MENUS;
+use crate::view::rects::create_rect_pipeline;
+use crate::view::search::FindState;
+use crate::view::sidebar::SidebarEntry;
+use crate::view::style::{base_attrs, rich_text};
+
+pub(crate) struct WindowState {
+    /// The active color scheme; drives chrome, text, gutter, diagnostics.
+    pub(crate) theme: Theme,
+
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) surface: wgpu::Surface<'static>,
+    pub(crate) surface_config: wgpu::SurfaceConfiguration,
+
+    pub(crate) font_system: FontSystem,
+    pub(crate) swash_cache: SwashCache,
+    pub(crate) viewport: Viewport,
+    pub(crate) atlas: TextAtlas,
+    pub(crate) text_renderer: TextRenderer,
+    pub(crate) text_buffer: Buffer,
+
+    /// Syntax highlighter (tree-sitter). Re-parses the doc on each sync.
+    pub(crate) highlighter: Highlighter,
+
+    pub(crate) line_height: f32,
+
+    /// Index of the active tab (into `Application::editors`).
+    pub(crate) active: usize,
+
+    /// File-tree sidebar state (Phase 3c).
+    pub(crate) sidebar_open: bool,
+    /// True while arrow keys / Enter drive the sidebar instead of the document.
+    pub(crate) sidebar_focused: bool,
+    /// Currently highlighted row (when the sidebar is focused).
+    pub(crate) sidebar_selected: usize,
+    /// Directory currently listed in the sidebar.
+    pub(crate) sidebar_root: Option<std::path::PathBuf>,
+    /// Rows currently listed (dirs first, then files; ".." leads).
+    pub(crate) sidebar_entries: Vec<SidebarEntry>,
+    /// Pre-shaped text buffer for the sidebar rows (one line per entry).
+    pub(crate) sidebar_buffer: Buffer,
+
+    /// One cosmic-text Buffer per tab, holding that tab's label.
+    pub(crate) tab_buffers: Vec<Buffer>,
+    /// Measured label width + padding per tab, parallel to `tab_buffers`.
+    pub(crate) tab_widths: Vec<f32>,
+    /// Screen-space tab rectangles, recomputed each render for click hit-testing.
+    pub(crate) tab_hit_rects: Vec<TabHit>,
+
+    /// Main menu bar (Phase 4b): one shaped buffer per title + hit rects.
+    pub(crate) menu_buffers: Vec<Buffer>,
+    /// Screen-space rectangles of the menu titles (static; built once).
+    pub(crate) menu_hit_rects: Vec<TabHit>,
+    /// Index into `MENUS` of the currently open dropdown (if any).
+    pub(crate) open_menu: Option<usize>,
+    /// Shaped buffer of the open menu's dropdown items.
+    pub(crate) dropdown_buffer: Buffer,
+    /// Width of the open dropdown (widest item + padding).
+    pub(crate) dropdown_width: f32,
+
+    /// Fractional remainder of vertical scroll, in lines — accumulates small
+    /// trackpad deltas until a whole line scrolls (Phase 4b).
+    pub(crate) wheel_accum: f32,
+
+    /// Scrollbar drag state: while `Some`, the left button is held on the
+    /// scrollbar thumb; the value is the grab offset (px from the thumb's
+    /// top edge), so the thumb doesn't jump to the cursor on pickup.
+    pub(crate) scrollbar_drag: Option<f32>,
+
+    /// Line numbers: a small text buffer holding one row per *visible* layout
+    /// row (blank for wrapped continuation rows), rebuilt only when
+    /// `line_number_key` — the visible rows + cursor line — changes.
+    pub(crate) line_number_buffer: Buffer,
+    pub(crate) line_number_key: (Vec<Option<usize>>, usize),
+    /// Screen y offset (relative to the text origin) of the first row.
+    pub(crate) line_number_top: f32,
+    /// Digits the column currently reserves, and the resulting width in
+    /// pixels (digits × monospace advance + `LINE_NUMBER_GAP`).
+    pub(crate) line_number_digits: usize,
+    pub(crate) line_number_width: f32,
+    /// Advance width of one monospace digit at the editor font size.
+    pub(crate) char_width: f32,
+
+    /// The find bar, when open (Phase 5c).
+    pub(crate) find: Option<FindState>,
+    /// A one-line message shown in the status bar ahead of everything else:
+    /// errors, confirmations, and the unsaved-changes prompt (Phase 5e).
+    pub(crate) notice: Option<String>,
+
+    /// True while the left button is held after a single press in the
+    /// document: mouse motion then extends the selection (drag select).
+    pub(crate) selecting: bool,
+
+    /// Current cursor position (line, byte index), synced from the Editor.
+    pub(crate) cursor_line: usize,
+    pub(crate) cursor_index: usize,
+
+    /// Selection anchor position, synced from the Editor.
+    pub(crate) anchor_line: usize,
+    pub(crate) anchor_index: usize,
+
+    /// Current keyboard modifier state (Shift, Ctrl, etc.).
+    pub(crate) modifiers: ModifiersState,
+
+    /// Last mouse position in physical pixels (for click handling).
+    pub(crate) last_mouse: Option<(f32, f32)>,
+
+    /// Timestamp + position of the last left press, for click-count tracking
+    /// (winit 0.30 doesn't report click counts itself).
+    pub(crate) last_click: Option<(std::time::Instant, f32, f32)>,
+    /// Current click count: 1 = single, 2 = double, 3 = triple.
+    pub(crate) last_click_count: u16,
+
+    /// Bottom status bar: the message of the diagnostic under the cursor
+    /// (Phase 3d). Rebuilt only when the message changes.
+    pub(crate) status_message: String,
+    pub(crate) status_buffer: Buffer,
+
+    /// 0-based line indices that differ from HEAD, for the change gutter
+    /// (Phase 3e). Recomputed on tab switch and after save.
+    pub(crate) gutter_lines: Vec<usize>,
+
+    pub(crate) rect_pipeline: wgpu::RenderPipeline,
+    pub(crate) rect_bind_group: wgpu::BindGroup,
+    pub(crate) rect_uniform_buffer: wgpu::Buffer,
+    pub(crate) rect_vertex_buffer: wgpu::Buffer,
+
+    // The window must outlive the surface it backs, so it is kept last.
+    pub(crate) window: Arc<Window>,
+}
+
+impl WindowState {
+    pub(crate) async fn new(
+        window: Arc<Window>,
+        event_loop: &ActiveEventLoop,
+        editor: &Editor,
+        theme: &Theme,
+    ) -> Self {
+        let physical = window.inner_size();
+        let scale_factor = window.scale_factor();
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
+            Box::new(event_loop.owned_display_handle()),
+        ));
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .expect("no GPU adapter available");
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .expect("failed to open device");
+
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("failed to create surface");
+        // Color pipeline decision (Phase 4b): we use a *non-sRGB* surface
+        // (`Bgra8Unorm`) plus glyphon's `ColorMode::Web` (no color conversion).
+        // With an `*Srgb` surface the GPU applies the sRGB OETF to every
+        // fragment write *and* to clear colors — but clear-color encoding is
+        // driver-dependent (gfx-rs/wgpu#6259), so the background and the
+        // shader-drawn chrome would disagree. On a non-sRGB surface everything
+        // we write (clear color, rect pipeline, glyphon text) is interpreted
+        // as already sRGB-encoded: plain theme colors, no conversion anywhere.
+        let swapchain_format = wgpu::TextureFormat::Bgra8Unorm;
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: swapchain_format,
+            width: physical.width.max(1),
+            height: physical.height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        surface.configure(&device, &surface_config);
+
+        // --- glyphon text pipeline -------------------------------------------
+        let mut font_system = FontSystem::new();
+        let swash_cache = SwashCache::new();
+        let cache = Cache::new(&device);
+        let viewport = Viewport::new(&device, &cache);
+        let mut atlas =
+            TextAtlas::with_color_mode(&device, &queue, &cache, swapchain_format, ColorMode::Web);
+        let text_renderer =
+            TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
+
+        let mut text_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(editor.font_size, editor.line_height),
+        );
+        let phys_w = (physical.width as f64 * scale_factor) as f32;
+        let phys_h = (physical.height as f64 * scale_factor) as f32;
+        // Viewport height (minus chrome) so scroll clamping/shaping match the
+        // visible document area — see `doc_viewport_height`.
+        let viewport_h = (phys_h - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0);
+        text_buffer.set_size(Some(phys_w), Some(viewport_h));
+
+        // Syntax highlighting: parse + color spans, then set as rich text.
+        let mut highlighter = Highlighter::new(editor.source.as_deref(), theme);
+        let text = editor.text();
+        let spans = highlighter.highlight(&text);
+        text_buffer.set_rich_text(
+            rich_text(&text, spans, theme),
+            &base_attrs(theme),
+            Shaping::Advanced,
+            None,
+        );
+        text_buffer.shape_until_scroll(&mut font_system, false);
+
+        // Line numbers: same metrics as the document so rows line up 1:1.
+        let mut line_number_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(editor.font_size, editor.line_height),
+        );
+        line_number_buffer.set_size(None, None);
+        // Measure one monospace digit; the column width derives from it.
+        line_number_buffer.set_text("0", &base_attrs(theme), Shaping::Advanced, None);
+        line_number_buffer.shape_until_scroll(&mut font_system, false);
+        let char_width = line_number_buffer
+            .layout_runs()
+            .next()
+            .map(|run| run.line_w)
+            .filter(|w| *w > 0.0)
+            .unwrap_or(editor.font_size * 0.6);
+
+        // Sidebar text buffer (empty until the sidebar is opened).
+        let sidebar_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT),
+        );
+
+        // Status bar text buffer (empty until a diagnostic is under the cursor).
+        let status_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0),
+        );
+
+        // --- main menu bar (Phase 4b) ---------------------------------------
+        // One shaped buffer per title; menus are static, so this is built once.
+        let menu_metrics = Metrics::new(MENU_FONT, MENU_FONT * 1.5);
+        let mut menu_buffers = Vec::new();
+        let mut menu_widths = Vec::new();
+        for menu in MENUS {
+            let mut buf = Buffer::new(&mut font_system, menu_metrics);
+            buf.set_size(None, None);
+            buf.set_text(
+                menu.title,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Advanced,
+                None,
+            );
+            buf.shape_until_scroll(&mut font_system, false);
+            let text_w = buf
+                .cursor_position(&Cursor::new(0, menu.title.len()))
+                .map(|(x, _)| x)
+                .unwrap_or(0.0);
+            menu_widths.push(text_w + MENU_PADDING_X * 2.0);
+            menu_buffers.push(buf);
+        }
+        let mut menu_hit_rects = Vec::new();
+        let mut mx = 0.0;
+        for (i, w) in menu_widths.iter().enumerate() {
+            menu_hit_rects.push(TabHit {
+                index: i,
+                x: mx,
+                w: *w,
+            });
+            mx += w;
+        }
+        // Dropdown items are rebuilt when a menu opens (empty until then).
+        let dropdown_buffer =
+            Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
+
+        // --- rectangle pipeline (tab bar, selections, cursor) ------------------
+        let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
+            create_rect_pipeline(&device, swapchain_format);
+
+        // The sidebar starts open, rooted at the first document's directory
+        // (or the working directory for untitled documents).
+        let sidebar_root = editor
+            .source
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent().map(|p| p.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+        let mut state = Self {
+            theme: theme.clone(),
+            instance,
+            device,
+            queue,
+            surface,
+            surface_config,
+            font_system,
+            swash_cache,
+            viewport,
+            atlas,
+            text_renderer,
+            text_buffer,
+            highlighter,
+            line_height: editor.line_height,
+            active: 0,
+            sidebar_open: true,
+            sidebar_focused: false,
+            sidebar_selected: 0,
+            sidebar_root: Some(sidebar_root),
+            sidebar_entries: Vec::new(),
+            sidebar_buffer,
+            tab_buffers: Vec::new(),
+            tab_widths: Vec::new(),
+            tab_hit_rects: Vec::new(),
+            menu_buffers,
+            menu_hit_rects,
+            open_menu: None,
+            dropdown_buffer,
+            dropdown_width: 0.0,
+            wheel_accum: 0.0,
+            scrollbar_drag: None,
+            line_number_buffer,
+            line_number_key: (Vec::new(), usize::MAX),
+            line_number_top: 0.0,
+            line_number_digits: 0,
+            line_number_width: 0.0,
+            char_width,
+            find: None,
+            notice: None,
+            selecting: false,
+            cursor_line: editor.cursor.line,
+            cursor_index: editor.cursor.index,
+            anchor_line: editor.anchor.line,
+            anchor_index: editor.anchor.index,
+            modifiers: ModifiersState::empty(),
+            last_mouse: None,
+            last_click: None,
+            last_click_count: 0,
+            status_message: String::new(),
+            status_buffer,
+            gutter_lines: Vec::new(),
+            rect_pipeline,
+            rect_bind_group,
+            rect_uniform_buffer,
+            rect_vertex_buffer,
+            window,
+        };
+        // Reserve the line-number column (this also re-flows the text to the
+        // width that remains).
+        state.update_line_number_width(editor.lines().len());
+        state.reflow_text();
+        // Populate the sidebar's entries + shaped buffer (open by default).
+        state.rebuild_sidebar();
+        state
+    }
+
+    /// Top-left corner of the document text area, in physical pixels.
+    /// Shifted right when the sidebar is open; sits below the menu + tab bars.
+    pub(crate) fn text_origin(&self) -> (f32, f32) {
+        let sx = if self.sidebar_open {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
+        (
+            sx + PADDING + self.line_number_width,
+            TOP_BAR_HEIGHT + PADDING,
+        )
+    }
+
+    /// Height of the visible document area: the window minus the top chrome
+    /// (menu + tab bars) and the bottom status bar. Also the cosmic-text
+    /// buffer's viewport height, which drives scroll clamping and shaping.
+    pub(crate) fn doc_viewport_height(&self) -> f32 {
+        (self.surface_config.height as f32 - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0)
+    }
+
+    /// Height available to the document *text*: the document area minus the
+    /// padding above the first line. This is the cosmic-text buffer's
+    /// height — the text starts `PADDING` below the top chrome, so using the
+    /// full area height would let the last rows run under the status bar.
+    pub(crate) fn text_viewport_height(&self) -> f32 {
+        (self.doc_viewport_height() - PADDING).max(1.0)
+    }
+
+    /// Re-flow the document text for the current available size (window
+    /// resize, sidebar toggle). Sizes are in physical pixels, matching the
+    /// glyphon TextArea placement 1:1.
+    pub(crate) fn reflow_text(&mut self) {
+        let (ox, _) = self.text_origin();
+        // Reserve the scrollbar column so text never flows underneath it.
+        let w = (self.surface_config.width as f32 - ox - SCROLLBAR_WIDTH).max(1.0);
+        let h = self.text_viewport_height();
+        self.text_buffer.set_size(Some(w), Some(h));
+        self.text_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+    }
+
+    /// Push the editor's current text into the cosmic-text buffer and re-shape.
+    /// Re-parses for syntax highlighting on every call (fine for a spike;
+    /// incremental re-parse is the Phase 3+ upgrade).
+    ///
+    /// Scrolling: `set_rich_text` resets the buffer's scroll to the top, so we
+    /// save/restore it around the call — otherwise every keystroke would snap
+    /// the view back to line 1. Afterwards we ask cosmic-text to keep the
+    /// cursor in view (it only scrolls when the cursor is off-screen).
+    pub(crate) fn sync_text_buffer(&mut self, editor: &Editor) {
+        self.update_line_number_width(editor.lines().len());
+        self.find_refresh(editor);
+        let text = editor.text();
+        let spans = self.highlighter.highlight(&text);
+        let theme = self.theme.clone();
+        let scroll = self.text_buffer.scroll();
+        self.text_buffer.set_rich_text(
+            rich_text(&text, spans, &theme),
+            &base_attrs(&theme),
+            Shaping::Advanced,
+            None,
+        );
+        self.text_buffer.set_scroll(scroll);
+        self.sync_cursor(editor);
+        let cursor = Cursor::new(self.cursor_line, self.cursor_index);
+        self.text_buffer
+            .shape_until_cursor(&mut self.font_system, cursor, false);
+    }
+
+    /// Sync just the cursor/anchor rendering state (no text re-sync).
+    pub(crate) fn sync_cursor(&mut self, editor: &Editor) {
+        self.cursor_line = editor.cursor.line;
+        self.cursor_index = editor.cursor.index;
+        self.anchor_line = editor.anchor.line;
+        self.anchor_index = editor.anchor.index;
+    }
+
+    /// Recompute the change gutter for `editor` (Phase 3e): which lines
+    /// differ from HEAD, per `git diff`. Cheap enough to redo on tab
+    /// switches and saves; a real editor would cache per file.
+    pub(crate) fn update_gutter(&mut self, editor: &Editor) {
+        self.gutter_lines.clear();
+        let Some(source) = editor.source.as_deref() else {
+            return; // untitled document: no git history
+        };
+        let path = std::path::Path::new(source);
+        let Some(root) = git::repo_root(path) else {
+            return; // not in a repository
+        };
+        let Ok(rel) = path.strip_prefix(&root) else {
+            return;
+        };
+        self.gutter_lines = git::changed_lines(&root, &rel.to_string_lossy());
+    }
+
+    /// Route a key press to the editor. Returns true if the editor changed.
+    pub(crate) fn handle_key(
+        &mut self,
+        editor: &mut Editor,
+        key: KeyCode,
+        text: Option<String>,
+        modifiers: ModifiersState,
+    ) -> bool {
+        // Shift is the conventional modifier for extending a selection.
+        let extend = modifiers.shift_key();
+        let alt = modifiers.alt_key();
+
+        // Specific keys first: on X11 winit reports `text: Some(...)` even for
+        // Backspace/Delete (raw keysym -> utf8 can yield a space or similar),
+        // so the generic text arm must not shadow these.
+        match key {
+            KeyCode::Enter => {
+                editor.insert_newline();
+                return true;
+            }
+            KeyCode::Backspace => {
+                editor.backspace();
+                return true;
+            }
+            KeyCode::Delete => {
+                editor.delete_forward();
+                return true;
+            }
+            // Tab indents (or inserts whitespace to the next indent stop);
+            // Shift+Tab outdents.
+            KeyCode::Tab => {
+                if extend {
+                    return editor.outdent();
+                }
+                editor.indent();
+                return true;
+            }
+
+            // VSCode-compatible editing shortcuts that don't need the buffer
+            // for layout information (the word/doc motions below do).
+            // Alt+Up/Down: move the current line (VSCode binding).
+            KeyCode::ArrowUp if alt => {
+                editor.move_line(-1);
+                return true;
+            }
+            KeyCode::ArrowDown if alt => {
+                editor.move_line(1);
+                return true;
+            }
+            _ => {}
+        }
+
+        // Printable text -> insert it (replaces any selection, VSCode-style).
+        if let Some(s) = text {
+            editor.insert_text(&s);
+            return true;
+        }
+
+        // Movement keys map to cosmic-text Motion via cursor_motion.
+        match key {
+            KeyCode::ArrowLeft => self.motion(editor, glyphon::cosmic_text::Motion::Left, extend),
+            KeyCode::ArrowRight => self.motion(editor, glyphon::cosmic_text::Motion::Right, extend),
+            KeyCode::ArrowUp => self.motion(editor, glyphon::cosmic_text::Motion::Up, extend),
+            KeyCode::ArrowDown => self.motion(editor, glyphon::cosmic_text::Motion::Down, extend),
+            KeyCode::Home => self.motion(editor, glyphon::cosmic_text::Motion::Home, extend),
+            KeyCode::End => self.motion(editor, glyphon::cosmic_text::Motion::End, extend),
+            KeyCode::PageUp => self.motion(editor, glyphon::cosmic_text::Motion::PageUp, extend),
+            KeyCode::PageDown => {
+                self.motion(editor, glyphon::cosmic_text::Motion::PageDown, extend)
+            }
+            _ => false,
+        }
+    }
+
+    /// Move the cursor by a cosmic-text motion. If `extend` is false, any
+    /// selection is collapsed (anchor follows the cursor).
+    pub(crate) fn motion(
+        &mut self,
+        editor: &mut Editor,
+        motion: glyphon::cosmic_text::Motion,
+        extend: bool,
+    ) -> bool {
+        let Some((new_cursor, _)) =
+            self.text_buffer
+                .cursor_motion(&mut self.font_system, editor.cursor, None, motion)
+        else {
+            return false;
+        };
+        // Normalize affinity (see layout_motion): only (line, index) matter.
+        editor.cursor = Cursor::new(new_cursor.line, new_cursor.index);
+        if !extend {
+            editor.anchor = editor.cursor;
+        }
+        true
+    }
+}

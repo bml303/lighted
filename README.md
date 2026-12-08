@@ -91,7 +91,23 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
-- `src/main.rs` — window, wgpu surface, event loop, render loop, keyboard handling, rectangle pipeline.
+- `src/main.rs` — entry point: loads the document and theme, starts the event loop.
+- `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
+  - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
+  - `input.rs` — routes key presses and clicks to the menu, tabs, sidebar, find bar or document.
+  - `tabs.rs` — opening, switching and closing documents; the file tree's root.
+  - `files.rs` — saving and the native Open / Save As dialogs.
+  - `guard.rs` — status-bar notices and the unsaved-changes prompt.
+  - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
+  - `search.rs` — find bar keys and the replace commands.
+  - `language.rs` — starting the language server and keeping it in sync.
+- `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
+  - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
+  - `render.rs` — the per-frame render (text areas, rectangles, the render pass).
+  - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
+  - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
+  - `style.rs` — color and text-attribute helpers.
+  - `menu.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
 - `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
@@ -112,27 +128,27 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file extension, plus a compiled `tree_sitter::Query`.
 - The query comes from a **Zed extension asset** if one is installed (`languages/<lang>/highlights.scm` — query files are portable, so we reuse them verbatim), otherwise from lighted's bundled `assets/queries/<lang>.scm`.
 - Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
-- Spans are turned into cosmic-text `Attrs` in `main.rs` and applied via `set_rich_text`.
+- Spans are turned into cosmic-text `Attrs` in `view/style.rs` and applied via `set_rich_text`.
 
 **Theming** (`theme.rs`, Phase 4a):
 - Loads Zed theme JSONs straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json` — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
 - Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
-**Rendering mirror** (`main.rs`):
+**Rendering mirror** (`view/`):
 - `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from `Editor` via `set_rich_text()` (text + highlight spans).
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
 - File tree: `Ctrl+B` toggles a sidebar listing a directory (dirs first, `..` to go up). Entries render as one pre-shaped cosmic-text line-buffer; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
 
-**Language server** (`lsp.rs` + `main.rs`):
+**Language server** (`lsp.rs` + `app/language.rs`):
 - Opening a `.rs` file spawns `rust-analyzer` (if installed) and performs the `initialize` handshake; the file is `didOpen`'d in the server.
 - Every edit sends a full-sync `didChange`; switching tabs `didClose`s the old document and `didOpen`s the new one.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
 - Next LSP steps: completion, hover, go-to-definition (all follow the same request/response pattern already in place for `initialize`).
 
-**Git integration** (`git.rs` + `main.rs`):
+**Git integration** (`git.rs` + `view/`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
 - **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog.
 - **File tree**: entries are colored by git state — untracked = green, modified/added/renamed = amber, clean = gray (via `set_rich_text` spans).

@@ -14,7 +14,7 @@
 //!      in the active **theme's** syntax table — that's what makes Zed theme
 //!      JSONs drop onto highlighting with zero extra mapping.
 //!
-//! The spans feed cosmic-text via `set_rich_text` in `main.rs`, so colors
+//! The spans feed cosmic-text via `set_rich_text` in `view/`, so colors
 //! ride the normal shaping pipeline — no extra render passes.
 
 use std::collections::HashMap;
