@@ -72,6 +72,9 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
 
+**Go to file:**
+- **Ctrl+P** — list the project's files: type to filter (fuzzy; `vmod` finds `src/view/mod.rs`, and a `/` in the query matches across directories), **↑/↓** to select, **Enter** to open, **Esc** to close. The project is the git repository the file tree's folder belongs to — tracked files plus untracked ones that are not ignored — or, outside a repository, the folder itself without hidden and build directories.
+
 **Command palette:**
 - **Ctrl+Shift+P** — open the command palette: type to filter (fuzzy, e.g. `zi` finds *Zoom In*), **↑/↓** to select, **Enter** to run, **Esc** to close. Every command is listed with its shortcut.
 
@@ -87,7 +90,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `toggle-sidebar`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `toggle-sidebar`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -96,7 +99,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
 
 **Menu bar:**
-- **File** — New Tab / Open File… / Open Folder… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
+- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`)
 - **Esc** — close an open menu
@@ -120,7 +123,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
-  - `palette.rs` — command palette keys and clicks.
+  - `palette.rs` — keys and clicks of the palette overlay (command palette and file finder).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
   - `language.rs` — starting the language server and keeping it in sync.
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
@@ -136,6 +139,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
 - `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
+- `src/project.rs` — the project's file list (`git ls-files`, or a directory walk) and fuzzy ranking of paths for the file finder.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing.
 - `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
@@ -257,10 +261,12 @@ Phase 3 is delivered in sub-phases:
   the shaped buffer (only changed lines are replaced), tree-sitter
   (incremental re-parse, per-line span cache) and the language server
   (incremental `didChange`).
-- **Next:** Zed/VSCode features — fuzzy file finder, project search, more
+- ~~**Phase 7a — go to file**~~ ✅ done: `Ctrl+P` fuzzy file finder over
+  the project's files, sharing the command palette's overlay.
+- **Next:** Zed/VSCode features — project search, file watching, more
   languages, LSP completion / hover / go-to-definition, multiple cursors,
-  split panes, file watching, settings.
-- **Phase 7 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
+  split panes, settings.
+- **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)

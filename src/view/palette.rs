@@ -1,26 +1,52 @@
-//! The command palette's view state: the query, the matching commands, the
-//! selection, and the overlay's geometry. (Key and click handling is in
-//! `app::palette`; the matching in `command::fuzzy_score`.)
+//! The palette's view state: the query, the matching entries, the
+//! selection, and the overlay's geometry. The same overlay lists commands
+//! (the command palette) or the project's files ("Go to File"). Key and
+//! click handling is in `app::palette`; the matching in
+//! `command::fuzzy_score` and `project::rank_files`.
 
 use glyphon::{Attrs, Buffer, Family, Metrics, Shaping};
 
 use crate::command::{Command, Keymap, fuzzy_score};
+use crate::project::rank_files;
 use crate::view::WindowState;
 use crate::view::layout::{MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect, TOP_BAR_HEIGHT};
 
 /// Widest the palette gets, in physical pixels (narrower in small windows).
+/// File paths get more room than command titles.
 const PALETTE_WIDTH: f32 = 520.0;
+const FILE_PALETTE_WIDTH: f32 = 720.0;
+/// The most files kept as matches (the list scrolls through them).
+const FILE_MATCH_LIMIT: usize = 200;
 /// How many commands are listed at once; the rest scroll.
 const PALETTE_ROWS: usize = 12;
 /// Space between the box's edge and its rows.
 const PALETTE_PAD: f32 = 4.0;
 
+/// What the palette lists.
+pub(crate) enum PaletteMode {
+    /// Every command (rows from `WindowState::palette_labels`).
+    Commands,
+    /// The files of the project at `root`, as paths relative to it.
+    Files {
+        root: std::path::PathBuf,
+        files: Vec<String>,
+    },
+}
+
+/// The entry the user picked.
+pub(crate) enum PaletteChoice {
+    Command(Command),
+    File(std::path::PathBuf),
+}
+
 /// The palette while it is open.
 pub(crate) struct Palette {
+    pub(crate) mode: PaletteMode,
     /// What the user typed.
     pub(crate) query: String,
-    /// Commands matching the query, best match first.
-    pub(crate) matches: Vec<Command>,
+    /// The entries matching the query, best match first: indices into
+    /// `palette_labels` or into the mode's `files`.
+    pub(crate) matches: Vec<usize>,
     /// Index into `matches` of the highlighted command.
     pub(crate) selected: usize,
     /// Index into `matches` of the first listed row (the list scrolls to
@@ -51,10 +77,11 @@ impl WindowState {
             .collect();
     }
 
-    /// Open the palette with an empty query (all commands listed).
-    pub(crate) fn open_palette(&mut self) {
+    /// Open the palette on `mode` with an empty query (everything listed).
+    pub(crate) fn open_palette(&mut self, mode: PaletteMode) {
         self.open_menu_at(None); // the palette and a dropdown never coexist
         self.palette = Some(Palette {
+            mode,
             query: String::new(),
             matches: Vec::new(),
             selected: 0,
@@ -74,15 +101,21 @@ impl WindowState {
         let Some(palette) = self.palette.as_mut() else {
             return;
         };
-        let mut scored: Vec<(i32, Command)> = self
-            .palette_labels
-            .iter()
-            .filter_map(|(command, _)| {
-                fuzzy_score(&palette.query, command.title()).map(|score| (score, *command))
-            })
-            .collect();
-        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
-        palette.matches = scored.into_iter().map(|(_, command)| command).collect();
+        palette.matches = match &palette.mode {
+            PaletteMode::Commands => {
+                let mut scored: Vec<(i32, usize)> = self
+                    .palette_labels
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (command, _))| {
+                        fuzzy_score(&palette.query, command.title()).map(|score| (score, i))
+                    })
+                    .collect();
+                scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
+                scored.into_iter().map(|(_, i)| i).collect()
+            }
+            PaletteMode::Files { files, .. } => rank_files(&palette.query, files, FILE_MATCH_LIMIT),
+        };
         palette.selected = 0;
         palette.top = 0;
         self.palette_rebuild();
@@ -116,10 +149,14 @@ impl WindowState {
         true
     }
 
-    /// The highlighted command, if the list isn't empty.
-    pub(crate) fn palette_selected(&self) -> Option<Command> {
+    /// The highlighted entry, if the list isn't empty.
+    pub(crate) fn palette_selected(&self) -> Option<PaletteChoice> {
         let palette = self.palette.as_ref()?;
-        palette.matches.get(palette.selected).copied()
+        let index = *palette.matches.get(palette.selected)?;
+        Some(match &palette.mode {
+            PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
+            PaletteMode::Files { root, files } => PaletteChoice::File(root.join(files.get(index)?)),
+        })
     }
 
     /// Re-shape the palette's text: the input row, then the listed rows.
@@ -133,18 +170,38 @@ impl WindowState {
         } else if palette.selected >= palette.top + PALETTE_ROWS {
             palette.top = palette.selected + 1 - PALETTE_ROWS;
         }
+        // How many characters fit in a row (the palette font is the
+        // document's monospace font at another size).
+        let (width, files_mode) = match palette.mode {
+            PaletteMode::Commands => (PALETTE_WIDTH, false),
+            PaletteMode::Files { .. } => (FILE_PALETTE_WIDTH, true),
+        };
+        let width = width
+            .min(self.surface_config.width as f32 - 40.0)
+            .max(100.0);
+        let char_width = self.char_width * MENU_FONT / self.font_size;
+        let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).saturating_sub(3);
+
         let mut text = format!("> {}▏", palette.query);
         if palette.matches.is_empty() {
-            text.push_str("\n  no matching commands");
+            text.push_str(if !files_mode {
+                "\n  no matching commands"
+            } else if palette.query.is_empty() {
+                "\n  no files in this project"
+            } else {
+                "\n  no matching files"
+            });
         }
-        for command in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
-            let label = self
-                .palette_labels
-                .iter()
-                .find(|(c, _)| c == command)
-                .map_or("", |(_, label)| label.as_str());
+        for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
             text.push_str("\n  ");
-            text.push_str(label);
+            match &palette.mode {
+                PaletteMode::Commands => {
+                    text.push_str(self.palette_labels.get(*index).map_or("", |l| l.1.as_str()));
+                }
+                PaletteMode::Files { files, .. } => {
+                    text.push_str(&fit_path(&files[*index], columns));
+                }
+            }
         }
         let mut buffer = Buffer::new(
             &mut self.font_system,
@@ -168,7 +225,11 @@ impl WindowState {
     pub(crate) fn palette_geometry(&self) -> Option<(MenuRect, Vec<MenuRect>)> {
         let palette = self.palette.as_ref()?;
         let window_w = self.surface_config.width as f32;
-        let w = PALETTE_WIDTH.min(window_w - 40.0).max(100.0);
+        let widest = match palette.mode {
+            PaletteMode::Commands => PALETTE_WIDTH,
+            PaletteMode::Files { .. } => FILE_PALETTE_WIDTH,
+        };
+        let w = widest.min(window_w - 40.0).max(100.0);
         let x = ((window_w - w) / 2.0).round();
         let y = TOP_BAR_HEIGHT + 6.0;
         let listed = palette
@@ -204,5 +265,31 @@ impl WindowState {
     pub(crate) fn palette_text_origin(&self) -> Option<(f32, f32)> {
         let ((x, y, _, _), _) = self.palette_geometry()?;
         Some((x + MENU_PADDING_X, y + PALETTE_PAD))
+    }
+}
+
+/// `path` cut to at most `columns` characters. The end of a path says the
+/// most (the file name), so a long one loses its beginning.
+fn fit_path(path: &str, columns: usize) -> String {
+    let len = path.chars().count();
+    if len <= columns {
+        return path.to_string();
+    }
+    let keep = columns.saturating_sub(1);
+    let tail: String = path.chars().skip(len - keep).collect();
+    format!("…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_paths_keep_their_end() {
+        assert_eq!(fit_path("src/main.rs", 20), "src/main.rs");
+        assert_eq!(fit_path("src/main.rs", 11), "src/main.rs");
+        assert_eq!(fit_path("src/view/palette.rs", 11), "…palette.rs");
+        assert_eq!(fit_path("größe/datei.rs", 9), "…datei.rs");
+        assert_eq!(fit_path("abc", 0), "…");
     }
 }
