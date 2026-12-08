@@ -14,16 +14,117 @@ pub const PADDING: f32 = 16.0;
 /// Spaces per indentation level (when the document doesn't use tabs).
 pub const INDENT_WIDTH: usize = 4;
 
-/// One undoable step: the full document state before a change, plus a
-/// label describing what the step did (used to coalesce consecutive
-/// typing into a single undo entry).
+/// A position in the document: a line and a byte index into that line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    pub line: usize,
+    pub index: usize,
+}
+
+impl Pos {
+    pub fn new(line: usize, index: usize) -> Pos {
+        Pos { line, index }
+    }
+}
+
+impl From<Cursor> for Pos {
+    fn from(cursor: Cursor) -> Pos {
+        Pos::new(cursor.line, cursor.index)
+    }
+}
+
+/// One change to the text. The range `start..old_end` held `removed`; it
+/// was replaced by `inserted`, which now spans `start..new_end`.
+///
+/// Every mutation of the document is one or more `Edit`s (see
+/// `Editor::splice`). That makes changes *describable*: undo replays them
+/// backwards, and consumers that mirror the text can update just the
+/// affected part instead of starting over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub start: Pos,
+    pub old_end: Pos,
+    pub new_end: Pos,
+    pub removed: String,
+    pub inserted: String,
+}
+
+/// What a consumer that mirrors the text (the shaped buffer, the syntax
+/// tree, a language server) needs to know about one edit: where it was, in
+/// every coordinate system those consumers use, and the new text. Unlike an
+/// `Edit` it does not keep the removed text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub start: Pos,
+    pub old_end: Pos,
+    pub new_end: Pos,
+    /// Byte offset of `start` in the whole document (lines joined by `\n`).
+    pub start_byte: usize,
+    /// Length in bytes of the text that was removed.
+    pub removed_bytes: usize,
+    /// `start.index` and `old_end.index` as UTF-16 columns of the text
+    /// *before* the edit — the unit the language server protocol counts in.
+    pub start_utf16: usize,
+    pub old_end_utf16: usize,
+    pub inserted: String,
+}
+
+/// The lines touched by a run of changes: lines `first..old_end` of the
+/// document before them became lines `first..new_end` of the document after
+/// them. Every line outside is unchanged (only shifted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineChange {
+    pub first: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+}
+
+/// Fold consecutive `changes` into the one line range they cover. `None`
+/// for no changes.
+pub fn line_change(changes: &[Change]) -> Option<LineChange> {
+    let mut merged: Option<LineChange> = None;
+    for change in changes {
+        // This change, in the line numbers of the document just before it.
+        let (first, old_end, new_end) = (
+            change.start.line,
+            change.old_end.line + 1,
+            change.new_end.line + 1,
+        );
+        merged = Some(match merged {
+            None => LineChange {
+                first,
+                old_end,
+                new_end,
+            },
+            Some(m) => {
+                // `m.new_end` is where the range so far ends in those same
+                // line numbers. Whatever this change touches beyond it is
+                // still original text, so the old range grows by as much.
+                let beyond = old_end.saturating_sub(m.new_end);
+                LineChange {
+                    first: m.first.min(first),
+                    old_end: m.old_end + beyond,
+                    new_end: (m.new_end + beyond + new_end) - old_end,
+                }
+            }
+        });
+    }
+    merged
+}
+
+/// One undoable step: the edits it made (in the order they were applied)
+/// and where the cursor and selection anchor were before it.
 #[derive(Clone, Debug)]
-struct UndoEntry {
-    lines: Vec<String>,
-    cursor: Cursor,
-    anchor: Cursor,
-    /// `Some(label)` for text-insertion steps; consecutive inserts with the
-    /// same label coalesce into one undo entry (VSCode behavior).
+struct UndoStep {
+    edits: Vec<Edit>,
+    /// Cursor and anchor before the step — restored by undo.
+    before: (Cursor, Cursor),
+    /// Cursor and anchor after the step — restored by redo. Recorded when
+    /// the step is undone.
+    after: (Cursor, Cursor),
+    /// `Some(label)` for steps that coalesce: consecutive changes with the
+    /// same label (typing, backspacing) extend one step, so a typed word
+    /// is a single Ctrl+Z (VSCode behavior).
     label: Option<&'static str>,
 }
 
@@ -53,14 +154,31 @@ pub struct Editor {
     /// (Phase 3d). Replaced wholesale on every `publishDiagnostics`.
     pub diagnostics: Vec<crate::lsp::Diagnostic>,
 
-    /// Undo history: snapshots of the state *before* each change, oldest
-    /// first. Capped so long editing sessions don't grow without bound.
-    undo_stack: Vec<UndoEntry>,
+    /// Undo history, oldest first. Capped so long editing sessions don't
+    /// grow without bound.
+    undo_stack: Vec<UndoStep>,
 
-    /// Redo history: snapshots to restore on redo, newest first. Cleared
-    /// whenever a new change is made.
-    redo_stack: Vec<UndoEntry>,
+    /// Redo history: steps that were undone, most recently undone last.
+    /// Cleared whenever a new change is made.
+    redo_stack: Vec<UndoStep>,
+
+    /// How many changes the text has been through. Consumers that mirror
+    /// the text remember the revision they last saw.
+    revision: u64,
+
+    /// The most recent changes, oldest first — the ones leading up to
+    /// `revision`. See `changes_since`.
+    changes: Vec<Change>,
 }
+
+/// How many recent changes are kept for `Editor::changes_since`. A consumer
+/// further behind than this starts over from the full text, which is also
+/// the cheaper thing to do after that many edits.
+const CHANGE_LOG_LIMIT: usize = 256;
+
+/// Inserted text larger than this is not kept in the change log; consumers
+/// start over from the full text instead.
+const CHANGE_LOG_MAX_INSERT: usize = 1 << 20;
 
 /// Maximum number of undo entries kept per document.
 const UNDO_LIMIT: usize = 500;
@@ -112,6 +230,8 @@ impl Editor {
             diagnostics: Vec::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            revision: 0,
+            changes: Vec::new(),
         }
     }
 
@@ -127,6 +247,8 @@ impl Editor {
             diagnostics: Vec::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            revision: 0,
+            changes: Vec::new(),
         }
     }
 
@@ -156,6 +278,20 @@ impl Editor {
         }
     }
 
+    /// The text's current revision: it goes up by one with every change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The changes that took the text from `revision` to what it is now,
+    /// oldest first. `None` if they are no longer on record (too many, or
+    /// too large): the caller must then start over from the full text.
+    pub fn changes_since(&self, revision: u64) -> Option<&[Change]> {
+        let behind = usize::try_from(self.revision.checked_sub(revision)?).ok()?;
+        let from = self.changes.len().checked_sub(behind)?;
+        Some(&self.changes[from..])
+    }
+
     /// Get the full document text, with newline separators.
     pub fn text(&self) -> String {
         self.lines.join("\n")
@@ -177,29 +313,30 @@ impl Editor {
 
     // --- undo / redo ----------------------------------------------------------
 
-    /// Snapshot the current state onto the undo stack before a mutation.
-    /// Consecutive snapshots with the same `label` coalesce into one undo
-    /// entry (so typing "hello" is a single Ctrl+Z step, like VSCode).
+    /// Start an undo step for the mutation that follows. Consecutive steps
+    /// with the same `label` coalesce into one (so typing "hello" is a
+    /// single Ctrl+Z step, like VSCode): the edits that follow are then
+    /// added to the existing step. A step that ends up with no edits (the
+    /// mutation turned out to be a no-op) is discarded.
     fn push_undo(&mut self, label: Option<&'static str>) {
         // Any new change invalidates the redo stack.
         self.redo_stack.clear();
 
-        // Coalesce consecutive same-label steps: typing "hello world" is one
-        // Ctrl+Z step. The check is "the last entry has this label" — the
-        // snapshot it holds is the state before the *first* insert of the
-        // group, which is exactly what we want to restore.
         let coalesce = match label {
-            Some(l) => self.undo_stack.last().is_some_and(|e| e.label == Some(l)),
+            Some(l) => self.undo_stack.last().is_some_and(|s| s.label == Some(l)),
             None => false,
         };
         if coalesce {
-            return; // keep the older snapshot; the group stays one step
+            return; // the edits that follow extend the current step
         }
-
-        self.undo_stack.push(UndoEntry {
-            lines: self.lines.clone(),
-            cursor: self.cursor,
-            anchor: self.anchor,
+        // Drop a previous step that never recorded an edit.
+        if self.undo_stack.last().is_some_and(|s| s.edits.is_empty()) {
+            self.undo_stack.pop();
+        }
+        self.undo_stack.push(UndoStep {
+            edits: Vec::new(),
+            before: (self.cursor, self.anchor),
+            after: (self.cursor, self.anchor),
             label,
         });
         if self.undo_stack.len() > UNDO_LIMIT {
@@ -209,19 +346,21 @@ impl Editor {
 
     /// Undo the last change (Ctrl+Z). Returns false if there's nothing to undo.
     pub fn undo(&mut self) -> bool {
-        let Some(entry) = self.undo_stack.pop() else {
+        // Steps without edits changed nothing; skip them.
+        while self.undo_stack.last().is_some_and(|s| s.edits.is_empty()) {
+            self.undo_stack.pop();
+        }
+        let Some(mut step) = self.undo_stack.pop() else {
             return false;
         };
-        // Current state becomes redoable.
-        self.redo_stack.push(UndoEntry {
-            lines: self.lines.clone(),
-            cursor: self.cursor,
-            anchor: self.anchor,
-            label: entry.label,
-        });
-        self.lines = entry.lines;
-        self.cursor = entry.cursor;
-        self.anchor = entry.anchor;
+        step.after = (self.cursor, self.anchor);
+        // Revert the edits, last one first: each `inserted` goes back to
+        // being its `removed`.
+        for edit in step.edits.iter().rev() {
+            self.apply(edit.start, edit.new_end, &edit.removed);
+        }
+        (self.cursor, self.anchor) = step.before;
+        self.redo_stack.push(step);
         self.dirty = true;
         true
     }
@@ -229,20 +368,129 @@ impl Editor {
     /// Redo the last undone change (Ctrl+Shift+Z / Ctrl+Y). Returns false if
     /// there's nothing to redo.
     pub fn redo(&mut self) -> bool {
-        let Some(entry) = self.redo_stack.pop() else {
+        let Some(step) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack.push(UndoEntry {
-            lines: self.lines.clone(),
-            cursor: self.cursor,
-            anchor: self.anchor,
-            label: entry.label,
-        });
-        self.lines = entry.lines;
-        self.cursor = entry.cursor;
-        self.anchor = entry.anchor;
+        for edit in &step.edits {
+            self.apply(edit.start, edit.old_end, &edit.inserted);
+        }
+        (self.cursor, self.anchor) = step.after;
+        self.undo_stack.push(step);
         self.dirty = true;
         true
+    }
+
+    // --- the edit primitive ---------------------------------------------------
+
+    /// `pos` with its index clamped to its line's length. Positions come
+    /// from cursors, which can be stale (after a line move, an undo, or a
+    /// motion that landed past the end); a stale one must not panic.
+    fn clamp(&self, pos: Pos) -> Pos {
+        let line = pos.line.min(self.lines.len() - 1);
+        Pos::new(line, pos.index.min(self.lines[line].len()))
+    }
+
+    /// The text between two positions (lines joined with `\n`).
+    fn text_between(&self, start: Pos, end: Pos) -> String {
+        if start.line == end.line {
+            return self.lines[start.line][start.index..end.index].to_string();
+        }
+        let mut out = String::from(&self.lines[start.line][start.index..]);
+        for line in &self.lines[start.line + 1..end.line] {
+            out.push('\n');
+            out.push_str(line);
+        }
+        out.push('\n');
+        out.push_str(&self.lines[end.line][..end.index]);
+        out
+    }
+
+    /// Replace the text between `a` and `b` (in either order) with `text`,
+    /// which may contain line breaks. This is the only place the document's
+    /// lines are modified. Returns the `Edit` describing the change, or
+    /// `None` if it changes nothing. Does not touch the cursor or the undo
+    /// history — see `splice`.
+    fn apply(&mut self, a: Pos, b: Pos, text: &str) -> Option<Edit> {
+        let (a, b) = (self.clamp(a), self.clamp(b));
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let removed = self.text_between(start, end);
+        if removed == text {
+            return None;
+        }
+
+        // Describe the change for whoever mirrors the text, while the old
+        // lines are still there to measure.
+        let utf16 = |pos: Pos| self.lines[pos.line][..pos.index].encode_utf16().count();
+        let change = Change {
+            start,
+            old_end: end,
+            new_end: start, // filled in below
+            start_byte: self.lines[..start.line]
+                .iter()
+                .map(|line| line.len() + 1)
+                .sum::<usize>()
+                + start.index,
+            removed_bytes: removed.len(),
+            start_utf16: utf16(start),
+            old_end_utf16: utf16(end),
+            inserted: String::new(),
+        };
+
+        let new_end = if start.line == end.line && !text.contains('\n') {
+            // Within one line: edit it in place.
+            self.lines[start.line].replace_range(start.index..end.index, text);
+            Pos::new(start.line, start.index + text.len())
+        } else {
+            // Rebuild the affected lines: what precedes the range on its
+            // first line, the new text, and what follows on its last line.
+            let suffix = self.lines[end.line][end.index..].to_string();
+            let mut new_lines: Vec<String> = text.split('\n').map(String::from).collect();
+            new_lines[0].insert_str(0, &self.lines[start.line][..start.index]);
+            let last = new_lines.len() - 1;
+            let new_end = Pos::new(start.line + last, new_lines[last].len());
+            new_lines[last].push_str(&suffix);
+            self.lines.splice(start.line..=end.line, new_lines);
+            new_end
+        };
+        self.dirty = true;
+        self.revision += 1;
+        if text.len() > CHANGE_LOG_MAX_INSERT {
+            self.changes.clear();
+        } else {
+            if self.changes.len() >= CHANGE_LOG_LIMIT {
+                self.changes.clear();
+            }
+            self.changes.push(Change {
+                new_end,
+                inserted: text.to_string(),
+                ..change
+            });
+        }
+        Some(Edit {
+            start,
+            old_end: end,
+            new_end,
+            removed,
+            inserted: text.to_string(),
+        })
+    }
+
+    /// Replace the text between `a` and `b` with `text` as part of the
+    /// current undo step (callers start one with `push_undo` first).
+    /// Returns the position just after the inserted text. The cursor is
+    /// left for the caller to place.
+    fn splice(&mut self, a: Pos, b: Pos, text: &str) -> Pos {
+        let Some(edit) = self.apply(a, b, text) else {
+            // Nothing changed: the "end of the inserted text" is the end
+            // of the (identical) range.
+            let (a, b) = (self.clamp(a), self.clamp(b));
+            return a.max(b);
+        };
+        let new_end = edit.new_end;
+        if let Some(step) = self.undo_stack.last_mut() {
+            step.edits.push(edit);
+        }
+        new_end
     }
 
     /// Insert a string at the cursor, replacing an active selection first
@@ -258,14 +506,12 @@ impl Editor {
             self.push_undo(Some("insert"));
         }
 
-        let line = &mut self.lines[self.cursor.line];
-        let idx = self.cursor.index;
-        line.insert_str(idx, text);
-        self.cursor.index += text.len();
+        let at = Pos::from(self.cursor);
+        let end = self.splice(at, at, text);
+        self.cursor = Cursor::new(end.line, end.index);
         // Collapse the anchor to the cursor: typing always leaves a collapsed
         // caret afterwards (VSCode behavior).
         self.anchor = self.cursor;
-        self.dirty = true;
     }
 
     // --- auto-closing pairs --------------------------------------------------
@@ -361,8 +607,8 @@ impl Editor {
         end.index = end.index.min(self.lines[end.line].len());
         // Closer first, so inserting the opener can't shift its position
         // before it is used.
-        self.lines[end.line].insert(end.index, close);
-        self.lines[start.line].insert(start.index, open);
+        self.splice(end.into(), end.into(), close.encode_utf8(&mut [0; 4]));
+        self.splice(start.into(), start.into(), open.encode_utf8(&mut [0; 4]));
         start.index += open.len_utf8();
         if end.line == start.line {
             end.index += open.len_utf8();
@@ -372,7 +618,6 @@ impl Editor {
             Cursor::new(end.line, end.index),
         );
         (self.anchor, self.cursor) = if forward { (start, end) } else { (end, start) };
-        self.dirty = true;
     }
 
     /// Insert a newline at the cursor, splitting the current line.
@@ -387,7 +632,7 @@ impl Editor {
 
         let unit = self.indent_unit();
         let idx = self.cursor.index.min(self.lines[self.cursor.line].len());
-        let line = self.lines.remove(self.cursor.line);
+        let line = &self.lines[self.cursor.line];
         let before = line[..idx].to_string();
         let after = line[idx..].to_string();
 
@@ -411,22 +656,19 @@ impl Editor {
         // pushes the closer onto its own line at the original indent.
         let between_pair = closer.is_some() && after.trim_start().chars().next() == closer;
 
-        self.lines.insert(self.cursor.line, before);
+        let at = Pos::new(self.cursor.line, idx);
         if between_pair {
-            self.lines.insert(self.cursor.line + 1, indent.clone());
-            self.lines.insert(
-                self.cursor.line + 2,
-                format!("{base}{}", after.trim_start()),
-            );
+            // Replace the whitespace before the closer too, so it ends up
+            // exactly at the original indent.
+            let skipped = after.len() - after.trim_start().len();
+            let closer_at = Pos::new(at.line, idx + skipped);
+            self.splice(at, closer_at, &format!("\n{indent}\n{base}"));
         } else {
-            self.lines
-                .insert(self.cursor.line + 1, format!("{indent}{after}"));
+            self.splice(at, at, &format!("\n{indent}"));
         }
-        self.cursor.line += 1;
-        self.cursor.index = indent.len();
+        self.cursor = Cursor::new(at.line + 1, indent.len());
         // Collapse the anchor to the cursor.
         self.anchor = self.cursor;
-        self.dirty = true;
     }
 
     /// Delete the character before the cursor (backspace). If there's a
@@ -447,47 +689,39 @@ impl Editor {
         if let (Some(before), Some(after)) = self.chars_around_cursor()
             && self.closer_for(before) == Some(after)
         {
-            let idx = self.cursor.index;
-            let line = &mut self.lines[self.cursor.line];
-            line.replace_range(idx - before.len_utf8()..idx + after.len_utf8(), "");
-            self.cursor.index = idx - before.len_utf8();
+            let (line, idx) = (self.cursor.line, self.cursor.index);
+            let start = Pos::new(line, idx - before.len_utf8());
+            self.splice(start, Pos::new(line, idx + after.len_utf8()), "");
+            self.cursor = Cursor::new(start.line, start.index);
             self.anchor = self.cursor;
-            self.dirty = true;
             return;
         }
 
         if self.cursor.index > 0 {
             // Delete the previous character.
-            let idx = self.cursor.index;
-            let line = &mut self.lines[self.cursor.line];
+            let (line, idx) = (self.cursor.line, self.cursor.index);
+            let idx = idx.min(self.lines[line].len());
             // Find the previous character boundary.
-            let prev_idx = line
+            let prev = self.lines[line][..idx]
                 .char_indices()
-                .rev()
-                .find(|(i, _)| *i < idx)
-                .map(|(i, c)| (i, c.len_utf8()))
-                .unwrap_or((0, 0));
-            line.replace_range(prev_idx.0..prev_idx.0 + prev_idx.1, "");
-            self.cursor.index = prev_idx.0;
+                .next_back()
+                .map_or(0, |(i, _)| i);
+            self.splice(Pos::new(line, prev), Pos::new(line, idx), "");
+            self.cursor = Cursor::new(line, prev);
             // The anchor must follow the cursor: otherwise the deleted
             // character leaves a phantom (reversed) 1-char selection.
             self.anchor = self.cursor;
-            self.dirty = true;
         } else if self.cursor.line > 0 {
-            // Join with the previous line.
-            let prev_line = self.lines.remove(self.cursor.line - 1);
-            let cur_line = self.lines.remove(self.cursor.line - 1);
-            let joined = format!("{}{}", prev_line, cur_line);
-            self.cursor.line -= 1;
-            self.cursor.index = prev_line.len();
-            self.lines.insert(self.cursor.line, joined);
+            // Join with the previous line: remove the line break.
+            let line = self.cursor.line;
+            let join_at = Pos::new(line - 1, self.lines[line - 1].len());
+            self.splice(join_at, Pos::new(line, 0), "");
+            self.cursor = Cursor::new(join_at.line, join_at.index);
             // Anchor follows the cursor across the join.
             self.anchor = self.cursor;
-            self.dirty = true;
-        } else {
-            // Nothing deleted: drop the no-op snapshot.
-            self.undo_stack.pop();
         }
+        // (At the very start of the document nothing is deleted; the empty
+        // undo step is discarded.)
     }
 
     /// Delete the character after the cursor (forward delete). If there's a
@@ -501,27 +735,23 @@ impl Editor {
 
         self.push_undo(Some("delete"));
 
-        let idx = self.cursor.index;
-        let line = &mut self.lines[self.cursor.line];
-        if idx < line.len() {
+        let line = self.cursor.line;
+        let len = self.lines[line].len();
+        let idx = self.cursor.index.min(len);
+        if idx < len {
             // Delete the character at the cursor.
-            let next_idx = line[idx..]
-                .char_indices()
-                .next()
-                .map(|(i, c)| i + c.len_utf8())
-                .unwrap_or(line.len());
-            line.replace_range(idx..next_idx, "");
-            self.dirty = true;
-        } else if self.cursor.line < self.lines.len() - 1 {
-            // Join with the next line.
-            let next_line = self.lines.remove(self.cursor.line + 1);
-            let cur_line = &mut self.lines[self.cursor.line];
-            cur_line.push_str(&next_line);
-            self.dirty = true;
-        } else {
-            // Nothing deleted: drop the no-op snapshot.
-            self.undo_stack.pop();
+            let next = idx
+                + self.lines[line][idx..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8);
+            self.splice(Pos::new(line, idx), Pos::new(line, next), "");
+        } else if line < self.lines.len() - 1 {
+            // Join with the next line: remove the line break.
+            self.splice(Pos::new(line, idx), Pos::new(line + 1, 0), "");
         }
+        // (At the very end of the document nothing is deleted; the empty
+        // undo step is discarded.)
     }
 
     /// Delete an arbitrary region (used by e.g. Ctrl+Backspace: delete the
@@ -550,8 +780,17 @@ impl Editor {
             return false;
         }
         self.push_undo(Some("move_line"));
-        let line = self.lines.remove(old);
-        self.lines.insert(target as usize, line);
+        // Rewrite the block of lines between the old and the new place with
+        // the moved line rotated to its other end.
+        let (lo, hi) = (old.min(target as usize), old.max(target as usize));
+        let mut block: Vec<String> = self.lines[lo..=hi].to_vec();
+        if (target as usize) < old {
+            block.rotate_right(1);
+        } else {
+            block.rotate_left(1);
+        }
+        let block_end = Pos::new(hi, self.lines[hi].len());
+        self.splice(Pos::new(lo, 0), block_end, &block.join("\n"));
         self.cursor.line = target as usize;
         self.cursor.index = self.cursor.index.min(self.lines[target as usize].len());
 
@@ -567,7 +806,6 @@ impl Editor {
         } else if delta < 0 && target as usize <= a && a < old {
             self.anchor.line = a + 1;
         }
-        self.dirty = true;
         true
     }
 
@@ -607,11 +845,10 @@ impl Editor {
         }
         // Back to front, so earlier ranges keep their offsets.
         for &(line, start, end) in ranges.iter().rev() {
-            self.lines[line].replace_range(start..end, text);
+            self.splice(Pos::new(line, start), Pos::new(line, end), text);
         }
         self.cursor = Cursor::new(last_line, shifted_start as usize + text.len());
         self.anchor = self.cursor;
-        self.dirty = true;
         ranges.len()
     }
 
@@ -667,7 +904,7 @@ impl Editor {
             if self.lines[i].is_empty() {
                 continue; // don't create trailing whitespace on blank lines
             }
-            self.lines[i].insert_str(0, &unit);
+            self.splice(Pos::new(i, 0), Pos::new(i, 0), &unit);
             if self.cursor.line == i {
                 self.cursor.index += unit.len();
             }
@@ -675,7 +912,6 @@ impl Editor {
                 self.anchor.index += unit.len();
             }
         }
-        self.dirty = true;
     }
 
     /// Shift+Tab: remove one indentation level (a tab, or up to
@@ -699,7 +935,7 @@ impl Editor {
         self.push_undo(None);
         for i in range {
             let n = removal(&self.lines[i]);
-            self.lines[i].replace_range(..n, "");
+            self.splice(Pos::new(i, 0), Pos::new(i, n), "");
             if self.cursor.line == i {
                 self.cursor.index = self.cursor.index.saturating_sub(n);
             }
@@ -707,7 +943,6 @@ impl Editor {
                 self.anchor.index = self.anchor.index.saturating_sub(n);
             }
         }
-        self.dirty = true;
         true
     }
 
@@ -758,23 +993,10 @@ impl Editor {
         self.delete_selection();
 
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let idx = self.cursor.index.min(self.lines[self.cursor.line].len());
-        let tail = self.lines[self.cursor.line].split_off(idx);
-
-        let mut parts = text.split('\n');
-        // `split` always yields at least one piece.
-        self.lines[self.cursor.line].push_str(parts.next().unwrap_or(""));
-        let mut line = self.cursor.line;
-        for part in parts {
-            line += 1;
-            self.lines.insert(line, part.to_string());
-        }
-        let index = self.lines[line].len();
-        self.lines[line].push_str(&tail);
-
-        self.cursor = Cursor::new(line, index);
+        let at = Pos::from(self.cursor);
+        let end = self.splice(at, at, &text);
+        self.cursor = Cursor::new(end.line, end.index);
         self.anchor = self.cursor;
-        self.dirty = true;
     }
 
     /// Delete the selected region (if any). The selection is defined between
@@ -794,46 +1016,22 @@ impl Editor {
 
     /// Delete an explicit region, collapsing the selection to its start.
     fn delete_selection_between(&mut self, a: Cursor, b: Cursor) {
-        let (start, end) = if a < b { (a, b) } else { (b, a) };
-
-        // Clamp indices to the actual line lengths: a stale cursor (from a
-        // line move, undo, or a motion that landed past the end) must not
-        // panic the delete.
-        let start_line_len = self.lines[start.line].len();
-        let start_idx = start.index.min(start_line_len);
-        let end_line_len = self.lines[end.line].len();
-        let end_idx = end.index.min(end_line_len);
-
-        if start.line == end.line {
-            // Selection within a single line.
-            let line = &mut self.lines[start.line];
-            line.replace_range(start_idx..end_idx, "");
-        } else {
-            // Multi-line selection: join the lines.
-            let start_line = &self.lines[start.line];
-            let end_line = &self.lines[end.line];
-            let prefix = start_line[..start_idx].to_string();
-            let suffix = end_line[end_idx..].to_string();
-            let joined = format!("{}{}", prefix, suffix);
-
-            // Remove lines from start.line to end.line, then insert the joined line.
-            self.lines.drain(start.line..=end.line);
-            self.lines.insert(start.line, joined);
-        }
-
-        self.cursor = Cursor::new(start.line, start_idx);
+        // `splice` clamps stale positions and orders the two ends.
+        let (a, b) = (self.clamp(a.into()), self.clamp(b.into()));
+        let start = a.min(b);
+        self.splice(a, b, "");
+        self.cursor = Cursor::new(start.line, start.index);
         self.anchor = self.cursor;
-        self.dirty = true;
     }
 
     /// Move the cursor to a specific position. If `extend` is true, keep the
     /// anchor (extending the selection); otherwise, collapse the selection.
     #[allow(dead_code)]
     pub fn set_cursor(&mut self, line: usize, index: usize, extend: bool) {
+        self.cursor = Cursor::new(line, index);
         if !extend {
             self.anchor = self.cursor;
         }
-        self.cursor = Cursor::new(line, index);
     }
 }
 
@@ -1369,6 +1567,146 @@ mod tests {
             assert_ne!(e.lines(), &["hello world"], "op {op}");
             assert!(e.undo(), "op {op}");
             assert_eq!(e.lines(), &["hello world"], "op {op}");
+        }
+    }
+
+    #[test]
+    fn splice_records_what_changed() {
+        let mut e = Editor::new_empty();
+        e.paste("one\ntwo\nthree");
+        e.push_undo(None);
+        // Replace "ne\ntw" with a three-line text.
+        let end = e.splice(Pos::new(0, 1), Pos::new(1, 2), "A\nB\nC");
+        assert_eq!(e.lines(), &["oA", "B", "Co", "three"]);
+        assert_eq!(end, Pos::new(2, 1));
+        let edit = e.undo_stack.last().unwrap().edits.last().unwrap().clone();
+        assert_eq!(edit.start, Pos::new(0, 1));
+        assert_eq!(edit.old_end, Pos::new(1, 2));
+        assert_eq!(edit.new_end, Pos::new(2, 1));
+        assert_eq!(edit.removed, "ne\ntw");
+        assert_eq!(edit.inserted, "A\nB\nC");
+        // Reversed ends and stale (too large) indices are tolerated.
+        e.splice(Pos::new(3, 99), Pos::new(3, 2), "");
+        assert_eq!(e.lines(), &["oA", "B", "Co", "th"]);
+        // A splice that changes nothing records nothing.
+        let n = e.undo_stack.last().unwrap().edits.len();
+        e.splice(Pos::new(0, 0), Pos::new(0, 1), "o");
+        assert_eq!(e.undo_stack.last().unwrap().edits.len(), n);
+    }
+
+    #[test]
+    fn noop_steps_never_swallow_real_ones() {
+        // Backspace down to the start of the document, then once more: the
+        // extra no-op press must not cost the real deletions their undo.
+        let mut e = Editor::new_empty();
+        e.paste("ab");
+        for _ in 0..3 {
+            e.backspace();
+        }
+        assert_eq!(e.lines(), &[""]);
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["ab"]);
+        // Same at the end of the document with Delete.
+        let mut e = Editor::new_empty();
+        e.paste("ab");
+        e.cursor = Cursor::new(0, 0);
+        e.anchor = e.cursor;
+        for _ in 0..3 {
+            e.delete_forward();
+        }
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["ab"]);
+    }
+
+    /// A tiny deterministic random number generator for the test below.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n.max(1)
+        }
+    }
+
+    /// A random valid position: a line, and a char boundary within it.
+    fn random_cursor(e: &Editor, rng: &mut Rng) -> Cursor {
+        let line = rng.next(e.lines().len());
+        let boundaries: Vec<usize> = e.lines()[line]
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([e.lines()[line].len()])
+            .collect();
+        Cursor::new(line, boundaries[rng.next(boundaries.len())])
+    }
+
+    #[test]
+    fn random_edits_undo_back_to_the_start_and_redo_forward() {
+        for seed in 0..40u64 {
+            let mut rng = Rng(seed * 7919 + 1);
+            let mut e = Editor::new_empty();
+            e.paste("fn main() {\n    let x = \"héllo\";\n}\n\nlast — line");
+            e.undo_stack.clear();
+            let original = e.text();
+
+            for _ in 0..120 {
+                if rng.next(3) == 0 {
+                    e.cursor = random_cursor(&e, &mut rng);
+                    e.anchor = if rng.next(3) == 0 {
+                        random_cursor(&e, &mut rng)
+                    } else {
+                        e.cursor
+                    };
+                }
+                match rng.next(16) {
+                    0..=3 => e.type_text(["a", "é", "(", "\"", " ", "}", "[", "x"][rng.next(8)]),
+                    4 => e.insert_newline(),
+                    5 | 6 => e.backspace(),
+                    7 => e.delete_forward(),
+                    8 => e.paste(["p", "one\ntwo", "\n", "a\r\nb\n"][rng.next(4)]),
+                    9 => e.indent(),
+                    10 => {
+                        e.outdent();
+                    }
+                    11 => {
+                        e.move_line(if rng.next(2) == 0 { -1 } else { 1 });
+                    }
+                    12 => {
+                        e.cut();
+                    }
+                    13 => {
+                        let (a, b) = (random_cursor(&e, &mut rng), random_cursor(&e, &mut rng));
+                        e.delete_between(a, b);
+                    }
+                    14 => {
+                        e.undo();
+                    }
+                    _ => {
+                        e.redo();
+                    }
+                }
+                // The document always has at least one line, and the cursor
+                // and anchor always point into it.
+                assert!(!e.lines().is_empty(), "seed {seed}");
+                for c in [e.cursor, e.anchor] {
+                    assert!(c.line < e.lines().len(), "seed {seed}");
+                    assert!(e.lines()[c.line].is_char_boundary(c.index), "seed {seed}");
+                }
+            }
+
+            // Undo everything: back to the original text. Redo everything:
+            // forward to where we were.
+            let edited = e.text();
+            let mut steps = 0;
+            while e.undo() {
+                steps += 1;
+            }
+            assert_eq!(e.text(), original, "seed {seed}: undo did not restore");
+            for _ in 0..steps {
+                assert!(e.redo(), "seed {seed}");
+            }
+            assert_eq!(e.text(), edited, "seed {seed}: redo did not restore");
         }
     }
 }

@@ -24,8 +24,13 @@
 //! location, and `LayoutRun::highlight()` gives the selection rectangles.
 //!
 //! Syntax highlighting (see `highlight.rs`) parses the document with
-//! tree-sitter and feeds colored spans to cosmic-text via `set_rich_text`, so
-//! colors ride along with the normal shaping pipeline — no extra passes.
+//! tree-sitter and gives each line its colored spans, which become that
+//! line's cosmic-text attributes — colors ride along with the normal shaping
+//! pipeline, no extra passes.
+//!
+//! Edits are incremental end to end: the editor records every change, and
+//! the shaped buffer, the syntax tree and the language server each apply
+//! just those changes instead of starting over from the full text.
 
 mod app;
 mod command;

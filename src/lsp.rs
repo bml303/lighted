@@ -7,7 +7,8 @@
 //!   1. `initialize` / `initialized` handshake (done synchronously at spawn,
 //!      since the UI hasn't started yet),
 //!   2. `textDocument/didOpen` + `textDocument/didChange` notifications when
-//!      the user opens/edits a file (full-sync: we send the whole text),
+//!      the user opens/edits a file (edits go as changed ranges if the
+//!      server takes them, otherwise as the whole text),
 //!   3. `textDocument/publishDiagnostics` notifications flowing back, drained
 //!      by the UI on a wake-up event and rendered as underlines.
 //!
@@ -23,6 +24,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
+
+use crate::editor::Change;
 
 /// One diagnostic as published by the server, in editor coordinates.
 ///
@@ -49,6 +52,9 @@ pub struct LspClient {
     /// Sender kept alive so the reader thread's channel stays open.
     _tx: Sender<Value>,
     next_id: i64,
+    /// The server accepts edits as ranges (`TextDocumentSyncKind.Incremental`)
+    /// rather than needing the whole text after every change.
+    incremental_sync: bool,
 }
 
 impl LspClient {
@@ -75,6 +81,7 @@ impl LspClient {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             while let Some(msg) = read_message(&mut reader) {
+                trace("<-", &msg);
                 if tx_thread.send(msg).is_err() {
                     break; // UI went away
                 }
@@ -88,6 +95,7 @@ impl LspClient {
             rx,
             _tx: tx,
             next_id: 1,
+            incremental_sync: false,
         };
         client.initialize(root_uri).ok()?;
         Some(client)
@@ -107,7 +115,8 @@ impl LspClient {
                 }
             },
         });
-        self.request("initialize", params)?;
+        let result = self.request("initialize", params)?;
+        self.incremental_sync = wants_incremental_sync(&result);
         self.notify("initialized", json!({})).ok();
         Ok(())
     }
@@ -135,6 +144,26 @@ impl LspClient {
             json!({
                 "textDocument": { "uri": uri, "version": version },
                 "contentChanges": [{ "text": text }],
+            }),
+        )
+        .ok();
+    }
+
+    /// Whether the server takes `did_change_ranges` (otherwise it needs the
+    /// full text, via `did_change`).
+    pub fn incremental_sync(&self) -> bool {
+        self.incremental_sync
+    }
+
+    /// Incremental change notification: just the edits, oldest first. Only
+    /// for servers with `incremental_sync`. `version` must increase
+    /// monotonically.
+    pub fn did_change_ranges(&mut self, uri: &str, version: i64, changes: &[Change]) {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": version },
+                "contentChanges": content_changes(changes),
             }),
         )
         .ok();
@@ -185,12 +214,51 @@ impl LspClient {
 
     /// Frame + write one message.
     fn send(&mut self, msg: &Value) -> Result<(), String> {
+        trace("->", msg);
         let body = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
         write!(self.writer, "Content-Length: {}\r\n\r\n", body.len())
             .and_then(|_| self.writer.write_all(&body))
             .and_then(|_| self.writer.flush())
             .map_err(|e| e.to_string())
     }
+}
+
+/// With `LIGHTED_LSP_LOG` set, print the start of every message exchanged
+/// with the server to stderr — the first thing to look at when diagnostics
+/// don't show up.
+fn trace(direction: &str, msg: &Value) {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("LIGHTED_LSP_LOG").is_some());
+    if *ENABLED {
+        let text: String = msg.to_string().chars().take(240).collect();
+        eprintln!("lsp {direction} {text}");
+    }
+}
+
+/// Did the server's `initialize` result ask for incremental document sync?
+/// `textDocumentSync` is either the sync kind itself or an options object
+/// with a `change` field; kind 2 is "incremental".
+fn wants_incremental_sync(initialize_result: &Value) -> bool {
+    let sync = &initialize_result["capabilities"]["textDocumentSync"];
+    sync.as_i64().or_else(|| sync["change"].as_i64()) == Some(2)
+}
+
+/// Edits as the `contentChanges` of an incremental `didChange`: for each,
+/// the range it replaced — in the document as it was just before that edit,
+/// columns in UTF-16 code units — and the new text.
+fn content_changes(changes: &[Change]) -> Value {
+    changes
+        .iter()
+        .map(|change| {
+            json!({
+                "range": {
+                    "start": { "line": change.start.line, "character": change.start_utf16 },
+                    "end": { "line": change.old_end.line, "character": change.old_end_utf16 },
+                },
+                "text": change.inserted,
+            })
+        })
+        .collect()
 }
 
 impl Drop for LspClient {
@@ -251,17 +319,181 @@ pub fn parse_diagnostics(params: &Value) -> Vec<Diagnostic> {
 }
 
 /// Convert a filesystem path to a `file://` URI (LSP's document identifier).
+/// A relative path is taken from the current directory; symlinks are
+/// resolved when the file exists, so the same file always gets the same
+/// URI; bytes that may not appear in a URI path are percent-encoded.
 pub fn path_to_uri(path: &std::path::Path) -> String {
-    let absolute = std::path::PathBuf::from(format!("/{}", path.display()))
+    let absolute = path
         .canonicalize()
+        .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf());
-    format!("file://{}", absolute.display())
+    let mut uri = String::from("file://");
+    for &byte in absolute.to_string_lossy().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(byte as char);
+            }
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn sync_kind_is_read_from_either_form() {
+        let kind = |sync: Value| {
+            wants_incremental_sync(&json!({ "capabilities": { "textDocumentSync": sync } }))
+        };
+        assert!(kind(json!(2)));
+        assert!(kind(json!({ "openClose": true, "change": 2 })));
+        assert!(!kind(json!(1)));
+        assert!(!kind(json!({ "change": 1 })));
+        assert!(!kind(json!({ "openClose": true })));
+        assert!(!wants_incremental_sync(&json!({ "capabilities": {} })));
+    }
+
+    /// Applies `contentChanges` to a text the way a language server does.
+    fn apply_content_changes(text: &str, changes: &Value) -> String {
+        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+        // Byte index of a UTF-16 column.
+        let byte = |line: &str, character: usize| {
+            let mut units = 0;
+            for (i, ch) in line.char_indices() {
+                if units >= character {
+                    return i;
+                }
+                units += ch.len_utf16();
+            }
+            line.len()
+        };
+        for change in changes.as_array().unwrap() {
+            let at = |end: &str| {
+                let pos = &change["range"][end];
+                let line = pos["line"].as_u64().unwrap() as usize;
+                let character = pos["character"].as_u64().unwrap() as usize;
+                (line, byte(&lines[line], character))
+            };
+            let (start, end) = (at("start"), at("end"));
+            let merged = format!(
+                "{}{}{}",
+                &lines[start.0][..start.1],
+                change["text"].as_str().unwrap(),
+                &lines[end.0][end.1..]
+            );
+            lines.splice(start.0..=end.0, merged.split('\n').map(String::from));
+        }
+        lines.join("\n")
+    }
+
+    /// A server that applies our incremental changes must end up with the
+    /// editor's text — including past characters that take two UTF-16 units.
+    #[test]
+    fn content_changes_replay_to_the_same_text() {
+        let mut editor = crate::editor::Editor::new_empty();
+        editor.paste("fn main() {\n    let s = \"h\u{e9}llo \u{1f600} w\u{f6}rld\";\n}");
+        let before = editor.text();
+        let seen = editor.revision();
+
+        editor.set_cursor(1, editor.lines()[1].len() - 2, false);
+        editor.insert_text("!");
+        editor.insert_newline();
+        editor.set_cursor(0, 3, false);
+        editor.set_cursor(1, 8, true);
+        editor.paste("x\ny\u{1f600}z");
+        editor.backspace();
+        editor.undo();
+        editor.move_line(1);
+
+        let changes = content_changes(editor.changes_since(seen).unwrap());
+        assert!(changes.as_array().unwrap().len() >= 5);
+        assert_eq!(apply_content_changes(&before, &changes), editor.text());
+    }
+
+    /// Against the real thing: rust-analyzer must be on the PATH. Run with
+    /// `cargo test rust_analyzer -- --ignored`.
+    #[test]
+    #[ignore]
+    fn rust_analyzer_takes_incremental_changes() {
+        let root = path_to_uri(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+        let client = LspClient::spawn("rust-analyzer", &root, || {}).expect("rust-analyzer");
+        assert!(client.incremental_sync());
+    }
+
+    /// End to end against rust-analyzer: diagnostics must follow edits.
+    #[test]
+    #[ignore]
+    fn rust_analyzer_diagnostics_follow_edits() {
+        let dir = std::env::temp_dir().join(format!("lighted-lsp-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let file = dir.join("src/main.rs");
+        std::fs::write(&file, "fn main() {\n    let x = 1;\n}\n").unwrap();
+
+        let mut editor = crate::editor::Editor::load(Some(&file));
+        let uri = path_to_uri(&file);
+        let mut client =
+            LspClient::spawn("rust-analyzer", &path_to_uri(&dir), || {}).expect("rust-analyzer");
+        client.did_open(&uri, "rust", &editor.text());
+
+        // Wait for a publishDiagnostics for our file matching `want`.
+        let wait = |client: &mut LspClient, want: &dyn Fn(&[Diagnostic]) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
+                for msg in client.drain() {
+                    if msg["method"] == "textDocument/publishDiagnostics"
+                        && msg["params"]["uri"] == uri.as_str()
+                        && want(&parse_diagnostics(&msg["params"]))
+                    {
+                        return true;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        };
+
+        let seen = editor.revision();
+        editor.set_cursor(1, 13, false);
+        editor.backspace(); // drop the `;` digit -> "let x = ;"
+        client.did_change_ranges(&uri, 2, editor.changes_since(seen).unwrap());
+        assert!(
+            wait(&mut client, &|d| !d.is_empty()),
+            "no diagnostics after breaking"
+        );
+
+        let seen = editor.revision();
+        editor.undo();
+        client.did_change_ranges(&uri, 3, editor.changes_since(seen).unwrap());
+        assert!(
+            wait(&mut client, &|d| d.iter().all(|d| d.severity != 1)),
+            "error did not clear"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn uris_are_absolute_and_encoded() {
+        // A relative path (how `lighted src/main.rs` opens a file) must
+        // still give a full URI, or the server ignores the document.
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(
+            path_to_uri(std::path::Path::new("src/main.rs")),
+            format!("file://{}/src/main.rs", cwd.display())
+        );
+        assert_eq!(
+            path_to_uri(std::path::Path::new("/no such dir/a b#c.rs")),
+            "file:///no%20such%20dir/a%20b%23c.rs"
+        );
+    }
 
     #[test]
     fn reads_a_framed_message() {

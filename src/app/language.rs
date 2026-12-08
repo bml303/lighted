@@ -4,6 +4,19 @@
 use crate::app::Application;
 use crate::lsp;
 
+/// The workspace a language server should analyze for `file`: the nearest
+/// ancestor directory containing a `Cargo.toml`, or failing that the file's
+/// own directory. `file` may be relative (to the current directory); the
+/// result is absolute.
+fn workspace_root(file: &std::path::Path) -> std::path::PathBuf {
+    let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    let dir = file.parent().unwrap_or(&file);
+    dir.ancestors()
+        .find(|dir| dir.join("Cargo.toml").exists())
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
 impl Application {
     /// Which language server handles a file extension? For the spike: just
     /// Rust via rust-analyzer. (This map is where more servers plug in.)
@@ -39,16 +52,7 @@ impl Application {
             let Some(proxy) = self.lsp_wakeup.clone() else {
                 return; // window not up yet; try again on the next sync
             };
-            // rust-analyzer wants the workspace root; walk up to the nearest
-            // ancestor containing Cargo.toml (fallback: the file's folder).
-            let mut root = std::path::PathBuf::from(&source);
-            let mut root_uri = lsp::path_to_uri(std::path::Path::new(&source));
-            while root.pop() {
-                if root.join("Cargo.toml").exists() {
-                    root_uri = lsp::path_to_uri(&root);
-                    break;
-                }
-            }
+            let root_uri = lsp::path_to_uri(&workspace_root(std::path::Path::new(&source)));
             match lsp::LspClient::spawn(server, &root_uri, move || {
                 // Ignore send errors: the loop may be shutting down.
                 let _ = proxy.send_event(());
@@ -68,49 +72,58 @@ impl Application {
             if let (Some(client), Some(old_uri)) = (self.lsp.as_mut(), self.lsp_uri.take()) {
                 client.did_close(&old_uri);
             }
-            let text = self
+            let Some(editor) = self
                 .window_state
                 .as_ref()
                 .and_then(|s| self.editors.get(s.active))
-                .map(|e| e.text())
-                .unwrap_or_default();
+            else {
+                return;
+            };
             if let Some(client) = self.lsp.as_mut() {
-                client.did_open(&uri, language_id, &text);
+                client.did_open(&uri, language_id, &editor.text());
             }
+            self.lsp_revision = editor.revision();
             self.lsp_uri = Some(uri);
             self.doc_version = 1;
         }
     }
 
-    /// Notify the server that the active document changed (full sync).
+    /// Tell the server what changed in the active document since it last
+    /// heard: just the edits if the server takes them (and they are still
+    /// on record), otherwise the whole text. Does nothing when the text has
+    /// not changed, so it is safe to call after any key press.
     pub(crate) fn notify_doc_change(&mut self) {
         let Some(client) = self.lsp.as_mut() else {
             return;
         };
-        let Some(uri) = self.lsp_uri.clone() else {
+        let Some(uri) = self.lsp_uri.as_deref() else {
             return;
         };
         // Only forward edits while the active tab is the document the
         // server has open (guard against switching to an untitled tab).
-        let matches = self
+        let Some(editor) = self
             .window_state
             .as_ref()
             .and_then(|s| self.editors.get(s.active))
-            .and_then(|e| e.source.as_deref())
-            .is_some_and(|s| lsp::path_to_uri(std::path::Path::new(s)) == uri);
-        if !matches {
-            return;
-        }
-        let Some(text) = self
-            .window_state
-            .as_ref()
-            .and_then(|s| self.editors.get(s.active))
-            .map(|e| e.text())
+            .filter(|e| {
+                e.source
+                    .as_deref()
+                    .is_some_and(|s| lsp::path_to_uri(std::path::Path::new(s)) == uri)
+            })
         else {
             return;
         };
-        client.did_change(&uri, self.doc_version, &text);
+        if editor.revision() == self.lsp_revision {
+            return;
+        }
         self.doc_version += 1;
+        match editor.changes_since(self.lsp_revision) {
+            Some(changes) if client.incremental_sync() => {
+                client.did_change_ranges(uri, self.doc_version, changes);
+            }
+            _ => client.did_change(uri, self.doc_version, &editor.text()),
+        }
+        self.lsp_revision = editor.revision();
     }
 
     /// Drain everything the server sent (woken by `user_event`). Applies
@@ -145,5 +158,27 @@ impl Application {
         if redraw && let Some(state) = self.window_state.as_mut() {
             state.window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_root_is_found_from_a_relative_path() {
+        // Tests run in the package directory, like `lighted src/main.rs`.
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(workspace_root(std::path::Path::new("src/main.rs")), here);
+        assert_eq!(
+            workspace_root(std::path::Path::new("src/view/mod.rs")),
+            here
+        );
+        assert_eq!(workspace_root(&here.join("src/app/mod.rs")), here);
+        // No Cargo.toml above: the file's own directory.
+        assert_eq!(
+            workspace_root(std::path::Path::new("/nonexistent-dir/x.rs")),
+            std::path::Path::new("/nonexistent-dir")
+        );
     }
 }

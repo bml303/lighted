@@ -9,23 +9,26 @@
 //! shows editor `i`. The functions here are the only ones that add or remove
 //! views, and `app::tabs` calls them wherever it adds or removes an editor.
 
-use glyphon::cosmic_text::{AttrsList, BufferLine, LineEnding};
+use glyphon::cosmic_text::{BufferLine, LineEnding};
 use glyphon::{Buffer, Metrics, Shaping};
 
-use crate::editor::Editor;
+use crate::editor::{Change, Editor, line_change};
 use crate::git;
 use crate::highlight::Highlighter;
 use crate::theme::Theme;
 use crate::view::WindowState;
 use crate::view::layout::{LINE_NUMBER_GAP, LINE_NUMBER_MIN_DIGITS};
-use crate::view::style::{base_attrs, rich_text};
+use crate::view::style::line_attrs;
 
 pub(crate) struct DocView {
     /// The document's shaped text. Also owns the scroll position.
     pub(crate) text_buffer: Buffer,
-    /// Syntax highlighter (tree-sitter) for the document's language.
-    /// Re-parses the document on each text sync.
+    /// Syntax highlighter (tree-sitter) for the document's language. Holds
+    /// the syntax tree, which is updated edit by edit.
     pub(crate) highlighter: Highlighter,
+    /// The revision of the editor's text that `text_buffer` and
+    /// `highlighter` show (see `Editor::revision`).
+    pub(crate) revision: u64,
     /// 0-based line indices that differ from HEAD, for the change gutter.
     /// Recomputed on tab switch and after save.
     pub(crate) gutter_lines: Vec<usize>,
@@ -64,39 +67,88 @@ pub(crate) fn changed_lines(editor: &Editor) -> Vec<usize> {
     git::changed_lines(&root, &rel.to_string_lossy())
 }
 
-/// Replace `buffer`'s contents with `editor`'s text, highlighted. Afterwards
-/// the buffer has exactly one line per editor line, so every editor cursor
-/// is a valid buffer cursor.
+/// One document line as a cosmic-text line.
+fn buffer_line(text: &str, highlighter: &Highlighter, row: usize, theme: &Theme) -> BufferLine {
+    BufferLine::new(
+        text,
+        LineEnding::default(),
+        line_attrs(highlighter.line(row), theme),
+        Shaping::Advanced,
+    )
+}
+
+/// Make sure `buffer` notices that its lines were changed directly: it
+/// only looks at them again once one of its own setters has run, so the
+/// scroll position is set away and back.
+fn mark_changed(buffer: &mut Buffer) {
+    let scroll = buffer.scroll();
+    let mut nudged = scroll;
+    nudged.horizontal += 1.0;
+    buffer.set_scroll(nudged);
+    buffer.set_scroll(scroll);
+}
+
+/// Replace `buffer`'s contents with `editor`'s text, highlighted from
+/// scratch. Afterwards the buffer has exactly one line per editor line, so
+/// every editor cursor is a valid buffer cursor. The scroll position stays.
 ///
-/// That needs one correction: cosmic-text drops a trailing empty line (text
-/// ending in a line break yields no final empty paragraph), so a document
-/// whose last line is empty would come out one line short — and a cursor on
-/// that line would panic in `shape_until_cursor`. The missing line is added
-/// back here.
+/// The lines are built here rather than by `Buffer::set_text`, which would
+/// drop a trailing empty line (text ending in a line break yields no final
+/// empty paragraph there) — and a cursor on that line would then panic in
+/// `shape_until_cursor`.
 pub(crate) fn set_document_text(
     buffer: &mut Buffer,
     highlighter: &mut Highlighter,
     editor: &Editor,
     theme: &Theme,
 ) {
-    let text = editor.text();
-    let spans = highlighter.highlight(&text);
-    let base = base_attrs(theme);
-    buffer.set_rich_text(
-        rich_text(&text, spans, theme),
-        &base,
-        Shaping::Advanced,
-        None,
+    highlighter.reset(editor.lines());
+    buffer.lines = editor
+        .lines()
+        .iter()
+        .enumerate()
+        .map(|(row, text)| buffer_line(text, highlighter, row, theme))
+        .collect();
+    mark_changed(buffer);
+}
+
+/// Bring `buffer` and `highlighter` up to date after `changes`, which must
+/// be everything that happened to `editor`'s text since they were last in
+/// step with it. Only the lines that were edited, or whose colors changed,
+/// are touched: every other line keeps its shaping and layout.
+pub(crate) fn update_document_text(
+    buffer: &mut Buffer,
+    highlighter: &mut Highlighter,
+    editor: &Editor,
+    theme: &Theme,
+    changes: &[Change],
+) {
+    let Some(edited) = line_change(changes) else {
+        return;
+    };
+    let lines = editor.lines();
+    let rows = highlighter.update(changes, lines);
+
+    // Make the buffer the right length first, adding or dropping lines at
+    // the end of the edited range so the lines after it keep their caches…
+    let (old_len, new_len) = (edited.old_end - edited.first, edited.new_end - edited.first);
+    let keep = edited.first + old_len.min(new_len);
+    buffer.lines.splice(
+        keep..edited.old_end,
+        (keep..edited.new_end).map(|row| buffer_line(&lines[row], highlighter, row, theme)),
     );
-    while buffer.lines.len() < editor.lines().len() {
-        buffer.lines.push(BufferLine::new(
-            "",
+    debug_assert_eq!(buffer.lines.len(), lines.len());
+
+    // …then refresh every line that may look different. `set_text` leaves a
+    // line alone when neither its text nor its colors changed.
+    for row in rows.into_iter().flatten() {
+        buffer.lines[row].set_text(
+            &lines[row],
             LineEnding::default(),
-            AttrsList::new(&base),
-            Shaping::Advanced,
-        ));
+            line_attrs(highlighter.line(row), theme),
+        );
     }
-    debug_assert_eq!(buffer.lines.len(), editor.lines().len());
+    mark_changed(buffer);
 }
 
 impl WindowState {
@@ -121,6 +173,7 @@ impl WindowState {
         DocView {
             text_buffer,
             highlighter,
+            revision: editor.revision(),
             gutter_lines: changed_lines(editor),
             wheel_accum: 0.0,
             max_scroll: 0,
@@ -154,24 +207,41 @@ impl WindowState {
     /// position is kept.
     pub(crate) fn rehighlight_view(&mut self, idx: usize, editor: &Editor) {
         self.views[idx].highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);
-        self.sync_view_text(idx, editor);
+        self.resync_view_text(idx, editor, true);
         self.views[idx].gutter_lines = changed_lines(editor);
     }
 
-    /// Push `editor`'s current text into view `idx` (re-highlighting it),
-    /// keeping the scroll position: `set_rich_text` resets the buffer's
-    /// scroll to the top, so it is saved and restored around the call —
-    /// otherwise every keystroke would snap the view back to line 1.
+    /// Bring view `idx` up to date with `editor`'s text, by applying the
+    /// changes made since the view last saw it. Costs nothing when there
+    /// are none.
     pub(crate) fn sync_view_text(&mut self, idx: usize, editor: &Editor) {
+        self.resync_view_text(idx, editor, false);
+    }
+
+    /// `sync_view_text`, or with `from_scratch` a full rebuild. A rebuild
+    /// also happens when the editor no longer has the changes on record.
+    fn resync_view_text(&mut self, idx: usize, editor: &Editor, from_scratch: bool) {
         let view = &mut self.views[idx];
-        let scroll = view.text_buffer.scroll();
-        set_document_text(
-            &mut view.text_buffer,
-            &mut view.highlighter,
-            editor,
-            &self.theme,
-        );
-        view.text_buffer.set_scroll(scroll);
+        let changes = editor
+            .changes_since(view.revision)
+            .filter(|_| !from_scratch);
+        match changes {
+            Some([]) => return,
+            Some(changes) => update_document_text(
+                &mut view.text_buffer,
+                &mut view.highlighter,
+                editor,
+                &self.theme,
+                changes,
+            ),
+            None => set_document_text(
+                &mut view.text_buffer,
+                &mut view.highlighter,
+                editor,
+                &self.theme,
+            ),
+        }
+        view.revision = editor.revision();
         view.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
         self.update_scroll_range(idx);
@@ -219,5 +289,118 @@ mod tests {
         assert_eq!(buffer_lines(None, ""), 1);
         assert_eq!(buffer_lines(Some("x.rs"), "fn a() {}\n    let x = 1;"), 2);
         assert_eq!(buffer_lines(None, "a\n\nb"), 3);
+    }
+
+    /// Whatever was edited, updating a buffer change by change must leave
+    /// the same lines — text and colors — as building it from scratch.
+    #[test]
+    fn incremental_updates_match_a_rebuilt_buffer() {
+        let theme = Theme::default();
+        let mut font_system = FontSystem::new();
+        let mut editor = Editor::new_empty();
+        editor.paste("fn main() {\n    let s = \"hi\";\n    // done\n}\n");
+        editor.source = Some("x.rs".into());
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(Some(400.0), Some(60.0));
+        let mut highlighter = Highlighter::new(editor.source.as_deref(), &theme);
+        set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+        buffer.shape_until_scroll(&mut font_system, false);
+
+        let edits: [&dyn Fn(&mut Editor); 9] = [
+            &|e| e.type_text("/*"),
+            &|e| e.insert_newline(),
+            &|e| e.paste("fn two() {}\n\nfn three() {}\n"),
+            &|e| {
+                e.undo();
+            },
+            &|e| e.backspace(),
+            &|e| {
+                e.set_cursor(1, 0, false);
+                e.set_cursor(3, 2, true);
+                e.backspace();
+            },
+            &|e| {
+                e.move_line(1);
+            },
+            &|e| {
+                e.select_all();
+                e.indent();
+            },
+            &|e| {
+                // Delete a whole line that equals its neighbour.
+                e.select_all();
+                e.paste("same\nsame\nsame");
+                e.set_cursor(1, 0, false);
+                e.set_cursor(2, 0, true);
+                e.backspace();
+            },
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let seen = editor.revision();
+            edit(&mut editor);
+            let changes = editor.changes_since(seen).unwrap();
+            update_document_text(&mut buffer, &mut highlighter, &editor, &theme, changes);
+            // Must not panic, wherever the cursor ended up.
+            let cursor = Cursor::new(editor.cursor.line, editor.cursor.index);
+            buffer.shape_until_cursor(&mut font_system, cursor, false);
+
+            let mut fresh = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+            let mut fresh_highlighter = Highlighter::new(editor.source.as_deref(), &theme);
+            set_document_text(&mut fresh, &mut fresh_highlighter, &editor, &theme);
+            assert_eq!(buffer.lines.len(), fresh.lines.len(), "edit {i}");
+            for (row, (line, expected)) in buffer.lines.iter().zip(&fresh.lines).enumerate() {
+                assert_eq!(line.text(), expected.text(), "edit {i} row {row}");
+                assert!(
+                    line.attrs_list() == expected.attrs_list(),
+                    "edit {i} row {row}: colors differ"
+                );
+            }
+        }
+    }
+
+    /// Not a correctness test: prints what a keystroke costs on a large
+    /// document, rebuilt from scratch and updated in place. Run with
+    /// `cargo test --release sync_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn sync_timing() {
+        let theme = Theme::default();
+        let source = include_str!("mod.rs");
+        let mut editor = Editor::new_empty();
+        // ~20k lines of Rust.
+        let copies = 20_000 / source.lines().count() + 1;
+        editor.paste(&source.repeat(copies));
+        editor.source = Some("big.rs".into());
+        editor.set_cursor(editor.lines().len() / 2, 0, false);
+        let mut font_system = FontSystem::new();
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(Some(900.0), Some(600.0));
+        let mut highlighter = Highlighter::new(editor.source.as_deref(), &theme);
+        set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+        buffer.shape_until_scroll(&mut font_system, false);
+        let rounds = 20;
+
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            editor.type_text("x");
+            set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+            buffer.shape_until_scroll(&mut font_system, false);
+        }
+        let full = start.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
+
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            let seen = editor.revision();
+            editor.type_text("x");
+            let changes = editor.changes_since(seen).unwrap();
+            update_document_text(&mut buffer, &mut highlighter, &editor, &theme, changes);
+            buffer.shape_until_scroll(&mut font_system, false);
+        }
+        let incremental = start.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
+
+        println!(
+            "{} lines, per keystroke: {full:.2} ms from scratch, {incremental:.3} ms incremental",
+            editor.lines().len(),
+        );
     }
 }
