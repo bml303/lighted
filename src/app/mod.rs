@@ -11,6 +11,7 @@ mod language;
 mod palette;
 mod search;
 mod tabs;
+mod watch;
 
 use std::sync::Arc;
 
@@ -68,6 +69,9 @@ pub(crate) struct Application {
     lsp_uri: Option<String>,
     /// Document version counter for didChange (must increase monotonically).
     doc_version: i64,
+    /// Watches the open files' directories for changes by other programs
+    /// (see `app::watch`). `None` if the platform offers no notification.
+    watcher: Option<watch::FileWatcher>,
     /// The revision of that document's text the server has (see
     /// `Editor::revision`).
     lsp_revision: u64,
@@ -112,6 +116,16 @@ impl Application {
         initial_root: Option<std::path::PathBuf>,
     ) -> Self {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
+        let watcher = {
+            let proxy = wakeup.clone();
+            watch::FileWatcher::new(move || {
+                // Ignore send errors: the loop may be shutting down.
+                let _ = proxy.send_event(());
+            })
+        };
+        if watcher.is_none() {
+            eprintln!("lighted: file watching unavailable; outside changes won't be noticed");
+        }
         Self {
             theme,
             editors: vec![editor],
@@ -119,6 +133,7 @@ impl Application {
             lsp: None,
             lsp_uri: None,
             doc_version: 1,
+            watcher,
             lsp_revision: 0,
             lsp_wakeup: Some(wakeup),
             clipboard: None,
@@ -177,6 +192,7 @@ impl winit::application::ApplicationHandler for Application {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         self.drain_dialogs();
         self.drain_lsp();
+        self.drain_watcher();
     }
 
     /// Runs after each batch of events: the one place the app exits, once
@@ -187,6 +203,8 @@ impl winit::application::ApplicationHandler for Application {
         if self.should_quit {
             event_loop.exit();
         }
+        // Tabs or the file tree's folder may have changed.
+        self.sync_watches();
     }
 
     fn window_event(

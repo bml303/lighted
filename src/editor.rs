@@ -169,6 +169,28 @@ pub struct Editor {
     /// The most recent changes, oldest first — the ones leading up to
     /// `revision`. See `changes_since`.
     changes: Vec<Change>,
+
+    /// A hash of the file's content as last read or written by us (`None`
+    /// before either). Tells an outside change to the file from our own
+    /// save — see `disk_changed`.
+    disk_hash: Option<u64>,
+}
+
+/// File content as document lines: one entry per line, without line
+/// breaks; never empty.
+fn split_lines(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        vec![String::new()]
+    } else {
+        text.lines().map(String::from).collect()
+    }
+}
+
+fn content_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// How many recent changes are kept for `Editor::changes_since`. A consumer
@@ -214,11 +236,9 @@ impl Editor {
             ),
         };
 
-        let lines: Vec<String> = if text.is_empty() {
-            vec![String::new()]
-        } else {
-            text.lines().map(String::from).collect()
-        };
+        let lines = split_lines(&text);
+        // Only a real file has content on disk to compare against later.
+        let disk_hash = source.as_ref().map(|_| content_hash(&text));
 
         Self {
             lines,
@@ -232,6 +252,7 @@ impl Editor {
             redo_stack: Vec::new(),
             revision: 0,
             changes: Vec::new(),
+            disk_hash,
         }
     }
 
@@ -249,6 +270,7 @@ impl Editor {
             redo_stack: Vec::new(),
             revision: 0,
             changes: Vec::new(),
+            disk_hash: None,
         }
     }
 
@@ -305,10 +327,79 @@ impl Editor {
         if !text.is_empty() {
             text.push('\n');
         }
-        fs::write(path, text)?;
+        fs::write(path, &text)?;
+        self.disk_hash = Some(content_hash(&text));
         self.source = Some(path.display().to_string());
         self.dirty = false;
         Ok(())
+    }
+
+    /// `text` was just read from the document's file: is it different from
+    /// what we last read or wrote there? Remembers `text` as the file's
+    /// content either way, so each outside change is reported once.
+    pub fn disk_changed(&mut self, text: &str) -> bool {
+        let hash = Some(content_hash(text));
+        let changed = self.disk_hash != hash;
+        self.disk_hash = hash;
+        changed
+    }
+
+    /// Make the document's text that of `text` (its file's new content),
+    /// as one undoable step, and mark it saved. Only the lines that differ
+    /// are replaced. The cursor stays where it was, as far as the new text
+    /// allows. Returns false if the text was already the same.
+    pub fn reload(&mut self, text: &str) -> bool {
+        let new = split_lines(text);
+        let old = &self.lines;
+        let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        if same_start == old.len() && same_start == new.len() {
+            self.dirty = false;
+            return false;
+        }
+        let same_end = old[same_start..]
+            .iter()
+            .rev()
+            .zip(new[same_start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let (old_end, new_end) = (old.len() - same_end, new.len() - same_end);
+        let inserted = new[same_start..new_end].join("\n");
+        let end_of = |line: usize| Pos::new(line, old[line].len());
+
+        // Lines `same_start..old_end` become `inserted`. A range of whole
+        // lines has to take one line break with it, or leave one behind.
+        let (from, to, replacement) = if same_start < old_end && same_start < new_end {
+            (Pos::new(same_start, 0), end_of(old_end - 1), inserted)
+        } else if same_start < old_end {
+            // Lines removed: along with the break after them, or — at the
+            // end of the document — the one before.
+            if old_end < old.len() {
+                (Pos::new(same_start, 0), Pos::new(old_end, 0), inserted)
+            } else {
+                (end_of(same_start - 1), end_of(old_end - 1), inserted)
+            }
+        } else if same_start < old.len() {
+            // Lines added before an existing line.
+            let at = Pos::new(same_start, 0);
+            (at, at, inserted + "\n")
+        } else {
+            // Lines added at the end of the document.
+            let at = end_of(old.len() - 1);
+            (at, at, format!("\n{inserted}"))
+        };
+
+        self.push_undo(None);
+        self.splice(from, to, &replacement);
+        debug_assert_eq!(self.lines, new);
+        let at = self.clamp(Pos::from(self.cursor));
+        let mut index = at.index;
+        while !self.lines[at.line].is_char_boundary(index) {
+            index -= 1;
+        }
+        self.cursor = Cursor::new(at.line, index);
+        self.anchor = self.cursor;
+        self.dirty = false;
+        true
     }
 
     // --- undo / redo ----------------------------------------------------------
@@ -1568,6 +1659,62 @@ mod tests {
             assert!(e.undo(), "op {op}");
             assert_eq!(e.lines(), &["hello world"], "op {op}");
         }
+    }
+
+    #[test]
+    fn reload_replaces_only_what_differs_and_can_be_undone() {
+        let cases = [
+            ("a\nb\nc", "a\nB\nc"),
+            ("a\nb\nc", "a\nc"),
+            ("a\nb\nc", "a\nb"),
+            ("a\nb\nc", "b\nc"),
+            ("a\nb\nc", "a\nb\nc\nd\ne"),
+            ("a\nb\nc", "x\ny\na\nb\nc"),
+            ("a\nb\nc", "a\nx\ny\nb\nc"),
+            ("a\nb\nc", "x"),
+            ("a\nb\nc", ""),
+            ("", "a\nb"),
+            ("a\na\na", "a\na"),
+            ("a\na", "a\na\na"),
+            ("a\nb\nc", "c\nb\na"),
+        ];
+        for (before, after) in cases {
+            let mut e = Editor::new_empty();
+            e.paste(before);
+            let old = e.lines().to_vec();
+            let seen = e.revision();
+            assert!(e.reload(after), "{before:?} -> {after:?}");
+            assert_eq!(e.lines(), split_lines(after), "{before:?} -> {after:?}");
+            assert!(!e.dirty);
+            assert!(e.cursor.line < e.lines().len());
+            assert!(e.cursor.index <= e.lines()[e.cursor.line].len());
+            // One change, so the views can follow it incrementally.
+            assert_eq!(e.changes_since(seen).unwrap().len(), 1);
+            assert!(e.undo());
+            assert_eq!(e.lines(), old, "undo of {before:?} -> {after:?}");
+        }
+        // The same text (with or without a final newline) is not a change.
+        let mut e = Editor::new_empty();
+        e.paste("a\nb");
+        assert!(!e.reload("a\nb\n"));
+        assert!(!e.dirty);
+    }
+
+    #[test]
+    fn only_outside_changes_to_the_file_count_as_changed() {
+        let path = std::env::temp_dir().join(format!("lighted-disk-{}.txt", std::process::id()));
+        std::fs::write(&path, "one\n").unwrap();
+        let mut e = Editor::load(Some(&path));
+        // What we loaded, and what we saved ourselves, is not news.
+        assert!(!e.disk_changed("one\n"));
+        e.paste("zero ");
+        e.save_to(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(!e.disk_changed(&saved));
+        // Someone else's content is — once.
+        assert!(e.disk_changed("two\n"));
+        assert!(!e.disk_changed("two\n"));
     }
 
     #[test]

@@ -18,6 +18,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 | Cursor + selection | batched wgpu vertex buffer     | solid rectangles (non-text geometry) |
 | Clipboard          | `arboard`                      | system copy / cut / paste |
 | File dialogs       | `rfd`                          | native open / save dialogs (XDG portal) |
+| File watching      | `notify`                       | inotify etc.: changes by other programs |
 
 `glyphon` does the heavy lifting (shape → rasterize → atlas → one instanced draw
 call). The cursor and selection highlights are drawn with a dedicated pipeline
@@ -75,6 +76,9 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Go to file:**
 - **Ctrl+P** — list the project's files: type to filter (fuzzy; `vmod` finds `src/view/mod.rs`, and a `/` in the query matches across directories), **↑/↓** to select, **Enter** to open, **Esc** to close. The project is the git repository the file tree's folder belongs to — tracked files plus untracked ones that are not ignored — or, outside a repository, the folder itself without hidden and build directories.
 
+**Changes by other programs:**
+- A file that changes on disk while it is open is reloaded automatically (as one undo step, so **Ctrl+Z** brings the previous text back). If the document has unsaved changes it is left alone, and the status bar says the file changed. The file tree follows files being added to or removed from its folder.
+
 **Find in files:**
 - **Ctrl+Shift+F** — search the project's files (the same set **Ctrl+P** lists; files over 1 MB and binary files are skipped). Results update as you type, one row per matching line (`path:line: text`, at most 500); **↑/↓** to select, **Enter** to open the file with the match selected, **Esc** to close. Matching is smart-case, as in **Ctrl+F**. A selection within one line becomes the query. Open documents are searched as they are in their tabs, unsaved changes included.
 
@@ -126,6 +130,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
+  - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
   - `language.rs` — starting the language server and keeping it in sync.
@@ -268,7 +273,9 @@ Phase 3 is delivered in sub-phases:
   the project's files, sharing the command palette's overlay.
 - ~~**Phase 7b — find in files**~~ ✅ done: `Ctrl+Shift+F` project-wide
   search in the same overlay, results as you type.
-- **Next:** Zed/VSCode features — file watching, more
+- ~~**Phase 7c — file watching**~~ ✅ done: documents reload when their
+  file changes on disk; the file tree follows its folder.
+- **Next:** Zed/VSCode features — more
   languages, LSP completion / hover / go-to-definition, multiple cursors,
   split panes, settings.
 - **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,
