@@ -479,6 +479,46 @@ impl Application {
         state.window.request_redraw();
     }
 
+    /// Ctrl+Z: undo the last change in the active document.
+    fn undo_active(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        if !self.editors[active].undo() {
+            return;
+        }
+        self.sync_active_after_undo_redo();
+    }
+
+    /// Ctrl+Shift+Z / Ctrl+Y: redo.
+    fn redo_active(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        if !self.editors[active].redo() {
+            return;
+        }
+        self.sync_active_after_undo_redo();
+    }
+
+    /// Bookkeeping after undo/redo: the document text changed wholesale, so
+    /// re-sync the shaped buffer, tabs, gutter, title and the language server.
+    fn sync_active_after_undo_redo(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let editor = &self.editors[active];
+        state.sync_text_buffer(editor);
+        state.rebuild_tabs(&self.editors);
+        state.update_gutter(editor);
+        state.update_title(editor);
+        state.window.request_redraw();
+        self.notify_doc_change();
+    }
+
     /// Ctrl+Backspace: delete the word left of the cursor (VSCode binding).
     fn delete_word_left(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
@@ -720,6 +760,9 @@ impl Application {
                 KeyCode::KeyB => self.toggle_sidebar(),
                 KeyCode::KeyS => self.save_active(),
                 KeyCode::KeyA => self.select_all(),
+                KeyCode::KeyZ if shift => self.redo_active(),
+                KeyCode::KeyZ => self.undo_active(),
+                KeyCode::KeyY => self.redo_active(),
                 KeyCode::Backspace => self.delete_word_left(),
                 // Word / document motions need the text layout: they run
                 // through the shaped buffer, so they live in helpers below.
@@ -1730,26 +1773,21 @@ impl WindowState {
         let extend = modifiers.shift_key();
         let alt = modifiers.alt_key();
 
+        // Specific keys first: on X11 winit reports `text: Some(...)` even for
+        // Backspace/Delete (raw keysym -> utf8 can yield a space or similar),
+        // so the generic text arm must not shadow these.
         match key {
-            // Printable text -> insert it (replaces any selection, VSCode-style).
-            _ if text.is_some() => {
-                if let Some(s) = text {
-                    editor.insert_text(&s);
-                }
-                true
-            }
-
             KeyCode::Enter => {
                 editor.insert_newline();
-                true
+                return true;
             }
             KeyCode::Backspace => {
                 editor.backspace();
-                true
+                return true;
             }
             KeyCode::Delete => {
                 editor.delete_forward();
-                true
+                return true;
             }
 
             // VSCode-compatible editing shortcuts that don't need the buffer
@@ -1757,14 +1795,23 @@ impl WindowState {
             // Alt+Up/Down: move the current line (VSCode binding).
             KeyCode::ArrowUp if alt => {
                 editor.move_line(-1);
-                true
+                return true;
             }
             KeyCode::ArrowDown if alt => {
                 editor.move_line(1);
-                true
+                return true;
             }
+            _ => {}
+        }
 
-            // Movement keys map to cosmic-text Motion via cursor_motion.
+        // Printable text -> insert it (replaces any selection, VSCode-style).
+        if let Some(s) = text {
+            editor.insert_text(&s);
+            return true;
+        }
+
+        // Movement keys map to cosmic-text Motion via cursor_motion.
+        match key {
             KeyCode::ArrowLeft => self.motion(editor, glyphon::cosmic_text::Motion::Left, extend),
             KeyCode::ArrowRight => self.motion(editor, glyphon::cosmic_text::Motion::Right, extend),
             KeyCode::ArrowUp => self.motion(editor, glyphon::cosmic_text::Motion::Up, extend),
@@ -1775,7 +1822,6 @@ impl WindowState {
             KeyCode::PageDown => {
                 self.motion(editor, glyphon::cosmic_text::Motion::PageDown, extend)
             }
-
             _ => false,
         }
     }

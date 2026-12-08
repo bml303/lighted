@@ -1,4 +1,4 @@
-//! Editor state: a text buffer, a cursor, and a selection anchor.
+//! Editor state: a text buffer, a cursor, a selection anchor, and an undo stack.
 //!
 //! This is the source of truth for the document. The cosmic-text `Buffer`
 //! in `WindowState` is a *rendering* mirror that gets synced from this model
@@ -10,6 +10,19 @@ use glyphon::Cursor;
 
 /// Padding around the text area, in physical pixels.
 pub const PADDING: f32 = 16.0;
+
+/// One undoable step: the full document state before a change, plus a
+/// label describing what the step did (used to coalesce consecutive
+/// typing into a single undo entry).
+#[derive(Clone, Debug)]
+struct UndoEntry {
+    lines: Vec<String>,
+    cursor: Cursor,
+    anchor: Cursor,
+    /// `Some(label)` for text-insertion steps; consecutive inserts with the
+    /// same label coalesce into one undo entry (VSCode behavior).
+    label: Option<&'static str>,
+}
 
 /// A simple text editor: lines of text, a cursor, and an optional selection.
 pub struct Editor {
@@ -38,7 +51,18 @@ pub struct Editor {
 
     /// The line height in pixels, used for rendering.
     pub line_height: f32,
+
+    /// Undo history: snapshots of the state *before* each change, oldest
+    /// first. Capped so long editing sessions don't grow without bound.
+    undo_stack: Vec<UndoEntry>,
+
+    /// Redo history: snapshots to restore on redo, newest first. Cleared
+    /// whenever a new change is made.
+    redo_stack: Vec<UndoEntry>,
 }
+
+/// Maximum number of undo entries kept per document.
+const UNDO_LIMIT: usize = 500;
 
 impl Editor {
     /// Load a file or create an empty editor with a welcome message.
@@ -80,6 +104,8 @@ impl Editor {
             diagnostics: Vec::new(),
             font_size: 16.0,
             line_height: 20.0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -94,6 +120,8 @@ impl Editor {
             diagnostics: Vec::new(),
             font_size: 16.0,
             line_height: 20.0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -128,6 +156,76 @@ impl Editor {
         self.lines.join("\n")
     }
 
+    // --- undo / redo ----------------------------------------------------------
+
+    /// Snapshot the current state onto the undo stack before a mutation.
+    /// Consecutive snapshots with the same `label` coalesce into one undo
+    /// entry (so typing "hello" is a single Ctrl+Z step, like VSCode).
+    fn push_undo(&mut self, label: Option<&'static str>) {
+        // Any new change invalidates the redo stack.
+        self.redo_stack.clear();
+
+        // Coalesce consecutive same-label steps: typing "hello world" is one
+        // Ctrl+Z step. The check is "the last entry has this label" — the
+        // snapshot it holds is the state before the *first* insert of the
+        // group, which is exactly what we want to restore.
+        let coalesce = match label {
+            Some(l) => self.undo_stack.last().is_some_and(|e| e.label == Some(l)),
+            None => false,
+        };
+        if coalesce {
+            return; // keep the older snapshot; the group stays one step
+        }
+
+        self.undo_stack.push(UndoEntry {
+            lines: self.lines.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+            label,
+        });
+        if self.undo_stack.len() > UNDO_LIMIT {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    /// Undo the last change (Ctrl+Z). Returns false if there's nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        let Some(entry) = self.undo_stack.pop() else {
+            return false;
+        };
+        // Current state becomes redoable.
+        self.redo_stack.push(UndoEntry {
+            lines: self.lines.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+            label: entry.label,
+        });
+        self.lines = entry.lines;
+        self.cursor = entry.cursor;
+        self.anchor = entry.anchor;
+        self.dirty = true;
+        true
+    }
+
+    /// Redo the last undone change (Ctrl+Shift+Z / Ctrl+Y). Returns false if
+    /// there's nothing to redo.
+    pub fn redo(&mut self) -> bool {
+        let Some(entry) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(UndoEntry {
+            lines: self.lines.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+            label: entry.label,
+        });
+        self.lines = entry.lines;
+        self.cursor = entry.cursor;
+        self.anchor = entry.anchor;
+        self.dirty = true;
+        true
+    }
+
     /// Insert a string at the cursor, replacing an active selection first
     /// (VSCode behavior: typing over a selection replaces it).
     pub fn insert_text(&mut self, text: &str) {
@@ -135,6 +233,9 @@ impl Editor {
         if self.has_selection() {
             self.delete_selection();
         }
+
+        // Snapshot before mutating; consecutive printable inserts coalesce.
+        self.push_undo(Some("insert"));
 
         let line = &mut self.lines[self.cursor.line];
         let idx = self.cursor.index;
@@ -152,6 +253,8 @@ impl Editor {
         if self.has_selection() {
             self.delete_selection();
         }
+
+        self.push_undo(Some("newline"));
 
         let idx = self.cursor.index;
         let line = self.lines.remove(self.cursor.line);
@@ -177,6 +280,8 @@ impl Editor {
         // No selection: collapse the anchor to the cursor.
         self.anchor = self.cursor;
 
+        self.push_undo(Some("backspace"));
+
         if self.cursor.index > 0 {
             // Delete the previous character.
             let idx = self.cursor.index;
@@ -200,6 +305,9 @@ impl Editor {
             self.cursor.index = prev_line.len();
             self.lines.insert(self.cursor.line, joined);
             self.dirty = true;
+        } else {
+            // Nothing deleted: drop the no-op snapshot.
+            self.undo_stack.pop();
         }
     }
 
@@ -210,6 +318,8 @@ impl Editor {
             self.delete_selection();
             return;
         }
+
+        self.push_undo(Some("delete"));
 
         let idx = self.cursor.index;
         let line = &mut self.lines[self.cursor.line];
@@ -228,12 +338,16 @@ impl Editor {
             let cur_line = &mut self.lines[self.cursor.line];
             cur_line.push_str(&next_line);
             self.dirty = true;
+        } else {
+            // Nothing deleted: drop the no-op snapshot.
+            self.undo_stack.pop();
         }
     }
 
     /// Delete an arbitrary region (used by e.g. Ctrl+Backspace: delete the
     /// word left of the cursor). Collapses the selection to `start`.
     pub fn delete_between(&mut self, from: Cursor, to: Cursor) {
+        self.push_undo(None);
         self.delete_selection_between(from, to);
     }
 
@@ -254,6 +368,7 @@ impl Editor {
         if target < 0 || target >= self.lines.len() as i64 {
             return false;
         }
+        self.push_undo(Some("move_line"));
         let line = self.lines.remove(old);
         self.lines.insert(target as usize, line);
         self.cursor.line = target as usize;
@@ -271,7 +386,8 @@ impl Editor {
     }
 
     /// Delete the selected region (if any). The selection is defined between
-    /// `anchor` and `cursor`, in either order.
+    /// `anchor` and `cursor`, in either order. Callers that already snapshotted
+    /// (every public mutator does) rely on this NOT pushing its own undo entry.
     fn delete_selection(&mut self) {
         if !self.has_selection() {
             return;
@@ -428,5 +544,65 @@ mod tests {
         assert_eq!(ed.cursor.line, 0);
         // Moving the first line up again is a no-op.
         assert!(!ed.move_line(-1));
+    }
+
+    #[test]
+    fn undo_restores_text_and_cursor() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("hello");
+        ed.insert_text(" world");
+        assert_eq!(ed.text(), "hello world");
+        assert!(ed.undo());
+        // Consecutive inserts coalesce into one step: undo removes them all.
+        assert_eq!(ed.text(), "");
+        assert_eq!(ed.cursor, Cursor::new(0, 0));
+    }
+
+    #[test]
+    fn undo_then_redo_roundtrip() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("abc");
+        ed.backspace();
+        assert_eq!(ed.text(), "ab");
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "abc");
+        assert!(ed.redo());
+        assert_eq!(ed.text(), "ab");
+    }
+
+    #[test]
+    fn distinct_ops_are_separate_undo_steps() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("ab");
+        ed.insert_newline(); // different label: its own step
+        ed.insert_text("cd");
+        assert_eq!(ed.text(), "ab\ncd");
+        // Undo 1 removes just the "cd" insert (the empty line stays).
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "ab\n");
+        // Undo 2 removes the newline.
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "ab");
+        // Undo 3 removes "ab".
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "");
+        assert!(!ed.undo()); // nothing left
+    }
+
+    #[test]
+    fn new_change_clears_redo_stack() {
+        let mut ed = Editor::new_empty();
+        ed.insert_text("ab");
+        ed.undo();
+        assert!(ed.redo()); // redo stack had one entry
+        ed.insert_text("z"); // new change invalidates redo
+        assert!(!ed.redo());
+    }
+
+    #[test]
+    fn undo_of_noop_backspace_is_noop() {
+        let mut ed = Editor::new_empty();
+        ed.backspace(); // nothing to delete: no undo entry should be pushed
+        assert!(!ed.undo());
     }
 }
