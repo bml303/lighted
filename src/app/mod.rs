@@ -68,6 +68,9 @@ pub(crate) struct Application {
     lsp_uri: Option<String>,
     /// Document version counter for didChange (must increase monotonically).
     doc_version: i64,
+    /// The revision of that document's text the server has (see
+    /// `Editor::revision`).
+    lsp_revision: u64,
     /// Wake-up handle so the LSP reader thread can trigger redraws when
     /// diagnostics arrive asynchronously.
     lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
@@ -116,6 +119,7 @@ impl Application {
             lsp: None,
             lsp_uri: None,
             doc_version: 1,
+            lsp_revision: 0,
             lsp_wakeup: Some(wakeup),
             clipboard: None,
             dialog_tx,

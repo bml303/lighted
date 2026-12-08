@@ -425,11 +425,10 @@ impl WindowState {
         }
     }
 
-    /// Push the active editor's current text into its view and re-shape.
-    /// Re-parses for syntax highlighting on every call (fine for now;
-    /// incremental re-parse is a later upgrade). Afterwards cosmic-text is
-    /// asked to keep the cursor in view (it only scrolls when the cursor is
-    /// off-screen).
+    /// Bring the active view up to date with its editor: apply the text
+    /// changes made since the last sync (see `sync_view_text`) and re-shape
+    /// what is visible. Afterwards cosmic-text is asked to keep the cursor
+    /// in view (it only scrolls when the cursor is off-screen).
     pub(crate) fn sync_text_buffer(&mut self, editor: &Editor) {
         self.update_line_number_width(editor.lines().len());
         self.find_refresh(editor);

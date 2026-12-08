@@ -634,7 +634,10 @@ impl WindowState {
                 out.push((
                     ox + x0,
                     oy + y + self.line_height - 3.0,
-                    (x1 - x0).max(2.0),
+                    // Some diagnostics (a syntax error "expected
+                    // expression") cover no text at all; give those one
+                    // character's width so they can be seen.
+                    (x1 - x0).max(self.char_width),
                     2.0,
                     color,
                 ));

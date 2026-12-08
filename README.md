@@ -22,8 +22,8 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 `glyphon` does the heavy lifting (shape → rasterize → atlas → one instanced draw
 call). The cursor and selection highlights are drawn with a dedicated pipeline
 that takes a vertex buffer of rectangles. Syntax colors ride along with the
-text: tree-sitter emits colored byte-range spans, which become cosmic-text
-`Attrs` applied through `set_rich_text` — no extra render passes.
+text: tree-sitter emits colored spans per line, which become the cosmic-text
+attributes of that line — no extra render passes.
 
 ## Run it
 
@@ -145,21 +145,24 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 **Editor model** (`editor.rs`):
 - Source of truth: `lines: Vec<String>` (one entry per line, no newline separators).
 - Cursor/anchor: cosmic-text `Cursor { line, index }` where `index` is a byte offset within the line.
-- Editing operations: insert text, insert newline, backspace, forward delete, delete selection (handles multi-line splices).
-- Undo/redo: snapshot-based stacks (capped at 500 entries); consecutive same-label operations (typing, backspacing) coalesce into one `Ctrl+Z` step, VSCode-style.
+- Every mutation goes through one primitive, `splice(from, to, text)`, which replaces a range and records an `Edit` (the range, what it held, what replaced it). Typing, Enter, Backspace, paste, indent, move line, replace all — all are one or more splices.
+- Undo/redo: each step is the list of its edits (capped at 500 steps), undone by applying them in reverse; memory is proportional to what changed, not to the document. Consecutive same-label operations (typing, backspacing) coalesce into one `Ctrl+Z` step, VSCode-style.
+- Change log: each edit is also kept as a `Change` (its position in lines, bytes and UTF-16 columns, plus the new text) and bumps the document's `revision`. Whatever mirrors the text — the shaped buffer, the syntax tree, the language server — remembers the revision it last saw and asks for `changes_since` it; if the log no longer reaches back that far (more than 256 edits, or a very large paste) it starts over from the full text. Correctness never depends on the log.
+- Lines stay a plain `Vec<String>` rather than a rope: measured on a 20 000-line file, what a keystroke cost was re-parsing, re-highlighting and re-shaping everything, not storing the text.
 
 **Syntax highlighting** (`highlight.rs`, Phase 4a):
 - `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file extension, plus a compiled `tree_sitter::Query`.
 - The query comes from a **Zed extension asset** if one is installed (`languages/<lang>/highlights.scm` — query files are portable, so we reuse them verbatim), otherwise from lighted's bundled `assets/queries/<lang>.scm`.
 - Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
-- Spans are turned into cosmic-text `Attrs` in `view/style.rs` and applied via `set_rich_text`.
+- **Incremental:** the highlighter keeps the syntax tree and every line's spans. After an edit the old tree is told what moved (`Tree::edit`), the parser reuses everything the edit did not touch, and the query is re-run only over the edited lines plus the ranges tree-sitter reports as structurally changed (`changed_ranges`). An opening `/*` still re-colors the rest of the file, as it must. The parser and the query's text predicates read the editor's lines directly; the document is never joined into one string.
+- Spans are per line and become that line's cosmic-text `AttrsList` in `view/style.rs`.
 
 **Theming** (`theme.rs`, Phase 4a):
 - Loads Zed theme JSONs straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json` — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
 - Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
 **Rendering mirror** (`view/`):
-- One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from that tab's `Editor` via `set_rich_text()` (text + highlight spans). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
+- One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, with one `BufferLine` per editor line. After an edit only the lines that were edited or re-colored are replaced (`update_document_text` in `view/doc.rs`); every other line keeps its shaping and layout. On a 20 000-line Rust file that takes a keystroke from ~60 ms to ~0.5 ms (release build; `cargo test --release sync_timing -- --ignored --nocapture`). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
@@ -167,7 +170,8 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 **Language server** (`lsp.rs` + `app/language.rs`):
 - Opening a `.rs` file spawns `rust-analyzer` (if installed) and performs the `initialize` handshake; the file is `didOpen`'d in the server.
-- Every edit sends a full-sync `didChange`; switching tabs `didClose`s the old document and `didOpen`s the new one.
+- Edits are sent as incremental `didChange` notifications (just the changed ranges, in UTF-16 columns) when the server advertises `TextDocumentSyncKind.Incremental`, as rust-analyzer does; otherwise, or when the change log has been trimmed, the full text is sent. Switching tabs `didClose`s the old document and `didOpen`s the new one.
+- `LIGHTED_LSP_LOG=1` prints the start of every message exchanged with the server to stderr.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
 - Next LSP steps: completion, hover, go-to-definition (all follow the same request/response pattern already in place for `initialize`).
@@ -211,7 +215,7 @@ Phase 3 is delivered in sub-phases:
   no driver-dependent sRGB conversion anywhere.
 - ~~**Phase 4c–4h — real-editing hardening**~~ ✅ done: VSCode-compatible
   keymap (logical-key aware, so it works on any layout), double/triple-click
-  word/line selection, snapshot-based undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z` /
+  word/line selection, undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z` /
   `Ctrl+Y`, coalesced typing), and a draggable vertical scrollbar. Several
   cosmic-text traps were found and fixed along the way: `LayoutRun::highlight`
   has no line-range filter (selection bands must be clipped to the selected
@@ -247,8 +251,15 @@ Phase 3 is delivered in sub-phases:
   (`Ctrl+Shift+P`).
 - ~~**Phase 6e — user keymap**~~ ✅ done: `keymap.json` layered over the
   default bindings, applied on save.
-- **Next:** the incremental core (rope text
-  model, incremental tree-sitter and LSP sync).
+- ~~**Phase 6f — incremental core**~~ ✅ done: one edit primitive that every
+  mutation goes through, edit-based undo, a change log with revisions, and
+  three consumers that follow it instead of starting over on each keystroke —
+  the shaped buffer (only changed lines are replaced), tree-sitter
+  (incremental re-parse, per-line span cache) and the language server
+  (incremental `didChange`).
+- **Next:** Zed/VSCode features — fuzzy file finder, project search, more
+  languages, LSP completion / hover / go-to-definition, multiple cursors,
+  split panes, file watching, settings.
 - **Phase 7 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 

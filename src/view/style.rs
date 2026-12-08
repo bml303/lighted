@@ -1,9 +1,10 @@
 //! Small conversions between theme colors, wgpu colors and cosmic-text
 //! attributes, shared by everything that draws.
 
+use glyphon::cosmic_text::AttrsList;
 use glyphon::{Attrs, Color, Family};
 
-use crate::highlight::Span;
+use crate::highlight::LineSpan;
 use crate::theme::{Rgb, Theme};
 
 /// Underline color per diagnostic severity (1=error .. 4=hint), from the
@@ -66,35 +67,14 @@ pub(crate) fn base_attrs(theme: &Theme) -> Attrs<'static> {
     ))
 }
 
-/// Split `text` at the highlight spans into `(slice, attrs)` pairs for
-/// cosmic-text's `set_rich_text`. Spans must be byte-aligned to char
-/// boundaries (tree-sitter guarantees this) and are applied in order;
-/// overlapping spans are dropped (outermost wins).
-pub(crate) fn rich_text<'a>(
-    text: &'a str,
-    spans: Vec<Span>,
-    theme: &Theme,
-) -> Vec<(&'a str, Attrs<'a>)> {
+/// The attributes of one document line: the base attributes, with the
+/// line's highlight spans colored.
+pub(crate) fn line_attrs(spans: &[LineSpan], theme: &Theme) -> AttrsList {
     let base = base_attrs(theme);
-    let mut out = Vec::new();
-    let mut pos = 0;
+    let mut attrs = AttrsList::new(&base);
     for span in spans {
-        // Skip spans that overlap what we've already emitted, or fall
-        // outside the text (defensive; shouldn't happen with tree-sitter).
-        if span.range.start < pos || span.range.end > text.len() {
-            continue;
-        }
-        if span.range.start > pos {
-            out.push((&text[pos..span.range.start], base.clone()));
-        }
-        let attrs = base
-            .clone()
-            .color(Color::rgb(span.color.0, span.color.1, span.color.2));
-        out.push((&text[span.range.clone()], attrs));
-        pos = span.range.end;
+        let color = Color::rgb(span.color.0, span.color.1, span.color.2);
+        attrs.add_span(span.range.clone(), &base.clone().color(color));
     }
-    if pos < text.len() {
-        out.push((&text[pos..], base));
-    }
-    out
+    attrs
 }
