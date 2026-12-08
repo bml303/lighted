@@ -380,9 +380,12 @@ impl Editor {
         true
     }
 
-    /// Check if there's an active selection.
+    /// Check if there's an active selection. Compares only line/index, ignoring
+    /// affinity: cosmic-text's `cursor_motion` can return cursors with
+    /// `Affinity::After` at glyph boundaries, and a cursor at (L, I, After) is
+    /// visually identical to (L, I, Before) — they shouldn't count as a selection.
     pub fn has_selection(&self) -> bool {
-        self.cursor != self.anchor
+        self.cursor.line != self.anchor.line || self.cursor.index != self.anchor.index
     }
 
     /// Delete the selected region (if any). The selection is defined between

@@ -563,7 +563,11 @@ impl Application {
                 None => return,
             };
         let editor = &mut self.editors[active];
-        editor.cursor = new_cursor;
+        // Normalize affinity: cosmic-text's motions can return cursors with
+        // Affinity::After at glyph boundaries; the editor state only cares
+        // about (line, index), and mixing affinities would make the anchor
+        // and cursor compare unequal at identical positions.
+        editor.cursor = Cursor::new(new_cursor.line, new_cursor.index);
         if !extend {
             editor.anchor = editor.cursor;
         }
@@ -754,24 +758,42 @@ impl Application {
                 )
             });
         if ctrl {
-            match key_code {
-                KeyCode::KeyN => self.new_tab(),
-                KeyCode::KeyW => self.close_tab(),
-                KeyCode::KeyB => self.toggle_sidebar(),
-                KeyCode::KeyS => self.save_active(),
-                KeyCode::KeyA => self.select_all(),
-                KeyCode::KeyZ if shift => self.redo_active(),
-                KeyCode::KeyZ => self.undo_active(),
-                KeyCode::KeyY => self.redo_active(),
-                KeyCode::Backspace => self.delete_word_left(),
-                // Word / document motions need the text layout: they run
-                // through the shaped buffer, so they live in helpers below.
-                KeyCode::ArrowLeft => self.layout_motion(glyphon::cosmic_text::Motion::LeftWord),
-                KeyCode::ArrowRight => self.layout_motion(glyphon::cosmic_text::Motion::RightWord),
-                KeyCode::Home => self.layout_motion(glyphon::cosmic_text::Motion::BufferStart),
-                KeyCode::End => self.layout_motion(glyphon::cosmic_text::Motion::BufferEnd),
-                KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
-                _ => {}
+            // Letter-based shortcuts use the *logical* key (the character the
+            // keyboard layout produces), so they work on any layout: on a Swiss
+            // keyboard, for example, the key labeled "Y" is in the US-QWERTY Z
+            // position, and vice versa. Matching on physical keys would bind
+            // the wrong actions there. Non-letter keys (arrows, Tab, Home/End,
+            // Backspace) keep physical matching — they have no logical form.
+            let letter = match &key_event.logical_key {
+                winit::keyboard::Key::Character(c) => {
+                    c.to_ascii_lowercase().chars().next()
+                }
+                _ => None,
+            };
+            match letter {
+                Some('n') => self.new_tab(),
+                Some('w') => self.close_tab(),
+                Some('b') => self.toggle_sidebar(),
+                Some('s') => self.save_active(),
+                Some('a') => self.select_all(),
+                Some('z') if shift => self.redo_active(),
+                Some('z') => self.undo_active(),
+                Some('y') => self.redo_active(),
+                _ => match key_code {
+                    KeyCode::Backspace => self.delete_word_left(),
+                    // Word / document motions need the text layout: they run
+                    // through the shaped buffer, so they live in helpers below.
+                    KeyCode::ArrowLeft => {
+                        self.layout_motion(glyphon::cosmic_text::Motion::LeftWord)
+                    }
+                    KeyCode::ArrowRight => {
+                        self.layout_motion(glyphon::cosmic_text::Motion::RightWord)
+                    }
+                    KeyCode::Home => self.layout_motion(glyphon::cosmic_text::Motion::BufferStart),
+                    KeyCode::End => self.layout_motion(glyphon::cosmic_text::Motion::BufferEnd),
+                    KeyCode::Tab => self.cycle_tab(if shift { -1 } else { 1 }),
+                    _ => {}
+                },
             }
             return;
         }
@@ -1840,7 +1862,8 @@ impl WindowState {
         else {
             return false;
         };
-        editor.cursor = new_cursor;
+        // Normalize affinity (see layout_motion): only (line, index) matter.
+        editor.cursor = Cursor::new(new_cursor.line, new_cursor.index);
         if !extend {
             editor.anchor = editor.cursor;
         }
