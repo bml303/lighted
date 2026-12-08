@@ -1,13 +1,13 @@
 //! The palette's view state: the query, the matching entries, the
 //! selection, and the overlay's geometry. The same overlay lists commands
-//! (the command palette) or the project's files ("Go to File"). Key and
-//! click handling is in `app::palette`; the matching in
-//! `command::fuzzy_score` and `project::rank_files`.
+//! (the command palette), the project's files ("Go to File") or the lines
+//! matching a search ("Find in Files"). Key and click handling is in
+//! `app::palette`; the matching in `command::fuzzy_score` and `project`.
 
 use glyphon::{Attrs, Buffer, Family, Metrics, Shaping};
 
 use crate::command::{Command, Keymap, fuzzy_score};
-use crate::project::rank_files;
+use crate::project::{Hit, SearchFile, rank_files, search};
 use crate::view::WindowState;
 use crate::view::layout::{MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect, TOP_BAR_HEIGHT};
 
@@ -17,6 +17,8 @@ const PALETTE_WIDTH: f32 = 520.0;
 const FILE_PALETTE_WIDTH: f32 = 720.0;
 /// The most files kept as matches (the list scrolls through them).
 const FILE_MATCH_LIMIT: usize = 200;
+/// The most matching lines a search lists.
+const SEARCH_HIT_LIMIT: usize = 500;
 /// How many commands are listed at once; the rest scroll.
 const PALETTE_ROWS: usize = 12;
 /// Space between the box's edge and its rows.
@@ -31,12 +33,27 @@ pub(crate) enum PaletteMode {
         root: std::path::PathBuf,
         files: Vec<String>,
     },
+    /// The lines of the project at `root` that contain the query. `files`
+    /// is the text being searched, `hits` the lines found for the current
+    /// query.
+    Search {
+        root: std::path::PathBuf,
+        files: Vec<SearchFile>,
+        hits: Vec<Hit>,
+    },
 }
 
 /// The entry the user picked.
 pub(crate) enum PaletteChoice {
     Command(Command),
     File(std::path::PathBuf),
+    /// A match in a file: 0-based line, and the byte range within it.
+    Location {
+        path: std::path::PathBuf,
+        line: usize,
+        start: usize,
+        end: usize,
+    },
 }
 
 /// The palette while it is open.
@@ -45,7 +62,7 @@ pub(crate) struct Palette {
     /// What the user typed.
     pub(crate) query: String,
     /// The entries matching the query, best match first: indices into
-    /// `palette_labels` or into the mode's `files`.
+    /// `palette_labels`, or into the mode's `files` or `hits`.
     pub(crate) matches: Vec<usize>,
     /// Index into `matches` of the highlighted command.
     pub(crate) selected: usize,
@@ -77,12 +94,12 @@ impl WindowState {
             .collect();
     }
 
-    /// Open the palette on `mode` with an empty query (everything listed).
-    pub(crate) fn open_palette(&mut self, mode: PaletteMode) {
+    /// Open the palette on `mode`, with `query` already typed.
+    pub(crate) fn open_palette(&mut self, mode: PaletteMode, query: String) {
         self.open_menu_at(None); // the palette and a dropdown never coexist
         self.palette = Some(Palette {
             mode,
-            query: String::new(),
+            query,
             matches: Vec::new(),
             selected: 0,
             top: 0,
@@ -101,7 +118,7 @@ impl WindowState {
         let Some(palette) = self.palette.as_mut() else {
             return;
         };
-        palette.matches = match &palette.mode {
+        palette.matches = match &mut palette.mode {
             PaletteMode::Commands => {
                 let mut scored: Vec<(i32, usize)> = self
                     .palette_labels
@@ -115,6 +132,10 @@ impl WindowState {
                 scored.into_iter().map(|(_, i)| i).collect()
             }
             PaletteMode::Files { files, .. } => rank_files(&palette.query, files, FILE_MATCH_LIMIT),
+            PaletteMode::Search { files, hits, .. } => {
+                *hits = search(&palette.query, files, SEARCH_HIT_LIMIT);
+                (0..hits.len()).collect()
+            }
         };
         palette.selected = 0;
         palette.top = 0;
@@ -156,6 +177,15 @@ impl WindowState {
         Some(match &palette.mode {
             PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
             PaletteMode::Files { root, files } => PaletteChoice::File(root.join(files.get(index)?)),
+            PaletteMode::Search { root, files, hits } => {
+                let hit = hits.get(index)?;
+                PaletteChoice::Location {
+                    path: root.join(&files.get(hit.file)?.path),
+                    line: hit.line,
+                    start: hit.start,
+                    end: hit.end,
+                }
+            }
         })
     }
 
@@ -172,9 +202,9 @@ impl WindowState {
         }
         // How many characters fit in a row (the palette font is the
         // document's monospace font at another size).
-        let (width, files_mode) = match palette.mode {
-            PaletteMode::Commands => (PALETTE_WIDTH, false),
-            PaletteMode::Files { .. } => (FILE_PALETTE_WIDTH, true),
+        let width = match palette.mode {
+            PaletteMode::Commands => PALETTE_WIDTH,
+            PaletteMode::Files { .. } | PaletteMode::Search { .. } => FILE_PALETTE_WIDTH,
         };
         let width = width
             .min(self.surface_config.width as f32 - 40.0)
@@ -183,13 +213,26 @@ impl WindowState {
         let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).saturating_sub(3);
 
         let mut text = format!("> {}▏", palette.query);
+        let empty_query = palette.query.is_empty();
+        match &palette.mode {
+            // A search says how much it found, next to the query.
+            PaletteMode::Search { hits, .. } if !hits.is_empty() => {
+                let more = if hits.len() == SEARCH_HIT_LIMIT {
+                    "+"
+                } else {
+                    ""
+                };
+                text.push_str(&format!("    {}{more} lines", hits.len()));
+            }
+            _ => {}
+        }
         if palette.matches.is_empty() {
-            text.push_str(if !files_mode {
-                "\n  no matching commands"
-            } else if palette.query.is_empty() {
-                "\n  no files in this project"
-            } else {
-                "\n  no matching files"
+            text.push_str(match &palette.mode {
+                PaletteMode::Commands => "\n  no matching commands",
+                PaletteMode::Files { .. } if empty_query => "\n  no files in this project",
+                PaletteMode::Files { .. } => "\n  no matching files",
+                PaletteMode::Search { .. } if empty_query => "\n  type to search the project",
+                PaletteMode::Search { .. } => "\n  no matching lines",
             });
         }
         for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
@@ -200,6 +243,17 @@ impl WindowState {
                 }
                 PaletteMode::Files { files, .. } => {
                     text.push_str(&fit_path(&files[*index], columns));
+                }
+                PaletteMode::Search { files, hits, .. } => {
+                    let hit = &hits[*index];
+                    let file = &files[hit.file];
+                    text.push_str(&fit_hit(
+                        &file.path,
+                        hit.line + 1,
+                        &file.text[hit.line_range.clone()],
+                        hit.start..hit.end,
+                        columns,
+                    ));
                 }
             }
         }
@@ -227,7 +281,7 @@ impl WindowState {
         let window_w = self.surface_config.width as f32;
         let widest = match palette.mode {
             PaletteMode::Commands => PALETTE_WIDTH,
-            PaletteMode::Files { .. } => FILE_PALETTE_WIDTH,
+            PaletteMode::Files { .. } | PaletteMode::Search { .. } => FILE_PALETTE_WIDTH,
         };
         let w = widest.min(window_w - 40.0).max(100.0);
         let x = ((window_w - w) / 2.0).round();
@@ -280,9 +334,71 @@ fn fit_path(path: &str, columns: usize) -> String {
     format!("…{tail}")
 }
 
+/// A search result as one row of at most `columns` characters:
+/// `path:line: text`. `line_number` is 1-based, `text` the whole line and
+/// `matched` the byte range of the match in it. The path may lose its
+/// beginning; the text loses its indentation and, if the match would
+/// otherwise be cut off, its beginning too.
+fn fit_hit(
+    path: &str,
+    line_number: usize,
+    text: &str,
+    matched: std::ops::Range<usize>,
+    columns: usize,
+) -> String {
+    let location = format!("{}:{line_number}: ", fit_path(path, columns / 2));
+    let room = columns.saturating_sub(location.chars().count());
+
+    let indent = text.len() - text.trim_start().len();
+    let shown: Vec<char> = text[indent..]
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .collect();
+    // Where the match starts and ends, in characters of `shown`.
+    let chars_to = |byte: usize| text.get(indent..byte).map_or(0, |t| t.chars().count());
+    let (at, until) = (chars_to(matched.start), chars_to(matched.end));
+    // If the match would not fit, cut the start off instead — keeping a
+    // little of what precedes the match.
+    let skip = if until > room {
+        at.saturating_sub(room / 4)
+    } else {
+        0
+    };
+    let mut row = location;
+    if skip > 0 {
+        row.push('…');
+    }
+    let room = room.saturating_sub(usize::from(skip > 0));
+    row.extend(shown.iter().skip(skip).take(room));
+    row
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_rows_show_the_location_and_the_match() {
+        // Fits: indentation dropped, tabs turned into spaces.
+        assert_eq!(
+            fit_hit("src/a.rs", 7, "    let\tx = 1;", 8..9, 60),
+            "src/a.rs:7: let x = 1;"
+        );
+        // Too long: cut at the end.
+        assert_eq!(
+            fit_hit("a.rs", 1, "let value = compute();", 4..9, 20),
+            "a.rs:1: let value = "
+        );
+        // The match is far into the line: the start goes instead.
+        let line = format!("{}needle here", "x".repeat(80));
+        let row = fit_hit("a.rs", 1, &line, 80..86, 40);
+        assert!(row.starts_with("a.rs:1: …x"), "{row}");
+        assert!(row.contains("needle"), "{row}");
+        assert!(row.chars().count() <= 40, "{row}");
+        // And a long tail after the match is cut at the row's width.
+        let line = format!("{}needle {}", "x".repeat(80), "y".repeat(80));
+        assert_eq!(fit_hit("a.rs", 1, &line, 80..86, 40).chars().count(), 40);
+    }
 
     #[test]
     fn long_paths_keep_their_end() {

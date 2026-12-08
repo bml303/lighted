@@ -1,13 +1,28 @@
 //! The palette: typing filters the list, Enter picks the highlighted
-//! entry. It lists commands (Ctrl+Shift+P) or the project's files (Ctrl+P).
+//! entry. It lists commands (Ctrl+Shift+P), the project's files (Ctrl+P)
+//! or the lines matching a project-wide search (Ctrl+Shift+F).
 
+use glyphon::Cursor;
 use winit::event::KeyEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::Application;
 use crate::command::{Chord, Command};
 use crate::project;
+use crate::view::WindowState;
+use crate::view::layout::visible_rows;
 use crate::view::palette::{PaletteChoice, PaletteMode};
+
+/// The project the window is showing: the one the file tree's folder
+/// belongs to (see `project::project_root`).
+fn project_root_of(state: &WindowState) -> std::path::PathBuf {
+    let dir = state
+        .sidebar_root
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    project::project_root(&dir)
+}
 
 impl Application {
     /// Ctrl+Shift+P: open the palette, or close it if it is open.
@@ -18,7 +33,7 @@ impl Application {
         if matches!(&state.palette, Some(p) if matches!(p.mode, PaletteMode::Commands)) {
             state.close_palette();
         } else {
-            state.open_palette(PaletteMode::Commands);
+            state.open_palette(PaletteMode::Commands, String::new());
         }
     }
 
@@ -33,14 +48,89 @@ impl Application {
             state.close_palette();
             return;
         }
-        let dir = state
-            .sidebar_root
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let root = project::project_root(&dir);
+        let root = project_root_of(state);
         let files = project::list_files(&root);
-        state.open_palette(PaletteMode::Files { root, files });
+        state.open_palette(PaletteMode::Files { root, files }, String::new());
+    }
+
+    /// Ctrl+Shift+F: open the project search, or close it if it is open.
+    /// It searches the same files the file finder lists, as they are on
+    /// disk — except open documents, which are searched as they are in
+    /// their tabs, unsaved changes included. A selection within one line
+    /// becomes the query.
+    pub(crate) fn toggle_project_search(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        if matches!(&state.palette, Some(p) if matches!(p.mode, PaletteMode::Search { .. })) {
+            state.close_palette();
+            return;
+        }
+        let root = project_root_of(state);
+        let mut files = project::load_texts(&root, &project::list_files(&root));
+        let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        for editor in &self.editors {
+            let relative = editor
+                .source
+                .as_deref()
+                .and_then(|source| std::fs::canonicalize(source).ok())
+                .and_then(|path| Some(path.strip_prefix(&canonical_root).ok()?.to_owned()));
+            if let Some(relative) = relative
+                && let Some(file) = files
+                    .iter_mut()
+                    .find(|file| std::path::Path::new(&file.path) == relative)
+            {
+                file.text = editor.text();
+            }
+        }
+        let query = self
+            .editors
+            .get(state.active)
+            .and_then(|editor| editor.selected_text())
+            .filter(|text| !text.contains('\n'))
+            .unwrap_or_default();
+        state.open_palette(
+            PaletteMode::Search {
+                root,
+                files,
+                hits: Vec::new(),
+            },
+            query,
+        );
+    }
+
+    /// Select `start..end` on `line` of the active document and scroll it
+    /// into view, a third of the way down. Out-of-range positions (the file
+    /// changed since it was searched) are clamped.
+    fn select_in_active(&mut self, line: usize, start: usize, end: usize) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let editor = &mut self.editors[state.active];
+        let line = line.min(editor.lines().len() - 1);
+        let text = &editor.lines()[line];
+        let clamp = |index: usize| {
+            let mut index = index.min(text.len());
+            while !text.is_char_boundary(index) {
+                index -= 1;
+            }
+            index
+        };
+        let (start, end) = (clamp(start), clamp(end));
+        editor.anchor = Cursor::new(line, start);
+        editor.cursor = Cursor::new(line, end);
+        let visible = visible_rows(state.text_viewport_height(), state.line_height);
+        let top = line
+            .saturating_sub(visible / 3)
+            .min(state.views[state.active].max_scroll);
+        state.set_scroll_line(top);
+        state.sync_cursor(editor);
+        state.views[state.active].text_buffer.shape_until_cursor(
+            &mut state.font_system,
+            editor.cursor,
+            false,
+        );
+        state.window.request_redraw();
     }
 
     /// Act on what was picked in the palette.
@@ -48,7 +138,16 @@ impl Application {
         match choice {
             PaletteChoice::Command(command) => self.run_command(command),
             PaletteChoice::File(path) if path.is_file() => self.open_file(path),
-            PaletteChoice::File(path) => {
+            PaletteChoice::Location {
+                path,
+                line,
+                start,
+                end,
+            } if path.is_file() => {
+                self.open_file(path);
+                self.select_in_active(line, start, end);
+            }
+            PaletteChoice::File(path) | PaletteChoice::Location { path, .. } => {
                 self.notify(format!("{} no longer exists", path.display()));
             }
         }
@@ -87,6 +186,10 @@ impl Application {
             }
             Some(Command::FindFile) => {
                 self.toggle_file_finder();
+                return true;
+            }
+            Some(Command::FindInFiles) => {
+                self.toggle_project_search();
                 return true;
             }
             _ => {}
