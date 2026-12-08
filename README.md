@@ -2,7 +2,7 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
-**Current state: Phase 5d.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find in file, and Open / Save As dialogs.
+**Current state: Phase 6c.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find and replace, Open / Save As dialogs, and an unsaved-changes guard.
 
 ## The stack
 
@@ -57,26 +57,33 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Tab** — indent the selected lines, or insert whitespace to the next indent stop
 - **Shift+Tab** — outdent the selected lines (or the cursor's line)
 - **Enter** — new line, keeping the current indentation (one level deeper after `{`, `(` or `[`)
+- **Brackets and quotes** — typing `(`, `[`, `{`, `"` or a backtick also inserts the closer (and `'` outside Rust files); typing the closer steps over it; with a selection the opener wraps it; Backspace inside an empty pair removes both
+- **Alt+↑ / Alt+↓** — move the current line up or down
 
 **Find in file:**
 - **Ctrl+F** — open the find bar (shown in the status bar); a single-line selection becomes the query
 - **Enter / Shift+Enter** or **F3 / Shift+F3** — next / previous match
 - **Esc** — close the find bar; clicking into the document keeps it open and returns typing to the document
 - Lowercase queries ignore case; a query with an uppercase letter matches exactly
+- **Ctrl+H** — find bar with a replace field; **Tab** switches between the two fields
+- **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
 **File shortcuts:**
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
 
+**Command palette:**
+- **Ctrl+Shift+P** — open the command palette: type to filter (fuzzy, e.g. `zi` finds *Zoom In*), **↑/↓** to select, **Enter** to run, **Esc** to close. Every command is listed with its shortcut.
+
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
-- **Ctrl+W** — close tab
+- **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find
-- **View** — Toggle Sidebar
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace
+- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`)
 - **Esc** — close an open menu
 
 **File tree shortcuts:**
@@ -89,7 +96,26 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
-- `src/main.rs` — window, wgpu surface, event loop, render loop, keyboard handling, rectangle pipeline.
+- `src/main.rs` — entry point: loads the document and theme, starts the event loop.
+- `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
+  - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
+  - `input.rs` — routes key presses and clicks to the menu, tabs, sidebar, find bar or document; `run_command` executes a `Command`.
+  - `tabs.rs` — opening, switching and closing documents; the file tree's root.
+  - `files.rs` — saving and the native Open / Save As dialogs.
+  - `guard.rs` — status-bar notices and the unsaved-changes prompt.
+  - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
+  - `search.rs` — find bar keys and the replace commands.
+  - `palette.rs` — command palette keys and clicks.
+  - `language.rs` — starting the language server and keeping it in sync.
+- `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
+  - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
+  - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
+  - `render.rs` — the per-frame render (text areas, rectangles, the render pass).
+  - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
+  - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
+  - `style.rs` — color and text-attribute helpers.
+  - `menu.rs`, `palette.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+- `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
 - `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
@@ -110,27 +136,27 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file extension, plus a compiled `tree_sitter::Query`.
 - The query comes from a **Zed extension asset** if one is installed (`languages/<lang>/highlights.scm` — query files are portable, so we reuse them verbatim), otherwise from lighted's bundled `assets/queries/<lang>.scm`.
 - Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
-- Spans are turned into cosmic-text `Attrs` in `main.rs` and applied via `set_rich_text`.
+- Spans are turned into cosmic-text `Attrs` in `view/style.rs` and applied via `set_rich_text`.
 
 **Theming** (`theme.rs`, Phase 4a):
 - Loads Zed theme JSONs straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json` — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
 - Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
-**Rendering mirror** (`main.rs`):
-- `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from `Editor` via `set_rich_text()` (text + highlight spans).
+**Rendering mirror** (`view/`):
+- One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from that tab's `Editor` via `set_rich_text()` (text + highlight spans). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
 - File tree: `Ctrl+B` toggles a sidebar listing a directory (dirs first, `..` to go up). Entries render as one pre-shaped cosmic-text line-buffer; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
 
-**Language server** (`lsp.rs` + `main.rs`):
+**Language server** (`lsp.rs` + `app/language.rs`):
 - Opening a `.rs` file spawns `rust-analyzer` (if installed) and performs the `initialize` handshake; the file is `didOpen`'d in the server.
 - Every edit sends a full-sync `didChange`; switching tabs `didClose`s the old document and `didOpen`s the new one.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
 - Next LSP steps: completion, hover, go-to-definition (all follow the same request/response pattern already in place for `initialize`).
 
-**Git integration** (`git.rs` + `main.rs`):
+**Git integration** (`git.rs` + `view/`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
 - **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog.
 - **File tree**: entries are colored by git state — untracked = green, modified/added/renamed = amber, clean = gray (via `set_rich_text` spans).
@@ -190,10 +216,23 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 5d — opening and saving**~~ ✅ done: native Open File / Open
   Folder / Save As dialogs (`rfd`, run off the UI thread), `lighted <folder>`
   on the command line, and a minimum window size.
-- **Phase 5 — daily-driver basics (next):** replace, an unsaved-changes
-  guard, and an error/notification area (save failures currently only go
-  to stderr).
-- **Phase 6 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
+- ~~**Phase 5e — replace + unsaved-changes guard**~~ ✅ done: `Ctrl+H`
+  replace (current match or all), a save / discard / cancel prompt in the
+  status bar before a tab close or quit would lose changes (including the
+  window's close button), and status-bar notices for save errors.
+- ~~**Phase 6a–6c — structure**~~ ✅ done: `main.rs` split into `app/` and
+  `view/` modules; one `DocView` per tab (scroll position survives tab
+  switches, no re-parse on switch); and a command registry with a keymap
+  table (`src/command.rs`) that both the menus and the keyboard go through.
+  Menus show each command's shortcut and highlight on hover; brackets and
+  quotes auto-close.
+- ~~**Phase 6d — zoom + command palette**~~ ✅ done: `Ctrl+=` / `Ctrl+-` /
+  `Ctrl+0`, a wrap-aware scroll range, and a fuzzy command palette
+  (`Ctrl+Shift+P`).
+- **Next:** user-configurable key bindings (a keymap file on top of the
+  command registry), then the incremental core (rope text
+  model, incremental tree-sitter and LSP sync).
+- **Phase 7 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)

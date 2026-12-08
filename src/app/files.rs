@@ -1,0 +1,133 @@
+//! Saving, and the native Open / Save As dialogs.
+
+use crate::app::{Application, DialogKind, DialogResult};
+
+impl Application {
+    /// Ctrl+S: write the active document to its file, clear the dirty flag,
+    /// and refresh the git gutter (the file may now match HEAD again).
+    pub(crate) fn save_active(&mut self) {
+        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+            return;
+        };
+        let Some(source) = self.editors[active].source.clone() else {
+            // Untitled document: ask where to save it.
+            self.request_dialog(DialogKind::SaveAs);
+            return;
+        };
+        if let Err(err) = self.editors[active].save_to(std::path::Path::new(&source)) {
+            self.notify(format!("Could not save {source}: {err}"));
+            return;
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            state.rebuild_tabs(&self.editors);
+            state.update_title(&self.editors[active]);
+            state.update_gutter(&self.editors[active]);
+            state.window.request_redraw();
+        }
+    }
+
+    /// Show a native file dialog. It runs on its own thread — a blocking
+    /// dialog on the UI thread would freeze the window — and its result
+    /// comes back through `dialog_rx`, with the event loop woken to collect
+    /// it (see `drain_dialogs`).
+    pub(crate) fn request_dialog(&mut self, kind: DialogKind) {
+        if self.dialog_open {
+            self.after_save_as = None;
+            return; // one dialog at a time
+        }
+        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+            return;
+        };
+        let editor = &self.editors[active];
+        let editor_id = editor.id;
+        // Start where the user is working: next to the active file, else in
+        // the file tree's folder.
+        let file = editor.source.as_deref().map(std::path::PathBuf::from);
+        let start_dir = file
+            .as_deref()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .or_else(|| self.window_state.as_ref()?.sidebar_root.clone())
+            // Dialogs want an absolute directory.
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        let file_name = file
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string());
+
+        let tx = self.dialog_tx.clone();
+        let wake = self.lsp_wakeup.clone();
+        self.dialog_open = true;
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = start_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let result = match kind {
+                DialogKind::OpenFile => dialog
+                    .set_title("Open File")
+                    .pick_files()
+                    .map(DialogResult::OpenFiles),
+                DialogKind::OpenFolder => dialog
+                    .set_title("Open Folder")
+                    .pick_folder()
+                    .map(DialogResult::OpenFolder),
+                DialogKind::SaveAs => {
+                    if let Some(name) = file_name {
+                        dialog = dialog.set_file_name(name);
+                    }
+                    dialog
+                        .set_title("Save As")
+                        .save_file()
+                        .map(|path| DialogResult::SaveAs(editor_id, path))
+                }
+            };
+            let _ = tx.send(result.unwrap_or(DialogResult::Cancelled));
+            if let Some(wake) = wake {
+                let _ = wake.send_event(());
+            }
+        });
+    }
+
+    /// Apply the results of finished file dialogs (woken by `user_event`).
+    pub(crate) fn drain_dialogs(&mut self) {
+        while let Ok(result) = self.dialog_rx.try_recv() {
+            self.dialog_open = false;
+            match result {
+                // Cancelling a Save As also cancels the close/quit that
+                // was waiting for it.
+                DialogResult::Cancelled => self.after_save_as = None,
+                DialogResult::OpenFiles(paths) => {
+                    for path in paths {
+                        self.open_file(path);
+                    }
+                }
+                DialogResult::OpenFolder(path) => self.open_folder(path),
+                DialogResult::SaveAs(id, path) => {
+                    // The tab may have moved (or been closed) meanwhile.
+                    let Some(idx) = self.editors.iter().position(|e| e.id == id) else {
+                        continue;
+                    };
+                    if let Err(err) = self.editors[idx].save_to(&path) {
+                        self.after_save_as = None;
+                        self.notify(format!("Could not save {}: {err}", path.display()));
+                        continue;
+                    }
+                    // The name (and maybe the language) changed: refresh
+                    // tabs, title, highlighting, gutter and the file tree.
+                    if let Some(state) = self.window_state.as_mut() {
+                        state.rehighlight_view(idx, &self.editors[idx]);
+                        state.rebuild_sidebar();
+                    }
+                    self.sync_active_tab();
+                    // Saving was the first half of a guarded close/quit:
+                    // carry on (saving any further unsaved documents).
+                    if let Some(action) = self.after_save_as.take() {
+                        self.save_then(action);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,333 @@
+//! The application: owns every open document and the window, and reacts to
+//! events. `Application`'s behavior is split across this module's files by
+//! concern; this file holds the struct and the winit event-loop glue.
+
+mod edit;
+mod files;
+mod guard;
+pub(crate) mod input;
+mod language;
+mod palette;
+mod search;
+mod tabs;
+
+use std::sync::Arc;
+
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::Window;
+
+use crate::command::Keymap;
+use crate::editor::Editor;
+use crate::lsp;
+use crate::theme::Theme;
+use crate::view::WindowState;
+
+/// A native file dialog to show (Phase 5d).
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum DialogKind {
+    OpenFile,
+    OpenFolder,
+    SaveAs,
+}
+
+/// What a file dialog returned. Dialogs run on their own thread (so the
+/// window keeps repainting while one is open) and report back through a
+/// channel; `Cancelled` is sent too, to clear the "dialog open" flag.
+pub(crate) enum DialogResult {
+    OpenFiles(Vec<std::path::PathBuf>),
+    OpenFolder(std::path::PathBuf),
+    /// Save the editor with this `Editor::id` to the chosen path.
+    SaveAs(u64, std::path::PathBuf),
+    Cancelled,
+}
+
+/// Something that would throw away unsaved changes, held back until the
+/// user answers the save / discard / cancel prompt in the status bar.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum PendingAction {
+    /// Close the tab holding the editor with this `Editor::id`.
+    CloseTab(u64),
+    Quit,
+}
+
+/// The app: owns all documents (tabs) and the single window's GPU state.
+pub(crate) struct Application {
+    /// The active color scheme (Phase 4a: possibly a Zed theme JSON).
+    theme: Theme,
+    editors: Vec<Editor>,
+    window_state: Option<WindowState>,
+
+    /// The language server for the active workspace (Phase 3d), if any.
+    /// One server process per app for the spike; documents are opened/closed
+    /// in it as tabs come and go.
+    lsp: Option<lsp::LspClient>,
+    /// The URI of the document currently open in the server.
+    lsp_uri: Option<String>,
+    /// Document version counter for didChange (must increase monotonically).
+    doc_version: i64,
+    /// Wake-up handle so the LSP reader thread can trigger redraws when
+    /// diagnostics arrive asynchronously.
+    lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
+
+    /// System clipboard handle, created on first use and then kept alive:
+    /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
+    /// the handle right after a copy would lose what was copied.
+    clipboard: Option<arboard::Clipboard>,
+
+    /// File dialogs (Phase 5d): results arrive on `dialog_rx` from the
+    /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
+    dialog_tx: std::sync::mpsc::Sender<DialogResult>,
+    dialog_rx: std::sync::mpsc::Receiver<DialogResult>,
+    dialog_open: bool,
+    /// A folder given on the command line: becomes the file tree's root.
+    initial_root: Option<std::path::PathBuf>,
+
+    /// Unsaved-changes guard (Phase 5e): the action waiting for the user's
+    /// answer to the prompt shown in the status bar.
+    prompt: Option<PendingAction>,
+    /// An action to finish once a Save As dialog succeeds — the user chose
+    /// "save" in the prompt for a document that has no file yet.
+    after_save_as: Option<PendingAction>,
+    /// Key bindings: which chord runs which command.
+    keymap: Keymap,
+    /// Set when the app should exit; acted on in `about_to_wait`, which has
+    /// the event-loop handle.
+    should_quit: bool,
+}
+
+impl Application {
+    /// Create the app with its first document. `wakeup` lets background
+    /// threads (the LSP reader, file dialogs) wake the event loop;
+    /// `initial_root` is a folder given on the command line.
+    pub(crate) fn new(
+        editor: Editor,
+        theme: Theme,
+        wakeup: winit::event_loop::EventLoopProxy<()>,
+        initial_root: Option<std::path::PathBuf>,
+    ) -> Self {
+        let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
+        Self {
+            theme,
+            editors: vec![editor],
+            window_state: None,
+            lsp: None,
+            lsp_uri: None,
+            doc_version: 1,
+            lsp_wakeup: Some(wakeup),
+            clipboard: None,
+            dialog_tx,
+            dialog_rx,
+            dialog_open: false,
+            initial_root,
+            prompt: None,
+            after_save_as: None,
+            keymap: Keymap::default_keymap(),
+            should_quit: false,
+        }
+    }
+}
+
+impl winit::application::ApplicationHandler for Application {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window_state.is_some() {
+            return;
+        }
+
+        let title = format!("lighted — {}", self.editors[0].title());
+        let attributes = Window::default_attributes()
+            .with_inner_size(LogicalSize::new(900.0, 620.0))
+            // Below this the chrome (menu, tabs, sidebar, status bar) leaves
+            // no usable document area.
+            .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+            .with_title(title);
+        let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
+
+        let mut state = pollster::block_on(WindowState::new(
+            window,
+            event_loop,
+            &self.editors[0],
+            &self.theme,
+        ));
+        state.set_menu_labels(&self.keymap);
+        state.set_palette_labels(&self.keymap);
+        state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
+        state.window.request_redraw();
+        self.window_state = Some(state);
+        if let Some(root) = self.initial_root.take() {
+            self.open_folder(root);
+        }
+
+        // Open the LSP for the initial document (if it's a supported file).
+        self.ensure_lsp();
+    }
+
+    /// Custom event: sent by the LSP reader thread when server messages
+    /// arrive, and by a file dialog's thread when it closes. Drain both.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        self.drain_dialogs();
+        self.drain_lsp();
+    }
+
+    /// Runs after each batch of events: the one place the app exits, once
+    /// `request_quit` (or the unsaved-changes prompt) has cleared it.
+    /// (`destroy()` is deliberately skipped: the OS reclaims everything when
+    /// the loop exits, and the GPU resources drop with `WindowState`.)
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.should_quit {
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _window_id: winit::window::WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            // The window's close button: same guard as File > Quit. The
+            // actual exit happens in `about_to_wait`.
+            WindowEvent::CloseRequested => self.request_quit(),
+
+            WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
+
+            WindowEvent::ModifiersChanged(modifiers) => {
+                if let Some(state) = self.window_state.as_mut() {
+                    state.modifiers = modifiers.state();
+                }
+            }
+
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = (position.x as f32, position.y as f32);
+                let dragging = self
+                    .window_state
+                    .as_ref()
+                    .is_some_and(|s| s.scrollbar_drag.is_some());
+                if let Some(state) = self.window_state.as_mut() {
+                    state.last_mouse = Some((x, y));
+                    // Menu hover highlight (and switching between open menus).
+                    if state.update_menu_hover(x, y) {
+                        state.window.request_redraw();
+                    }
+                    // In the palette, the row under the mouse is selected.
+                    if let Some(row) = state.palette_row_at(x, y) {
+                        state.palette_select_row(row);
+                    }
+                    if dragging {
+                        let n_lines = self.editors[state.active].lines().len();
+                        state.scrollbar_drag_to(y, n_lines);
+                        state.window.request_redraw();
+                    } else if state.selecting {
+                        let active = state.active;
+                        state.drag_select_to(&mut self.editors[active], x, y);
+                        state.window.request_redraw();
+                    }
+                }
+            }
+
+            // The mouse left the window: nothing is hovered any more.
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(state) = self.window_state.as_mut()
+                    && state.update_menu_hover(-1.0, -1.0)
+                {
+                    state.window.request_redraw();
+                }
+            }
+
+            WindowEvent::MouseInput {
+                state: button_state,
+                button,
+                ..
+            } => {
+                if button == MouseButton::Left
+                    && button_state == ElementState::Pressed
+                    && let Some(state) = self.window_state.as_mut()
+                    && let Some((x, y)) = state.last_mouse
+                {
+                    // The scrollbar column owns its presses: thumb drag or
+                    // track jump instead of an editor click.
+                    let n_lines = self.editors[state.active].lines().len();
+                    if state.scrollbar_press(x, y, n_lines) {
+                        state.window.request_redraw();
+                    } else {
+                        // winit 0.30 doesn't report click counts, so we track
+                        // them: a press within 400 ms and ~5 px of the previous
+                        // press counts as the next click in a sequence.
+                        let now = std::time::Instant::now();
+                        let consecutive = state.last_click.is_some_and(|(t, px, py)| {
+                            now.duration_since(t).as_millis() < 400
+                                && (x - px).abs() < 5.0
+                                && (y - py).abs() < 5.0
+                        });
+                        state.last_click_count = if consecutive {
+                            (state.last_click_count % 3) + 1
+                        } else {
+                            1
+                        };
+                        state.last_click = Some((now, x, y));
+                        let clicks = state.last_click_count;
+                        self.on_click(x, y, clicks);
+                    }
+                }
+                // Releasing the left button ends a scrollbar drag.
+                if button == MouseButton::Left
+                    && button_state == ElementState::Released
+                    && let Some(state) = self.window_state.as_mut()
+                {
+                    state.scrollbar_drag = None;
+                    state.selecting = false;
+                }
+            }
+
+            // Mouse wheel: scroll the document vertically. winit reports
+            // `LineDelta` (mouse wheels, ~3 lines per notch) or `PixelDelta`
+            // (trackpads, sub-line precision); positive y means "content moves
+            // down" = scroll *up*, so we negate. Document scrolls only.
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(state) = self.window_state.as_mut() {
+                    let d_lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y,
+                        MouseScrollDelta::PixelDelta(pos) => {
+                            // Convert pixels to lines via the editor line height.
+                            let lh = state.line_height;
+                            -(pos.y as f32) / lh
+                        }
+                    };
+                    state.scroll_by(d_lines);
+                    state.window.request_redraw();
+                }
+            }
+
+            WindowEvent::Resized(size) => {
+                let Some(state) = self.window_state.as_mut() else {
+                    return;
+                };
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
+                state.surface_config.width = size.width;
+                state.surface_config.height = size.height;
+                state
+                    .surface
+                    .configure(&state.device, &state.surface_config);
+
+                // Re-flow the text for the new physical size.
+                state.reflow_text();
+
+                state.window.request_redraw();
+            }
+
+            WindowEvent::RedrawRequested => {
+                if let Some(state) = self.window_state.as_mut() {
+                    let active = state.active;
+                    let editor = &self.editors[active];
+                    state.render(editor);
+                }
+            }
+
+            _ => {}
+        }
+    }
+}

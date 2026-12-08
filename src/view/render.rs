@@ -1,0 +1,674 @@
+//! The per-frame render: text areas, rectangles, and the single render pass.
+
+use glyphon::{Attrs, Cursor, Family, Resolution, Shaping, TextArea, TextBounds};
+
+use crate::editor::{Editor, PADDING};
+use crate::view::WindowState;
+use crate::view::layout::{
+    CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
+    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X,
+    TOP_BAR_HEIGHT, TabHit,
+};
+use crate::view::rects::{RectUniforms, RectVertex, push_rect};
+use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
+
+impl WindowState {
+    /// Grow the vertex buffer if this frame needs more capacity.
+    pub(crate) fn ensure_vertex_capacity(&mut self, vertex_count: usize) {
+        let needed = (vertex_count * std::mem::size_of::<RectVertex>()) as u64;
+        if needed <= self.rect_vertex_buffer.size() {
+            return;
+        }
+        self.rect_vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rect_vertex_buffer"),
+            size: (needed * 2).next_power_of_two(),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
+    pub(crate) fn render(&mut self, editor: &Editor) {
+        // Keep the status bar in sync with the cursor + diagnostics.
+        self.update_status(editor);
+
+        // Keep the glyphon viewport in sync with the current surface size.
+        self.viewport.update(
+            &self.queue,
+            Resolution {
+                width: self.surface_config.width,
+                height: self.surface_config.height,
+            },
+        );
+
+        // --- tab bar layout (also stored for click hit-testing) --------------
+        self.tab_hit_rects.clear();
+        let mut x = 0.0;
+        for (i, tw) in self.tab_widths.iter().enumerate() {
+            self.tab_hit_rects.push(TabHit {
+                index: i,
+                x,
+                w: *tw,
+            });
+            x += *tw;
+        }
+
+        // --- text areas: the document + one per tab label --------------------
+        self.update_line_numbers();
+        let (origin_x, origin_y) = self.text_origin();
+        // The document is clipped below the top chrome, so a line scrolled up
+        // past the top never bleeds into the menu/tab bars. (The buffer also
+        // culls at the viewport height, so the bottom is naturally bounded.)
+        let doc_bounds = TextBounds {
+            left: 0,
+            top: origin_y as i32,
+            right: self.surface_config.width as i32,
+            // Stop at the status bar: a partially visible last row must not
+            // draw over it.
+            bottom: (self.surface_config.height as f32 - STATUS_BAR_HEIGHT) as i32,
+        };
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: self.surface_config.width as i32,
+            bottom: self.surface_config.height as i32,
+        };
+        let fg = rgb(self.theme.foreground);
+        let mut areas: Vec<TextArea> = vec![TextArea {
+            buffer: &self.views[self.active].text_buffer,
+            left: origin_x,
+            top: origin_y,
+            scale: 1.0,
+            bounds: doc_bounds,
+            default_color: fg,
+            custom_glyphs: &[],
+        }];
+
+        // Line numbers: left of the document, aligned row-for-row with it.
+        areas.push(TextArea {
+            buffer: &self.line_number_buffer,
+            left: origin_x - self.views[self.active].line_number_width,
+            top: origin_y + self.line_number_top,
+            scale: 1.0,
+            bounds: doc_bounds,
+            default_color: fg,
+            custom_glyphs: &[],
+        });
+
+        // Menu bar titles (one text area each, positioned by `menu_hit_rects`).
+        let menu_top = (MENU_BAR_HEIGHT - MENU_FONT * 1.5) / 2.0;
+        for (i, buf) in self.menu_buffers.iter().enumerate() {
+            areas.push(TextArea {
+                buffer: buf,
+                left: self.menu_hit_rects[i].x + MENU_PADDING_X,
+                top: menu_top,
+                scale: 1.0,
+                bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+        // Dropdown items are rendered in a *second* glyphon pass (see the
+        // render pass below), on top of the dropdown's background rect; the
+        // area itself is built there to keep borrows short.
+
+        let label_top = MENU_BAR_HEIGHT + (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
+        for (i, buf) in self.tab_buffers.iter().enumerate() {
+            let active = i == self.active;
+            areas.push(TextArea {
+                buffer: buf,
+                left: self.tab_hit_rects[i].x + TAB_PADDING_X,
+                top: label_top,
+                scale: 1.0,
+                bounds,
+                default_color: if active { fg } else { rgb(self.theme.hint) },
+                custom_glyphs: &[],
+            });
+        }
+
+        // Sidebar rows (when the sidebar is open): one text area below the
+        // top chrome, positioned to match `sidebar_row_at`'s hit-test math.
+        if self.sidebar_open {
+            areas.push(TextArea {
+                buffer: &self.sidebar_buffer,
+                left: PADDING,
+                top: TOP_BAR_HEIGHT + PADDING,
+                scale: 1.0,
+                bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+
+        // Status bar text: the diagnostic message under the cursor, if any.
+        if !self.status_message.is_empty() {
+            areas.push(TextArea {
+                buffer: &self.status_buffer,
+                left: PADDING,
+                top: self.surface_config.height as f32 - STATUS_BAR_HEIGHT + 4.0,
+                scale: 1.0,
+                bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+
+        // Shape + rasterize any dirty glyphs into the atlas.
+        self.text_renderer
+            .prepare(
+                &self.device,
+                &self.queue,
+                &mut self.font_system,
+                &mut self.atlas,
+                &self.viewport,
+                areas,
+                &mut self.swash_cache,
+            )
+            .expect("failed to prepare text");
+
+        // --- geometry: cursor + selection, in screen space -------------------
+        let cursor_pos = self.views[self.active]
+            .text_buffer
+            .cursor_position(&Cursor::new(self.cursor_line, self.cursor_index))
+            .unwrap_or((0.0, 0.0));
+        let selection_rects = self.selection_rects();
+
+        // Build the vertex buffer. Draw order matters:
+        //   [tab bar + selections]  -> behind the text
+        //   [cursor]                -> in front of the text
+        let w = self.surface_config.width as f32;
+        let mut vertices: Vec<RectVertex> = Vec::new();
+
+        // Top chrome: menu bar + tab bar + separators. All derived from the
+        // theme background so light themes get light chrome.
+        let bg = self.theme.background;
+        let chrome = shade(bg, 0.85);
+        let tab_inactive = shade(bg, 1.1);
+        let tab_active = shade(bg, 1.35);
+        let separator = shade(bg, 1.6);
+
+        // Menu bar background + bottom separator; highlight the open title.
+        push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
+        push_rect(&mut vertices, 0.0, MENU_BAR_HEIGHT - 1.0, w, 1.0, separator);
+        // A hovered title gets a fainter highlight than the open one.
+        if let Some(hi) = self.menu_hover.0
+            && self.open_menu != Some(hi)
+            && let Some(title) = self.menu_hit_rects.get(hi).copied()
+        {
+            push_rect(
+                &mut vertices,
+                title.x,
+                0.0,
+                title.w,
+                MENU_BAR_HEIGHT - 1.0,
+                tab_inactive,
+            );
+        }
+        if let Some(mi) = self.open_menu
+            && let Some(title) = self.menu_hit_rects.get(mi).copied()
+        {
+            push_rect(
+                &mut vertices,
+                title.x,
+                0.0,
+                title.w,
+                MENU_BAR_HEIGHT,
+                tab_active,
+            );
+        }
+
+        // Tab bar (below the menu bar) + per-tab backgrounds + separator.
+        push_rect(
+            &mut vertices,
+            0.0,
+            MENU_BAR_HEIGHT,
+            w,
+            TAB_BAR_HEIGHT,
+            chrome,
+        );
+        for hit in &self.tab_hit_rects {
+            let color = if hit.index == self.active {
+                tab_active
+            } else {
+                tab_inactive
+            };
+            push_rect(
+                &mut vertices,
+                hit.x,
+                MENU_BAR_HEIGHT,
+                hit.w,
+                TAB_BAR_HEIGHT,
+                color,
+            );
+        }
+        push_rect(&mut vertices, 0.0, TOP_BAR_HEIGHT - 1.0, w, 1.0, separator);
+
+        // Sidebar background + separator (when open).
+        if self.sidebar_open {
+            push_rect(
+                &mut vertices,
+                0.0,
+                TOP_BAR_HEIGHT,
+                SIDEBAR_WIDTH,
+                self.surface_config.height as f32 - TOP_BAR_HEIGHT,
+                chrome,
+            );
+            push_rect(
+                &mut vertices,
+                SIDEBAR_WIDTH - 1.0,
+                TOP_BAR_HEIGHT,
+                1.0,
+                self.surface_config.height as f32 - TOP_BAR_HEIGHT,
+                separator,
+            );
+            // Highlight the selected row while the sidebar is focused.
+            if self.sidebar_focused && self.sidebar_selected < self.sidebar_entries.len() {
+                let ry =
+                    TOP_BAR_HEIGHT + PADDING + self.sidebar_selected as f32 * SIDEBAR_LINE_HEIGHT;
+                push_rect(
+                    &mut vertices,
+                    0.0,
+                    ry,
+                    SIDEBAR_WIDTH,
+                    SIDEBAR_LINE_HEIGHT,
+                    [0.23, 0.38, 0.7, 0.5],
+                );
+            }
+        }
+
+        // Selections (translucent blue, behind the text).
+        for (rx, ry, rw, rh) in &selection_rects {
+            push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
+        }
+
+        // Find matches (Phase 5c): a translucent band behind every match.
+        let mut find_color = rgba(self.theme.warning);
+        find_color[3] = 0.35;
+        for (rx, ry, rw, rh) in self.find_rects() {
+            push_rect(&mut vertices, rx, ry, rw, rh, find_color);
+        }
+
+        // Git change gutter (Phase 3e): a small bar left of every line that
+        // differs from HEAD, colored by the theme's "modified" color.
+        // Positions come from the (scroll-aware) buffer so markers track
+        // scrolled text; lines outside the viewport are skipped.
+        let gutter_color = rgba(self.theme.modified);
+        let doc_bottom = self.surface_config.height as f32 - STATUS_BAR_HEIGHT;
+        for &line in &self.views[self.active].gutter_lines {
+            let Some((_, line_top)) = self.views[self.active]
+                .text_buffer
+                .cursor_position(&Cursor::new(line, 0))
+            else {
+                continue; // not shaped (culled by scroll) — skip
+            };
+            let y = origin_y + line_top + 2.0;
+            if y + self.line_height < origin_y || y > doc_bottom {
+                continue; // scrolled out of view
+            }
+            push_rect(
+                &mut vertices,
+                origin_x - 10.0,
+                y,
+                4.0,
+                self.line_height - 4.0,
+                gutter_color,
+            );
+        }
+
+        // Diagnostic underlines (Phase 3d): a thin colored bar under each
+        // diagnostic range, colored by severity.
+        let diag_rects = self.diagnostic_rects(editor);
+        for (rx, ry, rw, rh, color) in &diag_rects {
+            push_rect(&mut vertices, *rx, *ry, *rw, *rh, *color);
+        }
+
+        // Vertical scrollbar (Phase 4h): right edge of the document area,
+        // drawn only when the document overflows the viewport. The thumb
+        // brightens while hovered or dragged.
+        if let Some((sb_x, _track_y, thumb_y, thumb_h)) =
+            self.scrollbar_geometry(editor.lines().len())
+        {
+            let hovered = self.scrollbar_drag.is_some()
+                || self
+                    .last_mouse
+                    .is_some_and(|(mx, my)| mx >= sb_x && my >= thumb_y && my <= thumb_y + thumb_h);
+            let mut thumb = rgba(self.theme.foreground);
+            thumb[3] = if hovered { 0.40 } else { 0.22 };
+            // Inset the thumb so it reads as a handle, not a full-width bar.
+            push_rect(
+                &mut vertices,
+                sb_x + 3.0,
+                thumb_y,
+                SCROLLBAR_WIDTH - 6.0,
+                thumb_h,
+                thumb,
+            );
+        }
+
+        // Status bar background (bottom strip) + top border. Behind the text
+        // range: the status message rides the glyphon pass on top of it.
+        let h = self.surface_config.height as f32;
+        push_rect(
+            &mut vertices,
+            0.0,
+            h - STATUS_BAR_HEIGHT,
+            w,
+            STATUS_BAR_HEIGHT,
+            chrome,
+        );
+        push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, 1.0, separator);
+
+        // Everything above is drawn *behind* the text; everything below is
+        // drawn *in front of* it (and, for the dropdown, above the text but
+        // below the dropdown's own item text).
+        let behind_text = vertices.len();
+
+        // The cursor bar (drawn in front of the text), in the theme's
+        // foreground so it stays visible on light themes too.
+        push_rect(
+            &mut vertices,
+            origin_x + cursor_pos.0,
+            origin_y + cursor_pos.1,
+            CURSOR_WIDTH,
+            self.line_height,
+            rgba(self.theme.foreground),
+        );
+
+        // Dropdown menu (when open): background box + border + hover highlight,
+        // on top of the document text; its item text rides a second glyphon
+        // pass after this range.
+        if let (Some((bx, by, bw, bh)), items) = self.dropdown_geometry() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+            if let Some(i) = self.menu_hover.1
+                && i < items.len()
+            {
+                let (ix, iy, iw, ih) = items[i];
+                push_rect(&mut vertices, ix, iy, iw, ih, tab_active);
+            }
+        }
+
+        // Command palette (when open): same treatment as the dropdown — box,
+        // border, a separator under the input row, and the selected row.
+        if let Some(((bx, by, bw, bh), items)) = self.palette_geometry() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+            let input_bottom = by + 4.0 + crate::view::layout::MENU_ROW_HEIGHT;
+            push_rect(&mut vertices, bx, input_bottom - 1.0, bw, 1.0, separator);
+            if let Some(palette) = self.palette.as_ref()
+                && let Some((ix, iy, iw, ih)) =
+                    items.get(palette.selected.saturating_sub(palette.top))
+            {
+                push_rect(&mut vertices, ix + 1.0, *iy, iw - 2.0, *ih, tab_active);
+            }
+        }
+
+        // Upload this frame's geometry + viewport uniforms.
+        self.ensure_vertex_capacity(vertices.len());
+        self.queue
+            .write_buffer(&self.rect_vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+        let viewport_uniforms = RectUniforms {
+            viewport: [w, self.surface_config.height as f32],
+            pad: [0.0, 0.0],
+        };
+        self.queue.write_buffer(
+            &self.rect_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&viewport_uniforms),
+        );
+
+        // Acquire the next swapchain image.
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                self.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+                self.surface.configure(&self.device, &self.surface_config);
+                self.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface = self
+                    .instance
+                    .create_surface(self.window.clone())
+                    .expect("recreate surface");
+                self.surface.configure(&self.device, &self.surface_config);
+                self.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                panic!("surface validation error");
+            }
+        };
+
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear({
+                            let bg = rgba(self.theme.background);
+                            wgpu::Color {
+                                r: bg[0] as f64,
+                                g: bg[1] as f64,
+                                b: bg[2] as f64,
+                                a: 1.0,
+                            }
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            pass.set_pipeline(&self.rect_pipeline);
+            pass.set_bind_group(0, &self.rect_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
+
+            // 1) Chrome, selections, gutter, diagnostics (behind the text).
+            pass.draw(0..behind_text as u32, 0..1);
+
+            // 2) The text: document + chrome labels + status message.
+            self.text_renderer
+                .render(&self.atlas, &self.viewport, &mut pass)
+                .expect("failed to render text");
+
+            // 3) Cursor + dropdown background (in front of the text). The
+            //    glyphon render above swapped the pipeline/buffers, so they
+            //    must be re-bound before drawing our own rects again.
+            pass.set_pipeline(&self.rect_pipeline);
+            pass.set_bind_group(0, &self.rect_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
+            pass.draw(behind_text as u32..vertices.len() as u32, 0..1);
+
+            // 4) Overlay text — the open dropdown's items or the command
+            //    palette's rows — on top of the overlay's background.
+            //    (prepare() rebuilds the glyph vertex list, so this second
+            //    pass must follow the first render.)
+            let overlay = match (self.dropdown_geometry(), self.palette_text_origin()) {
+                ((Some((bx, by, _, _)), _), _) => {
+                    Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0))
+                }
+                (_, Some((px, py))) => Some((&self.palette_buffer, px, py)),
+                _ => None,
+            };
+            if let Some((buffer, left, top)) = overlay {
+                let overlay_areas = [TextArea {
+                    buffer,
+                    left,
+                    top,
+                    scale: 1.0,
+                    bounds,
+                    default_color: fg,
+                    custom_glyphs: &[],
+                }];
+                self.text_renderer
+                    .prepare(
+                        &self.device,
+                        &self.queue,
+                        &mut self.font_system,
+                        &mut self.atlas,
+                        &self.viewport,
+                        overlay_areas,
+                        &mut self.swash_cache,
+                    )
+                    .expect("failed to prepare overlay text");
+                self.text_renderer
+                    .render(&self.atlas, &self.viewport, &mut pass)
+                    .expect("failed to render overlay text");
+            }
+        }
+
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(frame);
+        // NOTE: no `atlas.trim()` here. Trim advances the atlas generation
+        // counter, making this frame's glyphs eviction candidates while the
+        // submitted commands may still be in flight on the GPU; a later frame
+        // needing atlas space would then overwrite rects those draws sample
+        // (solid black boxes over text). Atlas growth is bounded by the
+        // glyph/color variants we actually use, so not trimming is safe here.
+    }
+
+    /// Compute selection highlight rectangles in screen space. Each entry is
+    /// (x, y, w, h) in physical pixels. Returns empty if there is no selection.
+    pub(crate) fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        // A collapsed cursor has no selection.
+        if self.anchor_line == self.cursor_line && self.anchor_index == self.cursor_index {
+            return Vec::new();
+        }
+        // Sort into (start, end) order: the selection may be "backwards"
+        // (anchor after the head, e.g. shift+left from mid-line), and
+        // `highlight()` expects start <= end.
+        let (mut start_line, mut start_index) = (self.anchor_line, self.anchor_index);
+        let (mut end_line, mut end_index) = (self.cursor_line, self.cursor_index);
+        if (start_line, start_index) > (end_line, end_index) {
+            std::mem::swap(&mut start_line, &mut end_line);
+            std::mem::swap(&mut start_index, &mut end_index);
+        }
+        let start = Cursor::new(start_line, start_index);
+        let end = Cursor::new(end_line, end_index);
+
+        let (ox, oy) = self.text_origin();
+        let mut rects = Vec::new();
+        for run in self.views[self.active].text_buffer.layout_runs() {
+            // `highlight()` has NO line-range filter of its own: for a run
+            // whose line differs from both cursor lines, its per-glyph test
+            // short-circuits to "selected" and reports the *whole line*.
+            // It is only correct for runs inside [start.line, end.line],
+            // so skip everything outside that range.
+            if run.line_i < start.line || run.line_i > end.line {
+                continue;
+            }
+            for (x_left, x_width) in run.highlight(start, end) {
+                if x_width <= 0.0 {
+                    continue;
+                }
+                // run.line_top is relative to the buffer origin; add the origin.
+                rects.push((ox + x_left, oy + run.line_top, x_width, self.line_height));
+            }
+        }
+        rects
+    }
+
+    /// Underline rectangles for the active editor's diagnostics (Phase 3d).
+    /// Each entry: (x, y, w, h, color). LSP character offsets (UTF-16 units)
+    /// are converted to byte indices, then to screen x via the text layout.
+    pub(crate) fn diagnostic_rects(&self, editor: &Editor) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
+        let (ox, oy) = self.text_origin();
+        let mut out = Vec::new();
+        let max_line = editor.lines().len().saturating_sub(1);
+        for d in &editor.diagnostics {
+            let color = severity_color(&self.theme, d.severity);
+            let start_line = d.start_line.min(max_line);
+            let end_line = d.end_line.min(max_line);
+            for line in start_line..=end_line {
+                let text = &editor.lines()[line];
+                // First/last line of a multi-line diagnostic is partial;
+                // middle lines are underlined in full.
+                let start_char = if line == d.start_line {
+                    d.start_char
+                } else {
+                    0
+                };
+                let end_char = if line == d.end_line {
+                    d.end_char
+                } else {
+                    text.chars().count()
+                };
+                let sb = lsp_char_to_byte(text, start_char);
+                let eb = lsp_char_to_byte(text, end_char);
+                // `cursor_position` is scroll-aware; None means the line is
+                // outside the scroll window (culled from shaping) — skip it
+                // rather than draw the underline somewhere wrong.
+                let Some((x0, y)) = self.views[self.active]
+                    .text_buffer
+                    .cursor_position(&Cursor::new(line, sb))
+                else {
+                    continue;
+                };
+                let (x1, _) = self.views[self.active]
+                    .text_buffer
+                    .cursor_position(&Cursor::new(line, eb))
+                    .unwrap_or((x0, y));
+                // Thin bar just below the text baseline area of the line.
+                out.push((
+                    ox + x0,
+                    oy + y + self.line_height - 3.0,
+                    (x1 - x0).max(2.0),
+                    2.0,
+                    color,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Update the status bar to show the message of the diagnostic under the
+    /// cursor (if any). Re-shapes only when the message actually changes.
+    pub(crate) fn update_status(&mut self, editor: &Editor) {
+        // The find bar takes over the status bar while it is open.
+        let msg = self
+            .notice
+            .clone()
+            .or_else(|| self.find_status(editor))
+            .unwrap_or_else(|| {
+                editor
+                    .diagnostics
+                    .iter()
+                    .find(|d| d.start_line <= self.cursor_line && self.cursor_line <= d.end_line)
+                    .map(|d| d.message.lines().next().unwrap_or("").to_string())
+                    .unwrap_or_default()
+            });
+        if msg != self.status_message {
+            self.status_message = msg;
+            self.status_buffer.set_text(
+                &self.status_message,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Advanced,
+                None,
+            );
+            self.status_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+        }
+    }
+}
