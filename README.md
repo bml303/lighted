@@ -81,9 +81,48 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 3a — syntax highlighting**~~ ✅ done (tree-sitter, Rust grammar).
 - **Phase 3b — tabs / multiple buffers.**
 - **Phase 3c — file tree sidebar.**
-- **Phase 3d — LSP** (diagnostics, completion, go-to-definition).
-- **Phase 3e — git integration** (dirt markers, blame).
+- **Phase 3d — LSP** (diagnostics first; completion/hover later).
+- **Phase 3e — git integration** (save, dirty markers, change gutter).
 - **Phase 4 — ecosystem:** plugins (WASM), embedded terminal, and optionally real-time collaboration.
+
+## Plugin strategy (decision record)
+
+Question asked: *can lighted's plugin API be made compatible with Zed, so
+existing Zed plugins work?*
+
+**Short answer: not the plugin binaries — but yes to the valuable assets, and
+yes to the language servers they bridge to.**
+
+What a Zed extension actually is: a WASM *component* (`wasm32-wasip2`) run in
+Wasmtime, speaking a **versioned WIT interface** defined in Zed's
+`crates/extension_api/wit/` (v0.0.1 … v0.8.0+), with the version embedded in
+the wasm and checked by Zed's host per release channel. Running existing Zed
+`.wasm` binaries in lighted would mean re-implementing Zed's `extension_host`
+crate: the exact WIT surface for every supported version, plus the semantics
+behind it (worktrees, projects, key-value store, HTTP, capability sandbox, LSP
+plumbing) — much of which assumes Zed's world model we don't have. Not worth
+it, and Zed breaks its own API between versions anyway.
+
+The insight: **the reusable assets in the Zed ecosystem are not the wasm.**
+
+| Extension content | Form | Reachable by lighted? |
+|---|---|---|
+| Themes | pure JSON color maps | ✅ read as-is |
+| Snippets | pure JSON | ✅ read as-is |
+| Languages | tree-sitter grammars + `highlights.scm` queries | ✅ lighted already uses tree-sitter — query-based highlighting is the planned upgrade from the kind-based highlighter (3a) |
+| Language servers | native binaries (rust-analyzer, tsserver…); the wasm is just a bridge that spawns them | ✅ via a direct LSP client (3d) — no wasm layer needed |
+| Procedural wasm logic | Zed-specific ABI | ❌ deliberately out of scope |
+
+So the plan for Phase 4:
+
+1. **LSP client first** (3d) — unlocks the largest ecosystem payoff directly.
+2. **Zed *asset* compatibility** — a small loader for `extension.toml`,
+   `themes/*.json`, and `languages/*/highlights.scm` from Zed's extensions
+   directory. Cheap, and it upgrades highlighting to real `.scm` queries.
+3. **Own plugin API as WASM components with WIT** — same technology Zed uses
+   (`wasm32-wasip2` + Wasmtime), our own interface. If Zed compatibility ever
+   matters, the WIT definitions are the seam: vendor a *subset* of Zed's
+   interfaces and adapt the host side, rather than chasing the full ABI.
 
 ## Notes
 
