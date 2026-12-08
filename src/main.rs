@@ -1,4 +1,4 @@
-//! lighted — Phase 2: a native, GPU-rendered editor foundation in Rust.
+//! lighted — Phase 3: a native, GPU-rendered editor in Rust.
 //!
 //! Rendering pipeline (this file):
 //!
@@ -10,8 +10,13 @@
 //! selection are expressed as cosmic-text `Cursor` positions, converting them to
 //! pixels for rendering is cheap: `buffer.cursor_position()` gives the caret
 //! location, and `LayoutRun::highlight()` gives the selection rectangles.
+//!
+//! Syntax highlighting (see `highlight.rs`) parses the document with
+//! tree-sitter and feeds colored spans to cosmic-text via `set_rich_text`, so
+//! colors ride along with the normal shaping pipeline — no extra passes.
 
 mod editor;
+mod highlight;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -21,6 +26,7 @@ use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
+use highlight::{Highlighter, Span};
 use winit::{
     dpi::LogicalSize,
     event::WindowEvent,
@@ -38,6 +44,40 @@ const CURSOR_WIDTH: f32 = 3.0;
 struct RectVertex {
     pos: [f32; 2],
     color: [f32; 4],
+}
+
+/// Base text attributes: monospace, the default light-gray foreground.
+fn base_attrs() -> Attrs<'static> {
+    Attrs::new()
+        .family(Family::Monospace)
+        .color(Color::rgb(0xD4, 0xD4, 0xD4))
+}
+
+/// Split `text` at the highlight spans into `(slice, attrs)` pairs for
+/// cosmic-text's `set_rich_text`. Spans must be byte-aligned to char
+/// boundaries (tree-sitter guarantees this) and are applied in order;
+/// overlapping spans are dropped (outermost wins).
+fn rich_text<'a>(text: &'a str, spans: Vec<Span>) -> Vec<(&'a str, Attrs<'a>)> {
+    let base = base_attrs();
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for span in spans {
+        // Skip spans that overlap what we've already emitted, or fall
+        // outside the text (defensive; shouldn't happen with tree-sitter).
+        if span.range.start < pos || span.range.end > text.len() {
+            continue;
+        }
+        if span.range.start > pos {
+            out.push((&text[pos..span.range.start], base.clone()));
+        }
+        let attrs = base.clone().color(Color::rgb(span.color.0, span.color.1, span.color.2));
+        out.push((&text[span.range.clone()], attrs));
+        pos = span.range.end;
+    }
+    if pos < text.len() {
+        out.push((&text[pos..], base));
+    }
+    out
 }
 
 fn main() {
@@ -162,6 +202,9 @@ struct WindowState {
     text_renderer: TextRenderer,
     text_buffer: Buffer,
 
+    /// Syntax highlighter (tree-sitter). Re-parses the doc on each sync.
+    highlighter: Highlighter,
+
     line_height: f32,
 
     /// Current cursor position (line, byte index), synced from the Editor.
@@ -232,9 +275,14 @@ impl WindowState {
         let phys_w = (physical.width as f64 * scale_factor) as f32;
         let phys_h = (physical.height as f64 * scale_factor) as f32;
         text_buffer.set_size(Some(phys_w), Some(phys_h));
-        text_buffer.set_text(
-            &editor.text(),
-            &Attrs::new().family(Family::Monospace),
+
+        // Syntax highlighting: parse + color spans, then set as rich text.
+        let mut highlighter = Highlighter::new(editor.source.as_deref());
+        let text = editor.text();
+        let spans = highlighter.highlight(&text);
+        text_buffer.set_rich_text(
+            rich_text(&text, spans),
+            &base_attrs(),
             Shaping::Advanced,
             None,
         );
@@ -257,6 +305,7 @@ impl WindowState {
             atlas,
             text_renderer,
             text_buffer,
+            highlighter,
             line_height: editor.line_height,
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
@@ -272,10 +321,14 @@ impl WindowState {
     }
 
     /// Push the editor's current text into the cosmic-text buffer and re-shape.
+    /// Re-parses for syntax highlighting on every call (fine for a spike;
+    /// incremental re-parse is the Phase 3+ upgrade).
     fn sync_text_buffer(&mut self, editor: &Editor) {
-        self.text_buffer.set_text(
-            &editor.text(),
-            &Attrs::new().family(Family::Monospace),
+        let text = editor.text();
+        let spans = self.highlighter.highlight(&text);
+        self.text_buffer.set_rich_text(
+            rich_text(&text, spans),
+            &base_attrs(),
             Shaping::Advanced,
             None,
         );

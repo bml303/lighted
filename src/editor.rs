@@ -45,13 +45,15 @@ impl Editor {
             }
             None => (
                 None,
-                "Welcome to lighted Phase 2!\n\n\
+                "Welcome to lighted Phase 3!\n\n\
                  This is a native, GPU-rendered editor built with:\n\
                  • winit (window)\n\
                  • wgpu (GPU)\n\
-                 • glyphon (text rendering via cosmic-text)\n\n\
+                 • glyphon (text rendering via cosmic-text)\n\
+                 • tree-sitter (syntax highlighting)\n\n\
                  Try typing, moving the cursor with arrow keys, and selecting\n\
-                 text with Shift+arrow keys.\n\n\
+                 text with Shift+arrow keys. Open a .rs file to see syntax\n\
+                 highlighting in action.\n\n\
                  This is a learning spike, not a finished editor.\n"
                     .to_string(),
             ),
