@@ -136,7 +136,7 @@ impl Application {
         let extend = state.modifiers.shift_key();
         let active = state.active;
         let cursor = self.editors[active].cursor;
-        let (new_cursor, _) = match state.text_buffer.cursor_motion(
+        let (new_cursor, _) = match state.views[state.active].text_buffer.cursor_motion(
             &mut state.font_system,
             cursor,
             None,
@@ -163,14 +163,15 @@ impl Application {
         let extend = state.modifiers.shift_key();
         let active = state.active;
         let cursor = self.editors[active].cursor;
-        let (new_cursor, _) =
-            match state
-                .text_buffer
-                .cursor_motion(&mut state.font_system, cursor, None, motion)
-            {
-                Some(pair) => pair,
-                None => return,
-            };
+        let (new_cursor, _) = match state.views[state.active].text_buffer.cursor_motion(
+            &mut state.font_system,
+            cursor,
+            None,
+            motion,
+        ) {
+            Some(pair) => pair,
+            None => return,
+        };
         let editor = &mut self.editors[active];
         // Normalize affinity: cosmic-text's motions can return cursors with
         // Affinity::After at glyph boundaries; the editor state only cares

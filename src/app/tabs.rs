@@ -4,7 +4,6 @@ use winit::keyboard::KeyCode;
 
 use crate::app::{Application, PendingAction};
 use crate::editor::Editor;
-use crate::highlight::Highlighter;
 
 impl Application {
     pub(crate) fn activate_tab(&mut self, idx: usize) {
@@ -20,6 +19,7 @@ impl Application {
     pub(crate) fn new_tab(&mut self) {
         self.editors.push(Editor::new_empty());
         if let Some(state) = self.window_state.as_mut() {
+            state.add_view(&self.editors[self.editors.len() - 1]);
             state.active = self.editors.len() - 1;
         }
         self.sync_active_tab();
@@ -54,11 +54,13 @@ impl Application {
             // Never end up with zero tabs: reset the only document instead.
             self.editors[0] = Editor::new_empty();
             if let Some(state) = self.window_state.as_mut() {
+                state.reset_view(0, &self.editors[0]);
                 state.active = 0;
             }
         } else {
             self.editors.remove(idx);
             if let Some(state) = self.window_state.as_mut() {
+                state.remove_view(idx);
                 state.active = idx.min(self.editors.len() - 1);
             }
         }
@@ -96,6 +98,7 @@ impl Application {
         }
         self.editors.push(Editor::load(Some(path.as_path())));
         if let Some(state) = self.window_state.as_mut() {
+            state.add_view(&self.editors[self.editors.len() - 1]);
             state.active = self.editors.len() - 1;
         }
         self.sync_active_tab();
@@ -118,16 +121,19 @@ impl Application {
         state.window.request_redraw();
     }
 
-    /// Re-sync everything that depends on the active tab: highlighter language,
-    /// text buffer, tab labels, window title. Called after any tab change.
+    /// Re-sync everything that depends on which tab is active: cursor and
+    /// selection, line numbers, find matches, tab labels, window title, git
+    /// markers. The document's text itself lives in its own view and is not
+    /// touched. Called after any tab change.
     pub(crate) fn sync_active_tab(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
+        debug_assert_eq!(state.views.len(), self.editors.len());
         let active = state.active;
-        // The highlighter's grammar + colors depend on the file being edited.
-        state.highlighter = Highlighter::new(self.editors[active].source.as_deref(), &self.theme);
-        state.sync_text_buffer(&self.editors[active]);
+        state.sync_cursor(&self.editors[active]);
+        state.line_number_key.1 = usize::MAX; // different document: rebuild
+        state.find_refresh(&self.editors[active]);
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[active]);
         state.update_gutter(&self.editors[active]);

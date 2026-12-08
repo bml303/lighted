@@ -3,6 +3,7 @@
 //! across this module's files by concern; this file holds the struct, its
 //! construction, and the document-text plumbing (sync, re-flow, key motions).
 
+pub(crate) mod doc;
 pub(crate) mod layout;
 mod line_numbers;
 pub(crate) mod menu;
@@ -16,6 +17,8 @@ mod tabs;
 
 use std::sync::Arc;
 
+use crate::view::doc::DocView;
+
 use glyphon::{
     Attrs, Buffer, Cache, ColorMode, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache,
     TextAtlas, TextRenderer, Viewport,
@@ -25,8 +28,6 @@ use winit::keyboard::{KeyCode, ModifiersState};
 use winit::window::Window;
 
 use crate::editor::{Editor, PADDING};
-use crate::git;
-use crate::highlight::Highlighter;
 use crate::theme::Theme;
 use crate::view::layout::{
     MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, SCROLLBAR_WIDTH, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT,
@@ -36,7 +37,7 @@ use crate::view::menu::MENUS;
 use crate::view::rects::create_rect_pipeline;
 use crate::view::search::FindState;
 use crate::view::sidebar::SidebarEntry;
-use crate::view::style::{base_attrs, rich_text};
+use crate::view::style::base_attrs;
 
 pub(crate) struct WindowState {
     /// The active color scheme; drives chrome, text, gutter, diagnostics.
@@ -53,10 +54,10 @@ pub(crate) struct WindowState {
     pub(crate) viewport: Viewport,
     pub(crate) atlas: TextAtlas,
     pub(crate) text_renderer: TextRenderer,
-    pub(crate) text_buffer: Buffer,
 
-    /// Syntax highlighter (tree-sitter). Re-parses the doc on each sync.
-    pub(crate) highlighter: Highlighter,
+    /// One view per open document, parallel to `Application::editors`; the
+    /// one at `active` is drawn. See `view::doc`.
+    pub(crate) views: Vec<DocView>,
 
     pub(crate) line_height: f32,
 
@@ -94,10 +95,6 @@ pub(crate) struct WindowState {
     /// Width of the open dropdown (widest item + padding).
     pub(crate) dropdown_width: f32,
 
-    /// Fractional remainder of vertical scroll, in lines — accumulates small
-    /// trackpad deltas until a whole line scrolls (Phase 4b).
-    pub(crate) wheel_accum: f32,
-
     /// Scrollbar drag state: while `Some`, the left button is held on the
     /// scrollbar thumb; the value is the grab offset (px from the thumb's
     /// top edge), so the thumb doesn't jump to the cursor on pickup.
@@ -110,10 +107,6 @@ pub(crate) struct WindowState {
     pub(crate) line_number_key: (Vec<Option<usize>>, usize),
     /// Screen y offset (relative to the text origin) of the first row.
     pub(crate) line_number_top: f32,
-    /// Digits the column currently reserves, and the resulting width in
-    /// pixels (digits × monospace advance + `LINE_NUMBER_GAP`).
-    pub(crate) line_number_digits: usize,
-    pub(crate) line_number_width: f32,
     /// Advance width of one monospace digit at the editor font size.
     pub(crate) char_width: f32,
 
@@ -152,10 +145,6 @@ pub(crate) struct WindowState {
     pub(crate) status_message: String,
     pub(crate) status_buffer: Buffer,
 
-    /// 0-based line indices that differ from HEAD, for the change gutter
-    /// (Phase 3e). Recomputed on tab switch and after save.
-    pub(crate) gutter_lines: Vec<usize>,
-
     pub(crate) rect_pipeline: wgpu::RenderPipeline,
     pub(crate) rect_bind_group: wgpu::BindGroup,
     pub(crate) rect_uniform_buffer: wgpu::Buffer,
@@ -173,7 +162,6 @@ impl WindowState {
         theme: &Theme,
     ) -> Self {
         let physical = window.inner_size();
-        let scale_factor = window.scale_factor();
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),
@@ -221,29 +209,6 @@ impl WindowState {
             TextAtlas::with_color_mode(&device, &queue, &cache, swapchain_format, ColorMode::Web);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
-
-        let mut text_buffer = Buffer::new(
-            &mut font_system,
-            Metrics::new(editor.font_size, editor.line_height),
-        );
-        let phys_w = (physical.width as f64 * scale_factor) as f32;
-        let phys_h = (physical.height as f64 * scale_factor) as f32;
-        // Viewport height (minus chrome) so scroll clamping/shaping match the
-        // visible document area — see `doc_viewport_height`.
-        let viewport_h = (phys_h - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0);
-        text_buffer.set_size(Some(phys_w), Some(viewport_h));
-
-        // Syntax highlighting: parse + color spans, then set as rich text.
-        let mut highlighter = Highlighter::new(editor.source.as_deref(), theme);
-        let text = editor.text();
-        let spans = highlighter.highlight(&text);
-        text_buffer.set_rich_text(
-            rich_text(&text, spans, theme),
-            &base_attrs(theme),
-            Shaping::Advanced,
-            None,
-        );
-        text_buffer.shape_until_scroll(&mut font_system, false);
 
         // Line numbers: same metrics as the document so rows line up 1:1.
         let mut line_number_buffer = Buffer::new(
@@ -334,8 +299,7 @@ impl WindowState {
             viewport,
             atlas,
             text_renderer,
-            text_buffer,
-            highlighter,
+            views: Vec::new(),
             line_height: editor.line_height,
             active: 0,
             sidebar_open: true,
@@ -352,13 +316,10 @@ impl WindowState {
             open_menu: None,
             dropdown_buffer,
             dropdown_width: 0.0,
-            wheel_accum: 0.0,
             scrollbar_drag: None,
             line_number_buffer,
             line_number_key: (Vec::new(), usize::MAX),
             line_number_top: 0.0,
-            line_number_digits: 0,
-            line_number_width: 0.0,
             char_width,
             find: None,
             notice: None,
@@ -373,17 +334,14 @@ impl WindowState {
             last_click_count: 0,
             status_message: String::new(),
             status_buffer,
-            gutter_lines: Vec::new(),
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,
             rect_vertex_buffer,
             window,
         };
-        // Reserve the line-number column (this also re-flows the text to the
-        // width that remains).
-        state.update_line_number_width(editor.lines().len());
-        state.reflow_text();
+        // The first document's view (shaped, highlighted, sized).
+        state.add_view(editor);
         // Populate the sidebar's entries + shaped buffer (open by default).
         state.rebuild_sidebar();
         state
@@ -392,15 +350,27 @@ impl WindowState {
     /// Top-left corner of the document text area, in physical pixels.
     /// Shifted right when the sidebar is open; sits below the menu + tab bars.
     pub(crate) fn text_origin(&self) -> (f32, f32) {
+        let width = self.views[self.active].line_number_width;
+        (self.text_origin_x_for(width), TOP_BAR_HEIGHT + PADDING)
+    }
+
+    /// Left edge of the document text for a line-number column of the given
+    /// width: right of the sidebar (when open), the padding and the column.
+    fn text_origin_x_for(&self, line_number_width: f32) -> f32 {
         let sx = if self.sidebar_open {
             SIDEBAR_WIDTH
         } else {
             0.0
         };
-        (
-            sx + PADDING + self.line_number_width,
-            TOP_BAR_HEIGHT + PADDING,
-        )
+        sx + PADDING + line_number_width
+    }
+
+    /// Width available to the document text for a line-number column of the
+    /// given width. Reserves the scrollbar column so text never flows
+    /// underneath it.
+    pub(crate) fn text_width_for(&self, line_number_width: f32) -> f32 {
+        let ox = self.text_origin_x_for(line_number_width);
+        (self.surface_config.width as f32 - ox - SCROLLBAR_WIDTH).max(1.0)
     }
 
     /// Height of the visible document area: the window minus the top chrome
@@ -418,45 +388,36 @@ impl WindowState {
         (self.doc_viewport_height() - PADDING).max(1.0)
     }
 
-    /// Re-flow the document text for the current available size (window
-    /// resize, sidebar toggle). Sizes are in physical pixels, matching the
-    /// glyphon TextArea placement 1:1.
+    /// Re-flow every document's text for the current available size (window
+    /// resize, sidebar toggle, a line-number column changing width). Sizes
+    /// are in physical pixels, matching the glyphon TextArea placement 1:1.
     pub(crate) fn reflow_text(&mut self) {
-        let (ox, _) = self.text_origin();
-        // Reserve the scrollbar column so text never flows underneath it.
-        let w = (self.surface_config.width as f32 - ox - SCROLLBAR_WIDTH).max(1.0);
         let h = self.text_viewport_height();
-        self.text_buffer.set_size(Some(w), Some(h));
-        self.text_buffer
-            .shape_until_scroll(&mut self.font_system, false);
+        for i in 0..self.views.len() {
+            let w = self.text_width_for(self.views[i].line_number_width);
+            self.views[i].text_buffer.set_size(Some(w), Some(h));
+            self.views[i]
+                .text_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+        }
     }
 
-    /// Push the editor's current text into the cosmic-text buffer and re-shape.
-    /// Re-parses for syntax highlighting on every call (fine for a spike;
-    /// incremental re-parse is the Phase 3+ upgrade).
-    ///
-    /// Scrolling: `set_rich_text` resets the buffer's scroll to the top, so we
-    /// save/restore it around the call — otherwise every keystroke would snap
-    /// the view back to line 1. Afterwards we ask cosmic-text to keep the
-    /// cursor in view (it only scrolls when the cursor is off-screen).
+    /// Push the active editor's current text into its view and re-shape.
+    /// Re-parses for syntax highlighting on every call (fine for now;
+    /// incremental re-parse is a later upgrade). Afterwards cosmic-text is
+    /// asked to keep the cursor in view (it only scrolls when the cursor is
+    /// off-screen).
     pub(crate) fn sync_text_buffer(&mut self, editor: &Editor) {
         self.update_line_number_width(editor.lines().len());
         self.find_refresh(editor);
-        let text = editor.text();
-        let spans = self.highlighter.highlight(&text);
-        let theme = self.theme.clone();
-        let scroll = self.text_buffer.scroll();
-        self.text_buffer.set_rich_text(
-            rich_text(&text, spans, &theme),
-            &base_attrs(&theme),
-            Shaping::Advanced,
-            None,
-        );
-        self.text_buffer.set_scroll(scroll);
+        self.sync_view_text(self.active, editor);
         self.sync_cursor(editor);
         let cursor = Cursor::new(self.cursor_line, self.cursor_index);
-        self.text_buffer
-            .shape_until_cursor(&mut self.font_system, cursor, false);
+        self.views[self.active].text_buffer.shape_until_cursor(
+            &mut self.font_system,
+            cursor,
+            false,
+        );
     }
 
     /// Sync just the cursor/anchor rendering state (no text re-sync).
@@ -471,18 +432,7 @@ impl WindowState {
     /// differ from HEAD, per `git diff`. Cheap enough to redo on tab
     /// switches and saves; a real editor would cache per file.
     pub(crate) fn update_gutter(&mut self, editor: &Editor) {
-        self.gutter_lines.clear();
-        let Some(source) = editor.source.as_deref() else {
-            return; // untitled document: no git history
-        };
-        let path = std::path::Path::new(source);
-        let Some(root) = git::repo_root(path) else {
-            return; // not in a repository
-        };
-        let Ok(rel) = path.strip_prefix(&root) else {
-            return;
-        };
-        self.gutter_lines = git::changed_lines(&root, &rel.to_string_lossy());
+        self.views[self.active].gutter_lines = doc::changed_lines(editor);
     }
 
     /// Route a key press to the editor. Returns true if the editor changed.
@@ -567,10 +517,12 @@ impl WindowState {
         motion: glyphon::cosmic_text::Motion,
         extend: bool,
     ) -> bool {
-        let Some((new_cursor, _)) =
-            self.text_buffer
-                .cursor_motion(&mut self.font_system, editor.cursor, None, motion)
-        else {
+        let Some((new_cursor, _)) = self.views[self.active].text_buffer.cursor_motion(
+            &mut self.font_system,
+            editor.cursor,
+            None,
+            motion,
+        ) else {
             return false;
         };
         // Normalize affinity (see layout_motion): only (line, index) matter.

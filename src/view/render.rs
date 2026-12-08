@@ -74,7 +74,7 @@ impl WindowState {
         };
         let fg = rgb(self.theme.foreground);
         let mut areas: Vec<TextArea> = vec![TextArea {
-            buffer: &self.text_buffer,
+            buffer: &self.views[self.active].text_buffer,
             left: origin_x,
             top: origin_y,
             scale: 1.0,
@@ -86,7 +86,7 @@ impl WindowState {
         // Line numbers: left of the document, aligned row-for-row with it.
         areas.push(TextArea {
             buffer: &self.line_number_buffer,
-            left: origin_x - self.line_number_width,
+            left: origin_x - self.views[self.active].line_number_width,
             top: origin_y + self.line_number_top,
             scale: 1.0,
             bounds: doc_bounds,
@@ -166,7 +166,7 @@ impl WindowState {
             .expect("failed to prepare text");
 
         // --- geometry: cursor + selection, in screen space -------------------
-        let cursor_pos = self
+        let cursor_pos = self.views[self.active]
             .text_buffer
             .cursor_position(&Cursor::new(self.cursor_line, self.cursor_index))
             .unwrap_or((0.0, 0.0));
@@ -279,8 +279,10 @@ impl WindowState {
         // scrolled text; lines outside the viewport are skipped.
         let gutter_color = rgba(self.theme.modified);
         let doc_bottom = self.surface_config.height as f32 - STATUS_BAR_HEIGHT;
-        for &line in &self.gutter_lines {
-            let Some((_, line_top)) = self.text_buffer.cursor_position(&Cursor::new(line, 0))
+        for &line in &self.views[self.active].gutter_lines {
+            let Some((_, line_top)) = self.views[self.active]
+                .text_buffer
+                .cursor_position(&Cursor::new(line, 0))
             else {
                 continue; // not shaped (culled by scroll) — skip
             };
@@ -530,7 +532,7 @@ impl WindowState {
 
         let (ox, oy) = self.text_origin();
         let mut rects = Vec::new();
-        for run in self.text_buffer.layout_runs() {
+        for run in self.views[self.active].text_buffer.layout_runs() {
             // `highlight()` has NO line-range filter of its own: for a run
             // whose line differs from both cursor lines, its per-glyph test
             // short-circuits to "selected" and reports the *whole line*.
@@ -580,10 +582,13 @@ impl WindowState {
                 // `cursor_position` is scroll-aware; None means the line is
                 // outside the scroll window (culled from shaping) — skip it
                 // rather than draw the underline somewhere wrong.
-                let Some((x0, y)) = self.text_buffer.cursor_position(&Cursor::new(line, sb)) else {
+                let Some((x0, y)) = self.views[self.active]
+                    .text_buffer
+                    .cursor_position(&Cursor::new(line, sb))
+                else {
                     continue;
                 };
-                let (x1, _) = self
+                let (x1, _) = self.views[self.active]
                     .text_buffer
                     .cursor_position(&Cursor::new(line, eb))
                     .unwrap_or((x0, y));

@@ -117,6 +117,7 @@ impl Application {
                     // The name (and maybe the language) changed: refresh
                     // tabs, title, highlighting, gutter and the file tree.
                     if let Some(state) = self.window_state.as_mut() {
+                        state.rehighlight_view(idx, &self.editors[idx]);
                         state.rebuild_sidebar();
                     }
                     self.sync_active_tab();

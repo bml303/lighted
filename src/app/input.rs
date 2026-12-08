@@ -262,7 +262,7 @@ impl Application {
         // jitter can't shrink that selection.)
         state.selecting = clicks == 1;
         let (ox, oy) = state.text_origin();
-        if let Some(hit) = state.text_buffer.hit(mx - ox, my - oy) {
+        if let Some(hit) = state.views[state.active].text_buffer.hit(mx - ox, my - oy) {
             // Drop the hit's affinity: it must not leak into editor state.
             let cursor = Cursor::new(hit.line, hit.index);
             let editor = &mut self.editors[state.active];
@@ -291,9 +291,11 @@ impl Application {
             state.sync_cursor(editor);
             // Keep the cursor in view after a click (only scrolls if needed).
             let cursor = Cursor::new(state.cursor_line, state.cursor_index);
-            state
-                .text_buffer
-                .shape_until_cursor(&mut state.font_system, cursor, false);
+            state.views[state.active].text_buffer.shape_until_cursor(
+                &mut state.font_system,
+                cursor,
+                false,
+            );
         }
         state.window.request_redraw();
     }

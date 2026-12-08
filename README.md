@@ -103,6 +103,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `language.rs` — starting the language server and keeping it in sync.
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
+  - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
   - `render.rs` — the per-frame render (text areas, rectangles, the render pass).
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
@@ -135,7 +136,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
 **Rendering mirror** (`view/`):
-- `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from `Editor` via `set_rich_text()` (text + highlight spans).
+- One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from that tab's `Editor` via `set_rich_text()` (text + highlight spans). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.

@@ -14,20 +14,21 @@ impl WindowState {
     /// `wheel_accum` so trackpad scrolling is smooth; `n_lines` is the
     /// document's line count, used to clamp the scroll range.
     pub(crate) fn scroll_by(&mut self, d_lines: f32, n_lines: usize) {
-        self.wheel_accum += d_lines;
-        let whole = self.wheel_accum.trunc();
-        self.wheel_accum -= whole;
+        self.views[self.active].wheel_accum += d_lines;
+        let whole = self.views[self.active].wheel_accum.trunc();
+        self.views[self.active].wheel_accum -= whole;
         if whole == 0.0 {
             return; // not a full line yet — wait for more delta
         }
-        let mut scroll = self.text_buffer.scroll();
+        let mut scroll = self.views[self.active].text_buffer.scroll();
         let visible = (self.text_viewport_height() / self.line_height) as i64;
         let max_line = (n_lines as i64 - visible).max(0);
         let new_line = (scroll.line as i64 + whole as i64).clamp(0, max_line);
         scroll.line = new_line as usize;
         scroll.vertical = 0.0; // wheel scrolling snaps to line boundaries
-        self.text_buffer.set_scroll(scroll);
-        self.text_buffer
+        self.views[self.active].text_buffer.set_scroll(scroll);
+        self.views[self.active]
+            .text_buffer
             .shape_until_scroll(&mut self.font_system, false);
     }
 
@@ -49,7 +50,7 @@ impl WindowState {
         // nothing.
         let y = (my - oy).clamp(0.0, (bottom - oy - 1.0).max(0.0));
         let x = (mx - ox).max(0.0);
-        editor.cursor = match self.text_buffer.hit(x, y) {
+        editor.cursor = match self.views[self.active].text_buffer.hit(x, y) {
             // Drop the hit's affinity: it must not leak into editor state.
             Some(hit) => Cursor::new(hit.line, hit.index),
             // No row under the mouse: it is below the last line of a
@@ -69,7 +70,7 @@ impl WindowState {
         let track_x = self.surface_config.width as f32 - SCROLLBAR_WIDTH;
         let track_y = TOP_BAR_HEIGHT;
         let track_h = self.doc_viewport_height();
-        let scroll_line = self.text_buffer.scroll().line;
+        let scroll_line = self.views[self.active].text_buffer.scroll().line;
         let (thumb_y, thumb_h) = scrollbar_thumb(track_h, self.line_height, n_lines, scroll_line)?;
         Some((track_x, track_y, track_y + thumb_y, thumb_h))
     }
@@ -77,14 +78,15 @@ impl WindowState {
     /// Jump the document scroll to `line` at the top of the viewport
     /// (snapped to whole lines, like wheel scrolling). Used by the scrollbar.
     pub(crate) fn set_scroll_line(&mut self, line: usize) {
-        let mut scroll = self.text_buffer.scroll();
+        let mut scroll = self.views[self.active].text_buffer.scroll();
         if scroll.line == line {
             return;
         }
         scroll.line = line;
         scroll.vertical = 0.0;
-        self.text_buffer.set_scroll(scroll);
-        self.text_buffer
+        self.views[self.active].text_buffer.set_scroll(scroll);
+        self.views[self.active]
+            .text_buffer
             .shape_until_scroll(&mut self.font_system, false);
     }
 

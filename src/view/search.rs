@@ -69,8 +69,11 @@ impl WindowState {
         editor.anchor = Cursor::new(m.line, m.start);
         editor.cursor = Cursor::new(m.line, m.end);
         self.sync_cursor(editor);
-        self.text_buffer
-            .shape_until_cursor(&mut self.font_system, editor.cursor, false);
+        self.views[self.active].text_buffer.shape_until_cursor(
+            &mut self.font_system,
+            editor.cursor,
+            false,
+        );
     }
 
     /// Highlight rectangles for the matches on visible lines.
@@ -79,7 +82,10 @@ impl WindowState {
             return Vec::new();
         };
         // Only lines that are currently laid out can be positioned.
-        let mut visible = self.text_buffer.layout_runs().map(|run| run.line_i);
+        let mut visible = self.views[self.active]
+            .text_buffer
+            .layout_runs()
+            .map(|run| run.line_i);
         let Some(first) = visible.next() else {
             return Vec::new();
         };
@@ -88,10 +94,10 @@ impl WindowState {
         let from = find.matches.partition_point(|m| m.line < first);
         let mut out = Vec::new();
         for m in find.matches[from..].iter().take_while(|m| m.line <= last) {
-            let start = self
+            let start = self.views[self.active]
                 .text_buffer
                 .cursor_position(&Cursor::new(m.line, m.start));
-            let end = self
+            let end = self.views[self.active]
                 .text_buffer
                 .cursor_position(&Cursor::new(m.line, m.end));
             let (Some((x0, y0)), Some((x1, y1))) = (start, end) else {

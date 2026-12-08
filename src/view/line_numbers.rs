@@ -3,7 +3,8 @@
 use glyphon::{Color, Shaping};
 
 use crate::view::WindowState;
-use crate::view::layout::{LINE_NUMBER_GAP, LINE_NUMBER_MIN_DIGITS};
+use crate::view::doc::line_number_digits;
+use crate::view::layout::LINE_NUMBER_GAP;
 use crate::view::style::base_attrs;
 
 impl WindowState {
@@ -11,12 +12,13 @@ impl WindowState {
     /// the digit count changes (9 → 10 → 100 … lines, or a tab switch) the
     /// text origin moves, so the document is re-flowed.
     pub(crate) fn update_line_number_width(&mut self, n_lines: usize) {
-        let digits = n_lines.max(1).to_string().len().max(LINE_NUMBER_MIN_DIGITS);
-        if digits == self.line_number_digits {
+        let digits = line_number_digits(n_lines);
+        if digits == self.views[self.active].line_number_digits {
             return;
         }
-        self.line_number_digits = digits;
-        self.line_number_width = digits as f32 * self.char_width + LINE_NUMBER_GAP;
+        self.views[self.active].line_number_digits = digits;
+        self.views[self.active].line_number_width =
+            digits as f32 * self.char_width + LINE_NUMBER_GAP;
         self.line_number_key.1 = usize::MAX; // force a rebuild (padding changed)
         self.reflow_text();
     }
@@ -29,7 +31,7 @@ impl WindowState {
         // a document line, `None` on the continuation rows of a wrapped line.
         let mut rows: Vec<Option<usize>> = Vec::new();
         let mut top = 0.0;
-        for run in self.text_buffer.layout_runs() {
+        for run in self.views[self.active].text_buffer.layout_runs() {
             if rows.is_empty() {
                 top = run.line_top;
             }
@@ -43,7 +45,7 @@ impl WindowState {
 
         // Right-aligned numbers; the cursor's line is drawn in the full
         // foreground color, the rest dimmed toward the background.
-        let digits = self.line_number_digits;
+        let digits = self.views[self.active].line_number_digits;
         let labels: Vec<String> = rows
             .iter()
             .map(|row| match row {
