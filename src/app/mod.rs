@@ -22,6 +22,8 @@ use winit::window::Window;
 
 use crate::command::Keymap;
 use crate::editor::Editor;
+use std::collections::{HashMap, HashSet};
+
 use crate::lsp;
 use crate::theme::Theme;
 use crate::view::WindowState;
@@ -61,11 +63,15 @@ pub(crate) struct Application {
     editors: Vec<Editor>,
     window_state: Option<WindowState>,
 
-    /// The language server for the active workspace (Phase 3d), if any.
-    /// One server process per app for the spike; documents are opened/closed
-    /// in it as tabs come and go.
-    lsp: Option<lsp::LspClient>,
-    /// The URI of the document currently open in the server.
+    /// The running language servers, by program name: one per kind of
+    /// server, started when a document first needs it (see
+    /// `app::language`).
+    lsp_clients: HashMap<&'static str, lsp::LspClient>,
+    /// Servers that could not be started (not installed); not tried again.
+    lsp_unavailable: HashSet<&'static str>,
+    /// The one document that is open in a server: which server, and the
+    /// document's URI.
+    lsp_server: Option<&'static str>,
     lsp_uri: Option<String>,
     /// Document version counter for didChange (must increase monotonically).
     doc_version: i64,
@@ -130,7 +136,9 @@ impl Application {
             theme,
             editors: vec![editor],
             window_state: None,
-            lsp: None,
+            lsp_clients: HashMap::new(),
+            lsp_unavailable: HashSet::new(),
+            lsp_server: None,
             lsp_uri: None,
             doc_version: 1,
             watcher,

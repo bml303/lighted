@@ -62,11 +62,12 @@ impl LspClient {
     /// `wake` is called after every inbound message — the UI uses it to wake
     /// the event loop (winit proxy) so async diagnostics trigger a redraw.
     /// Returns `None` if the program can't be started (e.g. not installed).
-    pub fn spawn<F>(program: &str, root_uri: &str, wake: F) -> Option<LspClient>
+    pub fn spawn<F>(program: &str, args: &[&str], root_uri: &str, wake: F) -> Option<LspClient>
     where
         F: Fn() + Send + 'static,
     {
         let mut child = Command::new(program)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -420,7 +421,7 @@ mod tests {
     #[ignore]
     fn rust_analyzer_takes_incremental_changes() {
         let root = path_to_uri(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
-        let client = LspClient::spawn("rust-analyzer", &root, || {}).expect("rust-analyzer");
+        let client = LspClient::spawn("rust-analyzer", &[], &root, || {}).expect("rust-analyzer");
         assert!(client.incremental_sync());
     }
 
@@ -440,8 +441,8 @@ mod tests {
 
         let mut editor = crate::editor::Editor::load(Some(&file));
         let uri = path_to_uri(&file);
-        let mut client =
-            LspClient::spawn("rust-analyzer", &path_to_uri(&dir), || {}).expect("rust-analyzer");
+        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
+            .expect("rust-analyzer");
         client.did_open(&uri, "rust", &editor.text());
 
         // Wait for a publishDiagnostics for our file matching `want`.

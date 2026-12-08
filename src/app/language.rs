@@ -2,90 +2,99 @@
 //! in sync. (The protocol client itself is `crate::lsp`.)
 
 use crate::app::Application;
+use crate::language;
 use crate::lsp;
 
 /// The workspace a language server should analyze for `file`: the nearest
-/// ancestor directory containing a `Cargo.toml`, or failing that the file's
-/// own directory. `file` may be relative (to the current directory); the
-/// result is absolute.
-fn workspace_root(file: &std::path::Path) -> std::path::PathBuf {
+/// ancestor directory containing one of `markers` (`Cargo.toml`,
+/// `package.json`, …), or failing that the file's own directory. `file`
+/// may be relative (to the current directory); the result is absolute.
+fn workspace_root(file: &std::path::Path, markers: &[&str]) -> std::path::PathBuf {
     let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
     let dir = file.parent().unwrap_or(&file);
     dir.ancestors()
-        .find(|dir| dir.join("Cargo.toml").exists())
+        .find(|dir| markers.iter().any(|marker| dir.join(marker).exists()))
         .unwrap_or(dir)
         .to_path_buf()
 }
 
 impl Application {
-    /// Which language server handles a file extension? For the spike: just
-    /// Rust via rust-analyzer. (This map is where more servers plug in.)
-    pub(crate) fn server_for(path: &str) -> Option<(&'static str, &'static str)> {
-        match std::path::Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-        {
-            Some("rs") => Some(("rust-analyzer", "rust")),
-            _ => None,
-        }
-    }
-
-    /// Make sure the language server is running for the active document and
-    /// that the document is open in it. Called after every tab switch.
+    /// Make sure the active document is open in the language server for
+    /// its language, starting that server if this is the first document
+    /// that needs it. One document is open at a time: the previous one is
+    /// closed, in whichever server had it. Called after every tab switch.
     pub(crate) fn ensure_lsp(&mut self) {
-        let Some(source) = self
+        let Some(editor) = self
             .window_state
             .as_ref()
             .and_then(|s| self.editors.get(s.active))
-            .and_then(|e| e.source.clone())
         else {
-            return; // untitled document: nothing to analyze
+            return;
         };
-        let Some((server, language_id)) = Self::server_for(&source) else {
-            return; // unsupported file type
+        // Untitled documents and languages without a server have nothing
+        // to analyze; the previously opened document stays open.
+        let Some(source) = editor.source.as_deref() else {
+            return;
         };
-        let uri = lsp::path_to_uri(std::path::Path::new(&source));
+        let Some(server) = language::for_path(source).and_then(|l| l.server.as_ref()) else {
+            return;
+        };
+        let uri = lsp::path_to_uri(std::path::Path::new(source));
+        if self.lsp_uri.as_deref() == Some(uri.as_str()) {
+            return; // already open
+        }
 
-        // Spawn the server on first need. The wake closure lets the reader
-        // thread nudge the event loop when async results arrive.
-        if self.lsp.is_none() {
+        // Start the server on first need. The wake closure lets the reader
+        // thread nudge the event loop when async results arrive. A server
+        // that cannot be started (not installed) is not tried again.
+        if !self.lsp_clients.contains_key(server.program) {
+            if self.lsp_unavailable.contains(server.program) {
+                return;
+            }
             let Some(proxy) = self.lsp_wakeup.clone() else {
                 return; // window not up yet; try again on the next sync
             };
-            let root_uri = lsp::path_to_uri(&workspace_root(std::path::Path::new(&source)));
-            match lsp::LspClient::spawn(server, &root_uri, move || {
-                // Ignore send errors: the loop may be shutting down.
-                let _ = proxy.send_event(());
-            }) {
-                Some(client) => self.lsp = Some(client),
-                // Server not installed / failed handshake: stay silent for now.
+            let root = workspace_root(std::path::Path::new(source), server.root_markers);
+            let client = lsp::LspClient::spawn(
+                server.program,
+                server.args,
+                &lsp::path_to_uri(&root),
+                move || {
+                    // Ignore send errors: the loop may be shutting down.
+                    let _ = proxy.send_event(());
+                },
+            );
+            match client {
+                Some(client) => {
+                    self.lsp_clients.insert(server.program, client);
+                }
                 None => {
-                    eprintln!("lighted: could not start {server}; LSP disabled");
+                    eprintln!(
+                        "lighted: could not start {}; no diagnostics for {} files",
+                        server.program, server.language_id
+                    );
+                    self.lsp_unavailable.insert(server.program);
                     return;
                 }
             }
         }
 
-        // Open the document in the server if it isn't already. Close the
-        // previous one first so the server doesn't accumulate stale docs.
-        if self.lsp_uri.as_deref() != Some(uri.as_str()) {
-            if let (Some(client), Some(old_uri)) = (self.lsp.as_mut(), self.lsp_uri.take()) {
-                client.did_close(&old_uri);
-            }
-            let Some(editor) = self
-                .window_state
-                .as_ref()
-                .and_then(|s| self.editors.get(s.active))
-            else {
-                return;
-            };
-            if let Some(client) = self.lsp.as_mut() {
-                client.did_open(&uri, language_id, &editor.text());
-            }
-            self.lsp_revision = editor.revision();
-            self.lsp_uri = Some(uri);
-            self.doc_version = 1;
+        // Close the previous document so servers don't accumulate stale
+        // ones, then open this one.
+        if let Some(old_uri) = self.lsp_uri.take()
+            && let Some(client) = self
+                .lsp_server
+                .and_then(|old| self.lsp_clients.get_mut(old))
+        {
+            client.did_close(&old_uri);
         }
+        if let Some(client) = self.lsp_clients.get_mut(server.program) {
+            client.did_open(&uri, server.language_id, &editor.text());
+        }
+        self.lsp_server = Some(server.program);
+        self.lsp_revision = editor.revision();
+        self.lsp_uri = Some(uri);
+        self.doc_version = 1;
     }
 
     /// Tell the server what changed in the active document since it last
@@ -93,7 +102,10 @@ impl Application {
     /// on record), otherwise the whole text. Does nothing when the text has
     /// not changed, so it is safe to call after any key press.
     pub(crate) fn notify_doc_change(&mut self) {
-        let Some(client) = self.lsp.as_mut() else {
+        let Some(client) = self
+            .lsp_server
+            .and_then(|server| self.lsp_clients.get_mut(server))
+        else {
             return;
         };
         let Some(uri) = self.lsp_uri.as_deref() else {
@@ -129,11 +141,13 @@ impl Application {
     /// Drain everything the server sent (woken by `user_event`). Applies
     /// `publishDiagnostics` to the matching editor and requests a redraw.
     pub(crate) fn drain_lsp(&mut self) {
-        let Some(client) = self.lsp.as_mut() else {
-            return;
-        };
+        let messages: Vec<_> = self
+            .lsp_clients
+            .values_mut()
+            .flat_map(|client| client.drain())
+            .collect();
         let mut redraw = false;
-        for msg in client.drain() {
+        for msg in messages {
             if msg.get("method").and_then(|m| m.as_str()) != Some("textDocument/publishDiagnostics")
             {
                 continue;
@@ -169,15 +183,23 @@ mod tests {
     fn workspace_root_is_found_from_a_relative_path() {
         // Tests run in the package directory, like `lighted src/main.rs`.
         let here = std::env::current_dir().unwrap();
-        assert_eq!(workspace_root(std::path::Path::new("src/main.rs")), here);
+        let cargo = &["Cargo.toml"];
+        let root = |file: &std::path::Path| workspace_root(file, cargo);
+        assert_eq!(root(std::path::Path::new("src/main.rs")), here);
+        // Any of several markers will do; none means the file's directory.
         assert_eq!(
-            workspace_root(std::path::Path::new("src/view/mod.rs")),
+            workspace_root(std::path::Path::new("src/main.rs"), &["nope", "README.md"]),
             here
         );
-        assert_eq!(workspace_root(&here.join("src/app/mod.rs")), here);
+        assert_eq!(
+            workspace_root(std::path::Path::new("src/main.rs"), &["nope"]),
+            here.join("src")
+        );
+        assert_eq!(root(std::path::Path::new("src/view/mod.rs")), here);
+        assert_eq!(root(&here.join("src/app/mod.rs")), here);
         // No Cargo.toml above: the file's own directory.
         assert_eq!(
-            workspace_root(std::path::Path::new("/nonexistent-dir/x.rs")),
+            root(std::path::Path::new("/nonexistent-dir/x.rs")),
             std::path::Path::new("/nonexistent-dir")
         );
     }
