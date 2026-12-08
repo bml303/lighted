@@ -10,6 +10,7 @@ pub(crate) mod input;
 mod keymap;
 mod language;
 mod palette;
+mod preview;
 mod search;
 mod tabs;
 mod watch;
@@ -74,6 +75,9 @@ pub(crate) struct Application {
     /// document's URI.
     lsp_server: Option<&'static str>,
     lsp_uri: Option<String>,
+    /// Highlighters for the code blocks of Markdown previews, by the file
+    /// name standing for their language.
+    preview_highlighters: HashMap<String, crate::highlight::Highlighter>,
     /// The completion request that is waiting for its answer, if any.
     completion_pending: Option<completion::PendingCompletion>,
     /// Document version counter for didChange (must increase monotonically).
@@ -144,6 +148,7 @@ impl Application {
             lsp_server: None,
             lsp_uri: None,
             completion_pending: None,
+            preview_highlighters: HashMap::new(),
             doc_version: 1,
             watcher,
             lsp_revision: 0,
@@ -217,6 +222,8 @@ impl winit::application::ApplicationHandler for Application {
         }
         // Tabs or the file tree's folder may have changed.
         self.sync_watches();
+        // A previewed document may have been edited.
+        self.sync_previews();
     }
 
     fn window_event(

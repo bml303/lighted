@@ -51,6 +51,10 @@ pub(crate) struct DocView {
     pub(crate) line_number_key: (Vec<Option<usize>>, usize),
     /// Screen y offset (relative to the text origin) of the first row.
     pub(crate) line_number_top: f32,
+    /// Set if this view shows a Markdown preview rather than a document's
+    /// own text (see `view::preview`): for each line, whether it is part
+    /// of a code block.
+    pub(crate) preview_code: Option<Vec<bool>>,
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -87,7 +91,7 @@ fn buffer_line(text: &str, highlighter: &Highlighter, row: usize, theme: &Theme)
 /// Make sure `buffer` notices that its lines were changed directly: it
 /// only looks at them again once one of its own setters has run, so the
 /// scroll position is set away and back.
-fn mark_changed(buffer: &mut Buffer) {
+pub(crate) fn mark_changed(buffer: &mut Buffer) {
     let scroll = buffer.scroll();
     let mut nudged = scroll;
     nudged.horizontal += 1.0;
@@ -196,6 +200,7 @@ impl WindowState {
             line_number_buffer,
             line_number_key: (Vec::new(), usize::MAX),
             line_number_top: 0.0,
+            preview_code: None,
         }
     }
 
@@ -248,6 +253,9 @@ impl WindowState {
     /// also happens when the editor no longer has the changes on record.
     fn resync_view_text(&mut self, idx: usize, editor: &Editor, from_scratch: bool) {
         let view = &mut self.views[idx];
+        if view.preview_code.is_some() {
+            return; // a preview's text is set by `set_preview` alone
+        }
         let changes = editor
             .changes_since(view.revision)
             .filter(|_| !from_scratch);

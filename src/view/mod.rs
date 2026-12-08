@@ -10,6 +10,7 @@ mod line_numbers;
 pub(crate) mod menu;
 pub(crate) mod palette;
 pub(crate) mod panes;
+pub(crate) mod preview;
 pub(crate) mod rects;
 mod render;
 mod scroll;

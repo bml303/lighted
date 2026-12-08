@@ -215,6 +215,27 @@ pub(crate) static LANGUAGES: &[Language] = &[
 ];
 
 /// The language of the file at `path`, judged by its name alone.
+/// A file name of the language a Markdown code block names after its
+/// opening fence (`rust`, `py`, `sh` …): a language's name or one of its
+/// extensions.
+pub(crate) fn path_for_tag(tag: &str) -> Option<String> {
+    let tag = match tag {
+        "shell" | "console" | "zsh" => "bash",
+        "c++" => "cpp",
+        "golang" => "go",
+        "yml" => "yaml",
+        tag => tag,
+    };
+    let language = LANGUAGES
+        .iter()
+        .find(|l| l.name == tag || l.extensions.contains(&tag))?;
+    match (language.extensions.first(), language.file_names.first()) {
+        (Some(extension), _) => Some(format!("code.{extension}")),
+        (None, Some(name)) => Some(name.to_string()),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn for_path(path: &str) -> Option<&'static Language> {
     let name = Path::new(path).file_name()?.to_str()?;
     let extension = Path::new(name)

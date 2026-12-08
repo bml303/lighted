@@ -40,6 +40,7 @@ mod git;
 mod highlight;
 mod language;
 mod lsp;
+mod markdown;
 mod project;
 mod theme;
 mod view;

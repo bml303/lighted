@@ -362,6 +362,13 @@ impl WindowState {
             }
         }
 
+        // Code blocks of a Markdown preview: a tinted background.
+        for &(_, v) in &shown {
+            for (rx, ry, rw, rh) in self.preview_code_rects(v) {
+                push_rect(&mut vertices, rx, ry, rw, rh, tab_inactive);
+            }
+        }
+
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
@@ -456,15 +463,18 @@ impl WindowState {
         let behind_text = vertices.len();
 
         // The cursor bar (drawn in front of the text), in the theme's
-        // foreground so it stays visible on light themes too.
-        push_rect(
-            &mut vertices,
-            origin_x + cursor_pos.0,
-            origin_y + cursor_pos.1,
-            CURSOR_WIDTH,
-            self.line_height,
-            rgba(self.theme.foreground),
-        );
+        // foreground so it stays visible on light themes too. (A preview
+        // cannot be typed into: no cursor.)
+        if self.views[self.active].preview_code.is_none() {
+            push_rect(
+                &mut vertices,
+                origin_x + cursor_pos.0,
+                origin_y + cursor_pos.1,
+                CURSOR_WIDTH,
+                self.line_height,
+                rgba(self.theme.foreground),
+            );
+        }
 
         // Dropdown menu (when open): background box + border + hover highlight,
         // on top of the document text; its item text rides a second glyphon
@@ -702,7 +712,7 @@ impl WindowState {
                     continue;
                 }
                 // run.line_top is relative to the buffer origin; add the origin.
-                rects.push((ox + x_left, oy + run.line_top, x_width, self.line_height));
+                rects.push((ox + x_left, oy + run.line_top, x_width, run.line_height));
             }
         }
         rects
