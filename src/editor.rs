@@ -295,6 +295,9 @@ impl Editor {
                 .unwrap_or((0, 0));
             line.replace_range(prev_idx.0..prev_idx.0 + prev_idx.1, "");
             self.cursor.index = prev_idx.0;
+            // The anchor must follow the cursor: otherwise the deleted
+            // character leaves a phantom (reversed) 1-char selection.
+            self.anchor = self.cursor;
             self.dirty = true;
         } else if self.cursor.line > 0 {
             // Join with the previous line.
@@ -304,6 +307,8 @@ impl Editor {
             self.cursor.line -= 1;
             self.cursor.index = prev_line.len();
             self.lines.insert(self.cursor.line, joined);
+            // Anchor follows the cursor across the join.
+            self.anchor = self.cursor;
             self.dirty = true;
         } else {
             // Nothing deleted: drop the no-op snapshot.
@@ -587,6 +592,25 @@ mod tests {
         assert_eq!(ed.anchor.line, 1);
         assert_eq!(ed.anchor.index, 0);
         assert_eq!(ed.text(), "ccc\naaa\nbbb");
+    }
+
+    #[test]
+    fn backspace_collapses_selection() {
+        // After backspace the anchor must equal the cursor: a left-behind
+        // anchor would leave a phantom (reversed) selection that paints
+        // bands over unrelated lines.
+        let mut ed = Editor::new_empty();
+        ed.insert_text("hello");
+        ed.backspace();
+        assert_eq!(ed.text(), "hell");
+        assert_eq!(ed.cursor, ed.anchor);
+        assert!(!ed.has_selection());
+        // Line-join path too: cursor at the start of a line, backspace
+        // joins it with the line above.
+        ed.insert_newline(); // "hell\n", cursor (1, 0)
+        ed.backspace(); // joins -> "hell", cursor (0, 4)
+        assert_eq!(ed.text(), "hell");
+        assert!(!ed.has_selection());
     }
 
     #[test]

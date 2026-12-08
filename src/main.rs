@@ -765,9 +765,7 @@ impl Application {
             // the wrong actions there. Non-letter keys (arrows, Tab, Home/End,
             // Backspace) keep physical matching — they have no logical form.
             let letter = match &key_event.logical_key {
-                winit::keyboard::Key::Character(c) => {
-                    c.to_ascii_lowercase().chars().next()
-                }
+                winit::keyboard::Key::Character(c) => c.to_ascii_lowercase().chars().next(),
                 _ => None,
             };
             match letter {
@@ -2325,21 +2323,34 @@ impl WindowState {
     /// Compute selection highlight rectangles in screen space. Each entry is
     /// (x, y, w, h) in physical pixels. Returns empty if there is no selection.
     fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
-        // A collapsed cursor has no selection. cosmic-text's
-        // `LayoutRun::highlight` assumes a non-empty range: with anchor ==
-        // cursor on line L, its per-glyph test short-circuits on
-        // `cursor.line != line_i` and reports *every* line except L as fully
-        // selected. Bail out before asking it anything.
+        // A collapsed cursor has no selection.
         if self.anchor_line == self.cursor_line && self.anchor_index == self.cursor_index {
             return Vec::new();
         }
+        // Sort into (start, end) order: the selection may be "backwards"
+        // (anchor after the head, e.g. shift+left from mid-line), and
+        // `highlight()` expects start <= end.
+        let (mut start_line, mut start_index) = (self.anchor_line, self.anchor_index);
+        let (mut end_line, mut end_index) = (self.cursor_line, self.cursor_index);
+        if (start_line, start_index) > (end_line, end_index) {
+            std::mem::swap(&mut start_line, &mut end_line);
+            std::mem::swap(&mut start_index, &mut end_index);
+        }
+        let start = Cursor::new(start_line, start_index);
+        let end = Cursor::new(end_line, end_index);
+
         let (ox, oy) = self.text_origin();
-        let anchor = Cursor::new(self.anchor_line, self.anchor_index);
-        let head = Cursor::new(self.cursor_line, self.cursor_index);
-        // highlight() is symmetric; it yields (x_left, x_width) per line.
         let mut rects = Vec::new();
         for run in self.text_buffer.layout_runs() {
-            for (x_left, x_width) in run.highlight(anchor, head) {
+            // `highlight()` has NO line-range filter of its own: for a run
+            // whose line differs from both cursor lines, its per-glyph test
+            // short-circuits to "selected" and reports the *whole line*.
+            // It is only correct for runs inside [start.line, end.line],
+            // so skip everything outside that range.
+            if run.line_i < start.line || run.line_i > end.line {
+                continue;
+            }
+            for (x_left, x_width) in run.highlight(start, end) {
                 if x_width <= 0.0 {
                     continue;
                 }
