@@ -97,6 +97,7 @@ impl WindowState {
     /// Open the palette on `mode`, with `query` already typed.
     pub(crate) fn open_palette(&mut self, mode: PaletteMode, query: String) {
         self.open_menu_at(None); // the palette and a dropdown never coexist
+        self.close_completion(); // nor the palette and the completion popup
         self.palette = Some(Palette {
             mode,
             query,

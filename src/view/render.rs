@@ -437,6 +437,21 @@ impl WindowState {
             }
         }
 
+        // Completion popup (when open): box, border and the selected row.
+        if let Some(((bx, by, bw, bh), rows)) = self.completion_geometry() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+            if let Some(completion) = self.completion.as_ref()
+                && let Some((ix, iy, iw, ih)) =
+                    rows.get(completion.selected.saturating_sub(completion.top))
+            {
+                push_rect(&mut vertices, ix + 1.0, *iy, iw - 2.0, *ih, tab_active);
+            }
+        }
+
         // Upload this frame's geometry + viewport uniforms.
         self.ensure_vertex_capacity(vertices.len());
         self.queue
@@ -539,7 +554,10 @@ impl WindowState {
                     Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0))
                 }
                 (_, Some((px, py))) => Some((&self.palette_buffer, px, py)),
-                _ => None,
+                // The completion popup shows only when neither is open.
+                _ => self
+                    .completion_text_origin()
+                    .map(|(cx, cy)| (&self.completion_buffer, cx, cy)),
             };
             if let Some((buffer, left, top)) = overlay {
                 let mut overlay_areas = [TextArea {

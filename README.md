@@ -73,6 +73,9 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
 
+**Completion** (in files whose language server is running, see *Languages*):
+- Suggestions appear as you type a word, or after a trigger character such as `.` or `::`; **Ctrl+Space** asks for them explicitly. **↑/↓** select, **Enter** or **Tab** insert, **Esc** closes; clicking an entry inserts it. Typing on narrows the list.
+
 **Go to file:**
 - **Ctrl+P** — list the project's files: type to filter (fuzzy; `vmod` finds `src/view/mod.rs`, and a `/` in the query matches across directories), **↑/↓** to select, **Enter** to open, **Esc** to close. The project is the git repository the file tree's folder belongs to — tracked files plus untracked ones that are not ignored — or, outside a repository, the folder itself without hidden and build directories.
 
@@ -97,7 +100,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `toggle-sidebar`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -131,6 +134,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
+  - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
@@ -205,6 +209,8 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Opening a file whose language has a server (see **Languages**) spawns it, if installed, for the project root (the nearest ancestor with `Cargo.toml`, `package.json`, `go.mod`, …) and performs the `initialize` handshake; the file is `didOpen`'d in the server. Each kind of server is started once and kept running; one that is not installed is not tried again.
 - Edits are sent as incremental `didChange` notifications (just the changed ranges, in UTF-16 columns) when the server advertises `TextDocumentSyncKind.Incremental`, as rust-analyzer does; otherwise, or when the change log has been trimmed, the full text is sent. Switching tabs `didClose`s the old document and `didOpen`s the new one.
 - `LIGHTED_LSP_LOG=1` prints the start of every message exchanged with the server to stderr.
+- Completion: `textDocument/completion` is sent without waiting; the answer comes back through the same channel as everything else and is matched by its request id. An answer for text that has changed since is dropped (a newer request is already out). The popup filters its entries locally as you type, then swaps in the fresh list. Snippet entries are inserted as plain text, and entries that need extra edits elsewhere (auto-imports) insert only the name.
+- Requests *from* the server get an empty answer, so a server waiting on one doesn't stall.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
 - Next LSP steps: completion, hover, go-to-definition (all follow the same request/response pattern already in place for `initialize`).
@@ -299,7 +305,9 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 7d — more languages**~~ ✅ done: a language registry with 15
   languages highlighted (Python, JavaScript/TypeScript, Go, C/C++, Bash,
   JSON/TOML/YAML, HTML/CSS, Markdown) and a language server per language.
-- **Next:** Zed/VSCode features — LSP completion / hover /
+- ~~**Phase 8a — completion**~~ ✅ done: language-server completions in
+  a popup under the cursor.
+- **Next:** Zed/VSCode features — LSP hover and
   go-to-definition, embedded languages (injections), multiple cursors,
   split panes, settings.
 - **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,

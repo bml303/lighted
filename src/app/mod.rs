@@ -2,6 +2,7 @@
 //! events. `Application`'s behavior is split across this module's files by
 //! concern; this file holds the struct and the winit event-loop glue.
 
+mod completion;
 mod edit;
 mod files;
 mod guard;
@@ -73,6 +74,8 @@ pub(crate) struct Application {
     /// document's URI.
     lsp_server: Option<&'static str>,
     lsp_uri: Option<String>,
+    /// The completion request that is waiting for its answer, if any.
+    completion_pending: Option<completion::PendingCompletion>,
     /// Document version counter for didChange (must increase monotonically).
     doc_version: i64,
     /// Watches the open files' directories for changes by other programs
@@ -140,6 +143,7 @@ impl Application {
             lsp_unavailable: HashSet::new(),
             lsp_server: None,
             lsp_uri: None,
+            completion_pending: None,
             doc_version: 1,
             watcher,
             lsp_revision: 0,

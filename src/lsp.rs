@@ -55,6 +55,28 @@ pub struct LspClient {
     /// The server accepts edits as ranges (`TextDocumentSyncKind.Incremental`)
     /// rather than needing the whole text after every change.
     incremental_sync: bool,
+    /// Characters after which the server wants to be asked for completions
+    /// (`.`, `:` …), besides letters.
+    completion_triggers: Vec<String>,
+}
+
+/// One entry of a completion list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionItem {
+    /// What the list shows.
+    pub label: String,
+    /// More about the entry (a type, a signature), if the server says.
+    pub detail: Option<String>,
+    /// What the server wants entries ordered by, and matched against what
+    /// was typed; both default to the label.
+    pub sort_text: String,
+    pub filter_text: String,
+    /// The text to insert when the entry is picked.
+    pub new_text: String,
+    /// Where the text being completed starts, if the server says: a line
+    /// and a column in UTF-16 units. `new_text` replaces from there to the
+    /// cursor.
+    pub edit_start: Option<(usize, usize)>,
 }
 
 impl LspClient {
@@ -97,6 +119,7 @@ impl LspClient {
             _tx: tx,
             next_id: 1,
             incremental_sync: false,
+            completion_triggers: Vec::new(),
         };
         client.initialize(root_uri).ok()?;
         Some(client)
@@ -112,12 +135,24 @@ impl LspClient {
             "rootUri": root_uri,
             "capabilities": {
                 "textDocument": {
-                    "publishDiagnostics": { "relatedInformation": true }
+                    "publishDiagnostics": { "relatedInformation": true },
+                    // Plain text only: we don't expand snippets.
+                    "completion": {
+                        "completionItem": { "snippetSupport": false },
+                        "contextSupport": true,
+                    },
                 }
             },
         });
         let result = self.request("initialize", params)?;
         self.incremental_sync = wants_incremental_sync(&result);
+        self.completion_triggers =
+            result["capabilities"]["completionProvider"]["triggerCharacters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.as_str().map(String::from))
+                .collect();
         self.notify("initialized", json!({})).ok();
         Ok(())
     }
@@ -168,6 +203,55 @@ impl LspClient {
             }),
         )
         .ok();
+    }
+
+    /// Does typing `c` call for completions, by the server's own list?
+    pub fn is_completion_trigger(&self, c: char) -> bool {
+        let mut buf = [0u8; 4];
+        let c: &str = c.encode_utf8(&mut buf);
+        self.completion_triggers.iter().any(|t| t == c)
+    }
+
+    /// Ask for completions at a position (`character` in UTF-16 units).
+    /// `trigger` is the trigger character that was just typed, if that is
+    /// why we ask. The answer arrives later among `drain`'s messages, as a
+    /// response carrying the returned id; `parse_completions` reads it.
+    pub fn completion(
+        &mut self,
+        uri: &str,
+        line: usize,
+        character: usize,
+        trigger: Option<char>,
+    ) -> Option<i64> {
+        let context = match trigger {
+            Some(c) => json!({ "triggerKind": 2, "triggerCharacter": c.to_string() }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        self.send_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+                "context": context,
+            }),
+        )
+    }
+
+    /// Send a request without waiting: returns its id, which the response
+    /// (a message with that `id` and no `method`) will carry.
+    fn send_request(&mut self, method: &str, params: Value) -> Option<i64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .ok()?;
+        Some(id)
+    }
+
+    /// Answer a request the *server* made (a message with both `id` and
+    /// `method`). We implement none of them, but a server may wait for the
+    /// answer, so each gets an empty one.
+    pub fn respond_empty(&mut self, id: &Value) {
+        let _ = self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": null }));
     }
 
     /// Forget a document (called when its tab closes).
@@ -234,6 +318,83 @@ fn trace(direction: &str, msg: &Value) {
         let text: String = msg.to_string().chars().take(240).collect();
         eprintln!("lsp {direction} {text}");
     }
+}
+
+/// The entries in the result of a `textDocument/completion` request: either
+/// a plain array of items or a list object with an `items` array.
+pub fn parse_completions(result: &Value) -> Vec<CompletionItem> {
+    let items = result.as_array().or_else(|| result["items"].as_array());
+    items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let label = item["label"].as_str()?.to_string();
+            let text = |key: &str| item[key].as_str().map(String::from);
+            // A text edit says both what to insert and where the replaced
+            // text starts; it comes as `range`, or as `insert`/`replace`
+            // ranges with the same start.
+            let edit = &item["textEdit"];
+            let start = edit["range"]["start"]
+                .as_object()
+                .or_else(|| edit["insert"]["start"].as_object());
+            let edit_start = start.and_then(|start| {
+                Some((
+                    start.get("line")?.as_u64()? as usize,
+                    start.get("character")?.as_u64()? as usize,
+                ))
+            });
+            let new_text = edit["newText"]
+                .as_str()
+                .map(String::from)
+                .or_else(|| text("insertText"))
+                .unwrap_or_else(|| label.clone());
+            // Format 2 is a snippet. We asked for plain text, but a server
+            // may send one anyway: keep its text, drop its markers.
+            let new_text = if item["insertTextFormat"].as_u64() == Some(2) {
+                plain_snippet(&new_text)
+            } else {
+                new_text
+            };
+            Some(CompletionItem {
+                detail: text("detail"),
+                sort_text: text("sortText").unwrap_or_else(|| label.clone()),
+                filter_text: text("filterText").unwrap_or_else(|| label.clone()),
+                new_text,
+                edit_start,
+                label,
+            })
+        })
+        .collect()
+}
+
+/// A snippet without its tab stops: `$1` and `$0` disappear, `${1:name}`
+/// becomes `name`, and `\$` becomes `$`.
+fn plain_snippet(snippet: &str) -> String {
+    let mut out = String::new();
+    let mut chars = snippet.chars().peekable();
+    // How many `${…}` placeholders we are inside of.
+    let mut depth = 0;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            '$' => {
+                if chars.peek() == Some(&'{') {
+                    chars.next();
+                    depth += 1;
+                }
+                // The tab stop's number, and the `:` before a default.
+                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    chars.next();
+                }
+                if depth > 0 && chars.peek() == Some(&':') {
+                    chars.next();
+                }
+            }
+            '}' if depth > 0 => depth -= 1,
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Did the server's `initialize` result ask for incremental document sync?
@@ -344,6 +505,63 @@ pub fn path_to_uri(path: &std::path::Path) -> String {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn completions_are_read_from_a_list_or_an_array() {
+        let list = json!({
+            "isIncomplete": true,
+            "items": [
+                { "label": "push", "detail": "fn(&mut self, T)", "sortText": "0a",
+                  "textEdit": { "newText": "push",
+                      "range": { "start": { "line": 3, "character": 6 },
+                                 "end": { "line": 3, "character": 8 } } } },
+                { "label": "len()", "filterText": "len", "insertText": "len()$0",
+                  "insertTextFormat": 2 },
+                { "label": "x",
+                  "textEdit": { "newText": "xy",
+                      "insert": { "start": { "line": 1, "character": 2 },
+                                  "end": { "line": 1, "character": 3 } },
+                      "replace": { "start": { "line": 1, "character": 2 },
+                                   "end": { "line": 1, "character": 5 } } } },
+                { "detail": "no label: skipped" },
+            ],
+        });
+        let items = parse_completions(&list);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].label, "push");
+        assert_eq!(items[0].detail.as_deref(), Some("fn(&mut self, T)"));
+        assert_eq!(
+            (items[0].sort_text.as_str(), items[0].filter_text.as_str()),
+            ("0a", "push")
+        );
+        assert_eq!(items[0].edit_start, Some((3, 6)));
+        assert_eq!(
+            (items[1].new_text.as_str(), items[1].filter_text.as_str()),
+            ("len()", "len")
+        );
+        assert_eq!(items[1].edit_start, None);
+        assert_eq!(
+            (items[2].new_text.as_str(), items[2].edit_start),
+            ("xy", Some((1, 2)))
+        );
+
+        // The bare-array form, and things that are not completions at all.
+        assert_eq!(parse_completions(&list["items"]).len(), 3);
+        assert!(parse_completions(&Value::Null).is_empty());
+        assert!(parse_completions(&json!({ "items": 3 })).is_empty());
+    }
+
+    #[test]
+    fn snippets_lose_their_markers() {
+        assert_eq!(plain_snippet("len()$0"), "len()");
+        assert_eq!(
+            plain_snippet("for ${1:item} in ${2:items} {$0}"),
+            "for item in items {}"
+        );
+        assert_eq!(plain_snippet("f(${1})"), "f()");
+        assert_eq!(plain_snippet("cost \\$5 {x}"), "cost $5 {x}");
+        assert_eq!(plain_snippet("${1:a${2:b}}c"), "abc");
+    }
 
     #[test]
     fn sync_kind_is_read_from_either_form() {
@@ -479,6 +697,56 @@ mod tests {
             "error did not clear"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// End to end against rust-analyzer: ask for completions after `v.pu`
+    /// and get `push` back, with where the completed word starts.
+    #[test]
+    #[ignore]
+    fn rust_analyzer_completes_a_method() {
+        let dir = std::env::temp_dir().join(format!("lighted-complete-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let file = dir.join("src/main.rs");
+        let text = "fn main() {\n    let mut v = Vec::new();\n    v.pu\n    v.push(1);\n}\n";
+        std::fs::write(&file, text).unwrap();
+        let uri = path_to_uri(&file);
+        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
+            .expect("rust-analyzer");
+        assert!(client.is_completion_trigger('.'));
+        assert!(!client.is_completion_trigger('x'));
+        client.did_open(&uri, "rust", text);
+
+        // The server answers "content modified" or nothing useful while it
+        // is still loading the project, so ask until `push` shows up.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let mut found = None;
+        while found.is_none() && std::time::Instant::now() < deadline {
+            let id = client.completion(&uri, 2, 8, None).unwrap();
+            let asked = std::time::Instant::now();
+            'answer: while asked.elapsed() < std::time::Duration::from_secs(5) {
+                for msg in client.drain() {
+                    if msg["id"].as_i64() == Some(id) && msg.get("method").is_none() {
+                        found = parse_completions(&msg["result"])
+                            .into_iter()
+                            .find(|item| item.label.starts_with("push"));
+                        break 'answer;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        let item = found.expect("no `push` among the completions");
+        eprintln!("{item:?}");
+        assert!(item.new_text.starts_with("push"));
+        // `pu` starts at column 6 of line 2.
+        assert_eq!(item.edit_start, Some((2, 6)));
     }
 
     #[test]

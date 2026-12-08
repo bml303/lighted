@@ -143,11 +143,27 @@ impl Application {
     pub(crate) fn drain_lsp(&mut self) {
         let messages: Vec<_> = self
             .lsp_clients
-            .values_mut()
-            .flat_map(|client| client.drain())
+            .iter_mut()
+            .flat_map(|(server, client)| client.drain().into_iter().map(|msg| (*server, msg)))
             .collect();
         let mut redraw = false;
-        for msg in messages {
+        for (server, msg) in messages {
+            match (msg.get("id"), msg.get("method")) {
+                // A request from the server: we implement none, but it may
+                // be waiting for an answer.
+                (Some(id), Some(_)) => {
+                    if let Some(client) = self.lsp_clients.get_mut(server) {
+                        client.respond_empty(id);
+                    }
+                    continue;
+                }
+                // The answer to a request of ours.
+                (Some(_), None) => {
+                    self.completion_response(server, &msg);
+                    continue;
+                }
+                _ => {}
+            }
             if msg.get("method").and_then(|m| m.as_str()) != Some("textDocument/publishDiagnostics")
             {
                 continue;

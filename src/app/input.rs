@@ -85,7 +85,13 @@ impl Application {
             return;
         }
 
+        // The completion popup (when open) takes the keys that drive it.
+        if self.completion_key(key_code) {
+            return;
+        }
+
         let text = key_event.text.map(|s| s.to_string());
+        let typed = text.clone();
         let changed = {
             let Some(state) = self.window_state.as_mut() else {
                 return;
@@ -103,9 +109,12 @@ impl Application {
             state.rebuild_tabs(&self.editors);
             state.update_title(&self.editors[active]);
             state.window.request_redraw();
-            // Tell the language server about the edit (full sync).
+            // Tell the language server about the edit.
             self.notify_doc_change();
         }
+        // Then see whether the key calls for completions (the server must
+        // know the new text first).
+        self.completion_after_key(key_code, typed.as_deref());
     }
 
     pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
@@ -114,6 +123,11 @@ impl Application {
         self.end_prompt();
         // The command palette takes the click while it is open.
         if self.palette_click(mx, my) {
+            return;
+        }
+        // A click on the completion popup inserts that entry; a click
+        // anywhere else closes it and counts as a normal click.
+        if self.completion_click(mx, my) {
             return;
         }
         // 0. An open dropdown menu? Decide: item click, menu-bar click
@@ -305,6 +319,11 @@ impl Application {
     /// and the keymap can trigger.
     pub(crate) fn run_command(&mut self, command: Command) {
         use glyphon::cosmic_text::Motion;
+        // Whatever the command does, the completion popup's moment is over
+        // (unless the command is the one that asks for it).
+        if command != Command::Complete {
+            self.close_completion();
+        }
         let find_focused = self
             .window_state
             .as_ref()
@@ -338,6 +357,7 @@ impl Application {
             Command::ShowPalette => self.toggle_palette(),
             Command::FindFile => self.toggle_file_finder(),
             Command::FindInFiles => self.toggle_project_search(),
+            Command::Complete => self.request_completion(None),
             Command::OpenKeymap => self.open_keymap_file(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
