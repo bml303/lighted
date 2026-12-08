@@ -3,6 +3,7 @@
 //! across this module's files by concern; this file holds the struct, its
 //! construction, and the document-text plumbing (sync, re-flow, key motions).
 
+pub(crate) mod completion;
 pub(crate) mod doc;
 pub(crate) mod layout;
 mod line_numbers;
@@ -118,6 +119,10 @@ pub(crate) struct WindowState {
     /// for every command (see `view::palette`).
     pub(crate) palette: Option<Palette>,
     pub(crate) palette_buffer: Buffer,
+    /// The completion popup, when open, and its shaped text (see
+    /// `view::completion`).
+    pub(crate) completion: Option<completion::Completion>,
+    pub(crate) completion_buffer: Buffer,
     pub(crate) palette_labels: Vec<(Command, String)>,
     /// What the mouse is over in the menus: (menu-bar title, dropdown row).
     /// Tracked so a redraw is requested only when the highlight changes.
@@ -299,6 +304,8 @@ impl WindowState {
         // The palette's text is rebuilt whenever it changes (empty until then).
         let palette_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
+        let completion_buffer =
+            Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
         // Dropdown items are rebuilt when a menu opens (empty until then).
         let dropdown_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
@@ -363,6 +370,8 @@ impl WindowState {
             menu_labels: Vec::new(),
             palette: None,
             palette_buffer,
+            completion: None,
+            completion_buffer,
             palette_labels: Vec::new(),
             menu_hover: (None, None),
             open_menu: None,

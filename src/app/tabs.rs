@@ -128,6 +128,7 @@ impl Application {
     /// markers. The document's text itself lives in its own view and is not
     /// touched. Called after any tab change.
     pub(crate) fn sync_active_tab(&mut self) {
+        self.close_completion(); // it belonged to the previous document
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
