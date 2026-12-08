@@ -100,13 +100,20 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
-- **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
+- **Ctrl+Tab / Ctrl+Shift+Tab** — cycle the tabs of the focused pane
+
+**Panes** (the document area split into columns, each with its own tabs):
+- **Ctrl+\\** — split right: a new pane opens next to the focused one and takes the active tab (or a new empty document, if that tab is the pane's only one)
+- **Alt+→ / Alt+←** — focus the next / previous pane; clicking into a pane focuses it too
+- **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side
+- A pane closes when its last tab is closed or moved away. The mouse wheel and the scrollbar work on the pane under the mouse, focused or not.
+- A document is a tab of one pane: the same file cannot be shown in two panes yet.
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
@@ -146,7 +153,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
-  - `menu.rs`, `palette.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `menu.rs`, `palette.rs`, `panes.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -199,6 +206,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
+- Panes (`view/panes.rs`): each pane lists the documents that are its tabs and the one it shows; panes share the document area in equal columns. `active` stays the one document with the keyboard, and the focused pane is simply the one holding it. Each frame draws every pane's current view — text, line numbers, selection, diagnostics, scrollbar — clipped to the pane; only the active one gets a cursor.
 - One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, with one `BufferLine` per editor line. After an edit only the lines that were edited or re-colored are replaced (`update_document_text` in `view/doc.rs`); every other line keeps its shaping and layout. On a 20 000-line Rust file that takes a keystroke from ~60 ms to ~0.5 ms (release build; `cargo test --release sync_timing -- --ignored --nocapture`). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
@@ -307,9 +315,11 @@ Phase 3 is delivered in sub-phases:
   JSON/TOML/YAML, HTML/CSS, Markdown) and a language server per language.
 - ~~**Phase 8a — completion**~~ ✅ done: language-server completions in
   a popup under the cursor.
-- **Next:** Zed/VSCode features — LSP hover and
-  go-to-definition, embedded languages (injections), multiple cursors,
-  split panes, settings.
+- ~~**Phase 8b — split panes**~~ ✅ done: side-by-side panes, each with
+  its own tabs.
+- **Next:** Markdown preview, LSP hover and go-to-definition, the same
+  document in two panes, embedded languages (injections), multiple
+  cursors, settings.
 - **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 

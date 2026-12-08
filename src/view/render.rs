@@ -39,7 +39,8 @@ impl WindowState {
         });
     }
 
-    pub(crate) fn render(&mut self, editor: &Editor) {
+    pub(crate) fn render(&mut self, editors: &[Editor]) {
+        let editor = &editors[self.active];
         // Keep the status bar in sync with the cursor + diagnostics.
         self.update_status(editor);
 
@@ -53,31 +54,38 @@ impl WindowState {
         );
 
         // --- tab bar layout (also stored for click hit-testing) --------------
+        // Every pane has its tabs above it; those that don't fit are cut
+        // off at the pane's edge.
         self.tab_hit_rects.clear();
-        let mut x = 0.0;
-        for (i, tw) in self.tab_widths.iter().enumerate() {
-            self.tab_hit_rects.push(TabHit {
-                index: i,
-                x,
-                w: *tw,
-            });
-            x += *tw;
+        for (p, pane) in self.panes.list.iter().enumerate() {
+            let (pane_x, pane_w) = self.pane_rect(p);
+            let mut x = pane_x;
+            for &index in &pane.tabs {
+                let Some(tw) = self.tab_widths.get(index) else {
+                    continue;
+                };
+                if x >= pane_x + pane_w {
+                    break;
+                }
+                let w = tw.min(pane_x + pane_w - x);
+                self.tab_hit_rects.push(TabHit { index, x, w });
+                x += w;
+            }
         }
+        // The documents on screen: (pane, view) for each pane.
+        let shown: Vec<(usize, usize)> = self
+            .panes
+            .list
+            .iter()
+            .enumerate()
+            .map(|(p, pane)| (p, pane.current))
+            .collect();
 
         // --- text areas: the document + one per tab label --------------------
-        self.update_line_numbers();
+        for &(_, v) in &shown {
+            self.update_line_numbers(v, editors[v].cursor.line);
+        }
         let (origin_x, origin_y) = self.text_origin();
-        // The document is clipped below the top chrome, so a line scrolled up
-        // past the top never bleeds into the menu/tab bars. (The buffer also
-        // culls at the viewport height, so the bottom is naturally bounded.)
-        let doc_bounds = TextBounds {
-            left: 0,
-            top: origin_y as i32,
-            right: self.width().ceil() as i32,
-            // Stop at the status bar: a partially visible last row must not
-            // draw over it.
-            bottom: (self.height() - STATUS_BAR_HEIGHT) as i32,
-        };
         let bounds = TextBounds {
             left: 0,
             top: 0,
@@ -85,26 +93,41 @@ impl WindowState {
             bottom: self.height().ceil() as i32,
         };
         let fg = rgb(self.theme.foreground);
-        let mut areas: Vec<TextArea> = vec![TextArea {
-            buffer: &self.views[self.active].text_buffer,
-            left: origin_x,
-            top: origin_y,
-            scale: 1.0,
-            bounds: doc_bounds,
-            default_color: fg,
-            custom_glyphs: &[],
-        }];
-
-        // Line numbers: left of the document, aligned row-for-row with it.
-        areas.push(TextArea {
-            buffer: &self.line_number_buffer,
-            left: origin_x - self.views[self.active].line_number_width,
-            top: origin_y + self.line_number_top,
-            scale: 1.0,
-            bounds: doc_bounds,
-            default_color: fg,
-            custom_glyphs: &[],
-        });
+        let mut areas: Vec<TextArea> = Vec::new();
+        for &(p, v) in &shown {
+            let (pane_x, pane_w) = self.pane_rect(p);
+            let (ox, oy) = self.text_origin_of(v);
+            // A document is clipped to its pane, and below the top chrome,
+            // so a line scrolled up past the top never bleeds into the
+            // menu/tab bars. It stops at the status bar: a partially
+            // visible last row must not draw over it.
+            let doc_bounds = TextBounds {
+                left: pane_x as i32,
+                top: oy as i32,
+                right: (pane_x + pane_w) as i32,
+                bottom: (self.height() - STATUS_BAR_HEIGHT) as i32,
+            };
+            let view = &self.views[v];
+            areas.push(TextArea {
+                buffer: &view.text_buffer,
+                left: ox,
+                top: oy,
+                scale: 1.0,
+                bounds: doc_bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+            // Line numbers: left of the document, aligned row-for-row.
+            areas.push(TextArea {
+                buffer: &view.line_number_buffer,
+                left: ox - view.line_number_width,
+                top: oy + view.line_number_top,
+                scale: 1.0,
+                bounds: doc_bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
 
         // Menu bar titles (one text area each, positioned by `menu_hit_rects`).
         let menu_top = (MENU_BAR_HEIGHT - MENU_FONT * 1.5) / 2.0;
@@ -124,15 +147,23 @@ impl WindowState {
         // area itself is built there to keep borrows short.
 
         let label_top = MENU_BAR_HEIGHT + (TAB_BAR_HEIGHT - TAB_LABEL_FONT * 1.5) / 2.0;
-        for (i, buf) in self.tab_buffers.iter().enumerate() {
-            let active = i == self.active;
+        for hit in &self.tab_hit_rects {
+            let Some(buf) = self.tab_buffers.get(hit.index) else {
+                continue;
+            };
+            // The tab each pane shows is bright, the others dimmed.
+            let current = shown.iter().any(|(_, v)| *v == hit.index);
             areas.push(TextArea {
                 buffer: buf,
-                left: self.tab_hit_rects[i].x + TAB_PADDING_X,
+                left: hit.x + TAB_PADDING_X,
                 top: label_top,
                 scale: 1.0,
-                bounds,
-                default_color: if active { fg } else { rgb(self.theme.hint) },
+                bounds: TextBounds {
+                    left: hit.x as i32,
+                    right: (hit.x + hit.w) as i32,
+                    ..bounds
+                },
+                default_color: if current { fg } else { rgb(self.theme.hint) },
                 custom_glyphs: &[],
             });
         }
@@ -194,7 +225,10 @@ impl WindowState {
             .text_buffer
             .cursor_position(&Cursor::new(self.cursor_line, self.cursor_index))
             .unwrap_or((0.0, 0.0));
-        let selection_rects = self.selection_rects();
+        let mut selection_rects = Vec::new();
+        for &(_, v) in &shown {
+            selection_rects.extend(self.selection_rects(v, editors[v].anchor, editors[v].cursor));
+        }
 
         // Build the vertex buffer. Draw order matters:
         //   [tab bar + selections]  -> behind the text
@@ -250,7 +284,7 @@ impl WindowState {
             chrome,
         );
         for hit in &self.tab_hit_rects {
-            let color = if hit.index == self.active {
+            let color = if shown.iter().any(|(_, v)| *v == hit.index) {
                 tab_active
             } else {
                 tab_inactive
@@ -263,8 +297,32 @@ impl WindowState {
                 TAB_BAR_HEIGHT,
                 color,
             );
+            // With several panes, a line on its tab marks the one that
+            // has the keyboard.
+            if hit.index == self.active && shown.len() > 1 {
+                push_rect(
+                    &mut vertices,
+                    hit.x,
+                    MENU_BAR_HEIGHT,
+                    hit.w,
+                    2.0,
+                    [0.23, 0.38, 0.7, 1.0],
+                );
+            }
         }
         push_rect(&mut vertices, 0.0, TOP_BAR_HEIGHT - 1.0, w, 1.0, separator);
+        // A line between neighbouring panes, tab bar included.
+        for &(p, _) in shown.iter().skip(1) {
+            let (pane_x, _) = self.pane_rect(p);
+            push_rect(
+                &mut vertices,
+                pane_x,
+                MENU_BAR_HEIGHT,
+                1.0,
+                self.height() - MENU_BAR_HEIGHT - STATUS_BAR_HEIGHT,
+                separator,
+            );
+        }
 
         // Sidebar background + separator (when open).
         if self.sidebar_open {
@@ -322,55 +380,61 @@ impl WindowState {
         // scrolled text; lines outside the viewport are skipped.
         let gutter_color = rgba(self.theme.modified);
         let doc_bottom = self.height() - STATUS_BAR_HEIGHT;
-        for &line in &self.views[self.active].gutter_lines {
-            let Some((_, line_top)) = self.views[self.active]
-                .text_buffer
-                .cursor_position(&Cursor::new(line, 0))
-            else {
-                continue; // not shaped (culled by scroll) — skip
-            };
-            let y = origin_y + line_top + 2.0;
-            if y + self.line_height < origin_y || y > doc_bottom {
-                continue; // scrolled out of view
+        for &(_, v) in &shown {
+            let (ox, oy) = self.text_origin_of(v);
+            let view = &self.views[v];
+            for &line in &view.gutter_lines {
+                let Some((_, line_top)) = view.text_buffer.cursor_position(&Cursor::new(line, 0))
+                else {
+                    continue; // not shaped (culled by scroll) — skip
+                };
+                let y = oy + line_top + 2.0;
+                if y + self.line_height < oy || y > doc_bottom {
+                    continue; // scrolled out of view
+                }
+                push_rect(
+                    &mut vertices,
+                    ox - 10.0,
+                    y,
+                    4.0,
+                    self.line_height - 4.0,
+                    gutter_color,
+                );
             }
-            push_rect(
-                &mut vertices,
-                origin_x - 10.0,
-                y,
-                4.0,
-                self.line_height - 4.0,
-                gutter_color,
-            );
         }
 
-        // Diagnostic underlines (Phase 3d): a thin colored bar under each
-        // diagnostic range, colored by severity.
-        let diag_rects = self.diagnostic_rects(editor);
-        for (rx, ry, rw, rh, color) in &diag_rects {
-            push_rect(&mut vertices, *rx, *ry, *rw, *rh, *color);
-        }
+        for &(_, v) in &shown {
+            // Diagnostic underlines (Phase 3d): a thin colored bar under
+            // each diagnostic range, colored by severity.
+            for (rx, ry, rw, rh, color) in self.diagnostic_rects(v, &editors[v]) {
+                push_rect(&mut vertices, rx, ry, rw, rh, color);
+            }
 
-        // Vertical scrollbar (Phase 4h): right edge of the document area,
-        // drawn only when the document overflows the viewport. The thumb
-        // brightens while hovered or dragged.
-        if let Some((sb_x, _track_y, thumb_y, thumb_h)) =
-            self.scrollbar_geometry(editor.lines().len())
-        {
-            let hovered = self.scrollbar_drag.is_some()
-                || self
-                    .last_mouse
-                    .is_some_and(|(mx, my)| mx >= sb_x && my >= thumb_y && my <= thumb_y + thumb_h);
-            let mut thumb = rgba(self.theme.foreground);
-            thumb[3] = if hovered { 0.40 } else { 0.22 };
-            // Inset the thumb so it reads as a handle, not a full-width bar.
-            push_rect(
-                &mut vertices,
-                sb_x + 3.0,
-                thumb_y,
-                SCROLLBAR_WIDTH - 6.0,
-                thumb_h,
-                thumb,
-            );
+            // Vertical scrollbar (Phase 4h): right edge of the pane, drawn
+            // only when the document overflows the viewport. The thumb
+            // brightens while hovered or dragged.
+            if let Some((sb_x, _track_y, thumb_y, thumb_h)) =
+                self.scrollbar_geometry(v, editors[v].lines().len())
+            {
+                let dragged = self.scrollbar_drag.is_some_and(|(idx, _)| idx == v);
+                let hovered = self.last_mouse.is_some_and(|(mx, my)| {
+                    mx >= sb_x
+                        && mx < sb_x + SCROLLBAR_WIDTH
+                        && my >= thumb_y
+                        && my <= thumb_y + thumb_h
+                });
+                let mut thumb = rgba(self.theme.foreground);
+                thumb[3] = if dragged || hovered { 0.40 } else { 0.22 };
+                // Inset the thumb so it reads as a handle, not a full-width bar.
+                push_rect(
+                    &mut vertices,
+                    sb_x + 3.0,
+                    thumb_y,
+                    SCROLLBAR_WIDTH - 6.0,
+                    thumb_h,
+                    thumb,
+                );
+            }
         }
 
         // Status bar background (bottom strip) + top border. Behind the text
@@ -597,18 +661,24 @@ impl WindowState {
         // glyph/color variants we actually use, so not trimming is safe here.
     }
 
-    /// Compute selection highlight rectangles in screen space. Each entry is
-    /// (x, y, w, h) in physical pixels. Returns empty if there is no selection.
-    pub(crate) fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+    /// Selection highlight rectangles of view `idx` in screen space, for a
+    /// selection from `anchor` to `cursor`. Each entry is (x, y, w, h).
+    /// Empty if nothing is selected.
+    pub(crate) fn selection_rects(
+        &self,
+        idx: usize,
+        anchor: Cursor,
+        cursor: Cursor,
+    ) -> Vec<(f32, f32, f32, f32)> {
         // A collapsed cursor has no selection.
-        if self.anchor_line == self.cursor_line && self.anchor_index == self.cursor_index {
+        if (anchor.line, anchor.index) == (cursor.line, cursor.index) {
             return Vec::new();
         }
         // Sort into (start, end) order: the selection may be "backwards"
         // (anchor after the head, e.g. shift+left from mid-line), and
         // `highlight()` expects start <= end.
-        let (mut start_line, mut start_index) = (self.anchor_line, self.anchor_index);
-        let (mut end_line, mut end_index) = (self.cursor_line, self.cursor_index);
+        let (mut start_line, mut start_index) = (anchor.line, anchor.index);
+        let (mut end_line, mut end_index) = (cursor.line, cursor.index);
         if (start_line, start_index) > (end_line, end_index) {
             std::mem::swap(&mut start_line, &mut end_line);
             std::mem::swap(&mut start_index, &mut end_index);
@@ -616,9 +686,9 @@ impl WindowState {
         let start = Cursor::new(start_line, start_index);
         let end = Cursor::new(end_line, end_index);
 
-        let (ox, oy) = self.text_origin();
+        let (ox, oy) = self.text_origin_of(idx);
         let mut rects = Vec::new();
-        for run in self.views[self.active].text_buffer.layout_runs() {
+        for run in self.views[idx].text_buffer.layout_runs() {
             // `highlight()` has NO line-range filter of its own: for a run
             // whose line differs from both cursor lines, its per-glyph test
             // short-circuits to "selected" and reports the *whole line*.
@@ -638,11 +708,15 @@ impl WindowState {
         rects
     }
 
-    /// Underline rectangles for the active editor's diagnostics (Phase 3d).
+    /// Underline rectangles for the diagnostics of view `idx` (Phase 3d).
     /// Each entry: (x, y, w, h, color). LSP character offsets (UTF-16 units)
     /// are converted to byte indices, then to screen x via the text layout.
-    pub(crate) fn diagnostic_rects(&self, editor: &Editor) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
-        let (ox, oy) = self.text_origin();
+    pub(crate) fn diagnostic_rects(
+        &self,
+        idx: usize,
+        editor: &Editor,
+    ) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
+        let (ox, oy) = self.text_origin_of(idx);
         let mut out = Vec::new();
         let max_line = editor.lines().len().saturating_sub(1);
         for d in &editor.diagnostics {
@@ -668,13 +742,13 @@ impl WindowState {
                 // `cursor_position` is scroll-aware; None means the line is
                 // outside the scroll window (culled from shaping) — skip it
                 // rather than draw the underline somewhere wrong.
-                let Some((x0, y)) = self.views[self.active]
+                let Some((x0, y)) = self.views[idx]
                     .text_buffer
                     .cursor_position(&Cursor::new(line, sb))
                 else {
                     continue;
                 };
-                let (x1, _) = self.views[self.active]
+                let (x1, _) = self.views[idx]
                     .text_buffer
                     .cursor_position(&Cursor::new(line, eb))
                     .unwrap_or((x0, y));

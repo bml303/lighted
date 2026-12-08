@@ -44,6 +44,13 @@ pub(crate) struct DocView {
     /// `LINE_NUMBER_GAP`).
     pub(crate) line_number_digits: usize,
     pub(crate) line_number_width: f32,
+    /// The line numbers: one row per *visible* layout row (blank for the
+    /// continuation rows of a wrapped line), rebuilt only when
+    /// `line_number_key` — the visible rows + the cursor's line — changes.
+    pub(crate) line_number_buffer: Buffer,
+    pub(crate) line_number_key: (Vec<Option<usize>>, usize),
+    /// Screen y offset (relative to the text origin) of the first row.
+    pub(crate) line_number_top: f32,
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -152,9 +159,9 @@ pub(crate) fn update_document_text(
 }
 
 impl WindowState {
-    /// Build the view for `editor`: shaped, highlighted and sized for the
-    /// current window, scrolled to the top.
-    fn build_view(&mut self, editor: &Editor) -> DocView {
+    /// Build the view for `editor`: shaped, highlighted and sized for pane
+    /// `pane`, scrolled to the top.
+    fn build_view(&mut self, editor: &Editor, pane: usize) -> DocView {
         let mut text_buffer = Buffer::new(
             &mut self.font_system,
             Metrics::new(self.font_size, self.line_height),
@@ -162,9 +169,16 @@ impl WindowState {
         let digits = line_number_digits(editor.lines().len());
         let line_number_width = digits as f32 * self.char_width + LINE_NUMBER_GAP;
         text_buffer.set_size(
-            Some(self.text_width_for(line_number_width)),
+            Some(self.text_width_in(pane, line_number_width)),
             Some(self.text_viewport_height()),
         );
+
+        // Same metrics as the document, so the rows line up 1:1.
+        let mut line_number_buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(self.font_size, self.line_height),
+        );
+        line_number_buffer.set_size(None, None);
 
         let mut highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);
         set_document_text(&mut text_buffer, &mut highlighter, editor, &self.theme);
@@ -179,26 +193,38 @@ impl WindowState {
             max_scroll: 0,
             line_number_digits: digits,
             line_number_width,
+            line_number_buffer,
+            line_number_key: (Vec::new(), usize::MAX),
+            line_number_top: 0.0,
         }
     }
 
     /// Append the view for a newly added editor (which must be the last one
-    /// in `Application::editors`).
+    /// in `Application::editors`). It becomes a tab of the focused pane.
     pub(crate) fn add_view(&mut self, editor: &Editor) {
-        let view = self.build_view(editor);
+        let pane = self.focused_pane();
+        let view = self.build_view(editor, pane);
         self.views.push(view);
+        self.panes.add(pane, self.views.len() - 1);
         self.update_scroll_range(self.views.len() - 1);
     }
 
-    /// Drop the view of a removed editor.
-    pub(crate) fn remove_view(&mut self, idx: usize) {
+    /// Drop the view of a removed editor. Returns the document now shown
+    /// in its place (see `Panes::remove`).
+    pub(crate) fn remove_view(&mut self, idx: usize) -> usize {
         self.views.remove(idx);
+        let panes = self.panes.list.len();
+        let next = self.panes.remove(idx);
+        if self.panes.list.len() != panes {
+            self.reflow_text(); // a pane went away: the others are wider
+        }
+        next
     }
 
     /// Replace view `idx` with a fresh one, for when its editor was replaced
     /// by a different document.
     pub(crate) fn reset_view(&mut self, idx: usize, editor: &Editor) {
-        self.views[idx] = self.build_view(editor);
+        self.views[idx] = self.build_view(editor, self.panes.of(idx));
         self.update_scroll_range(idx);
     }
 
