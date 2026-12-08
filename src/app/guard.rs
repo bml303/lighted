@@ -78,8 +78,9 @@ impl Application {
         match action {
             PendingAction::Quit => self.should_quit = true,
             PendingAction::CloseTab(id) => {
-                if let Some(idx) = self.editors.iter().position(|e| e.id == id) {
-                    self.force_close_tab_at(idx);
+                let doc = self.editors.iter().position(|e| e.id == id);
+                if let Some(view) = doc.and_then(|doc| self.view_of(doc)) {
+                    self.force_close_tab_at(view);
                 }
             }
         }
@@ -105,13 +106,13 @@ impl Application {
             let Some(source) = self.editors[idx].source.clone() else {
                 // Untitled: name it first, then continue with `action`
                 // (for Quit this comes back here for any remaining ones).
-                self.activate_tab(idx);
+                self.activate_doc(idx);
                 self.after_save_as = Some(action);
                 self.request_dialog(DialogKind::SaveAs);
                 return;
             };
             if let Err(err) = self.editors[idx].save_to(std::path::Path::new(&source)) {
-                self.activate_tab(idx);
+                self.activate_doc(idx);
                 self.notify(format!("Could not save {source}: {err}"));
                 return;
             }

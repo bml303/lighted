@@ -7,13 +7,13 @@ use crate::view::WindowState;
 use crate::view::layout::{TAB_LABEL_FONT, TAB_PADDING_X};
 
 impl WindowState {
-    /// Rebuild the label buffers + measured widths for every tab.
+    /// Rebuild the label buffers + measured widths for every tab (view).
     pub(crate) fn rebuild_tabs(&mut self, editors: &[Editor]) {
         self.tab_buffers.clear();
         self.tab_widths.clear();
         let metrics = Metrics::new(TAB_LABEL_FONT, TAB_LABEL_FONT * 1.5);
-        for ed in editors {
-            let label = ed.label();
+        for idx in 0..self.views.len() {
+            let label = editors[self.views[idx].doc].label();
             let mut buf = Buffer::new(&mut self.font_system, metrics);
             buf.set_size(None, None); // no wrapping: tabs size to their label
             buf.set_text(

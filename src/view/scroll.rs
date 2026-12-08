@@ -156,7 +156,7 @@ impl WindowState {
             return false;
         };
         let idx = self.panes.list[pane].current;
-        let n_lines = editors[idx].lines().len();
+        let n_lines = editors[self.views[idx].doc].lines().len();
         let Some((track_x, track_y, thumb_y, thumb_h)) = self.scrollbar_geometry(idx, n_lines)
         else {
             return false; // no overflow — the column is just empty space
@@ -184,7 +184,7 @@ impl WindowState {
         let Some((idx, grab)) = self.scrollbar_drag else {
             return;
         };
-        let Some(editor) = editors.get(idx) else {
+        let Some(editor) = self.views.get(idx).and_then(|view| editors.get(view.doc)) else {
             return;
         };
         let n_lines = editor.lines().len();

@@ -59,7 +59,7 @@ impl Application {
         let Some(editor) = self
             .window_state
             .as_ref()
-            .and_then(|s| self.editors.get(s.active))
+            .and_then(|s| self.editors.get(s.active_doc()))
         else {
             return;
         };
@@ -109,7 +109,7 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return true;
         };
-        let editor = &self.editors[state.active];
+        let editor = &self.editors[state.active_doc()];
         if editor.id != pending.editor_id || editor.revision() != pending.revision {
             return true; // out of date
         }
@@ -155,7 +155,7 @@ impl Application {
             return;
         };
         let was_open = state.completion.is_some();
-        let editor = &self.editors[state.active];
+        let editor = &self.editors[state.active_doc()];
         let line = &editor.lines()[editor.cursor.line];
         let index = editor.cursor.index.min(line.len());
         let start = word_start(line, index);
@@ -200,7 +200,7 @@ impl Application {
         let Some(item) = state.selected_completion().cloned() else {
             return;
         };
-        let editor = &mut self.editors[state.active];
+        let editor = &mut self.editors[state.active_doc()];
         let line_no = editor.cursor.line;
         let line = &editor.lines()[line_no];
         let index = editor.cursor.index.min(line.len());

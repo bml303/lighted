@@ -85,7 +85,7 @@ impl Application {
         }
         let query = self
             .editors
-            .get(state.active)
+            .get(state.active_doc())
             .and_then(|editor| editor.selected_text())
             .filter(|text| !text.contains('\n'))
             .unwrap_or_default();
@@ -106,7 +106,7 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let editor = &mut self.editors[state.active];
+        let editor = &mut self.editors[state.active_doc()];
         let line = line.min(editor.lines().len() - 1);
         let text = &editor.lines()[line];
         let clamp = |index: usize| {

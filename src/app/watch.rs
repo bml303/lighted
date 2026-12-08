@@ -192,18 +192,14 @@ impl Application {
             return;
         }
         if let Some(state) = self.window_state.as_mut() {
-            if idx == state.active {
+            let lines = changed_lines(&self.editors[idx]);
+            for view in state.views_of(idx) {
+                state.views[view].gutter_lines = lines.clone();
+            }
+            if idx == state.active_doc() {
                 self.sync_active_after_edit();
             } else {
-                state.update_line_number_width(idx, self.editors[idx].lines().len());
-                state.sync_view_text(idx, &self.editors[idx]);
-                // It may be on screen, in a pane that is not focused.
-                state.views[idx]
-                    .text_buffer
-                    .shape_until_scroll(&mut state.font_system, false);
-                state.update_scroll_range(idx);
-                state.window.request_redraw();
-                state.views[idx].gutter_lines = changed_lines(&self.editors[idx]);
+                // (Its views catch up in `sync_background_views`.)
                 state.rebuild_tabs(&self.editors);
             }
         }

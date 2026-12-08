@@ -40,7 +40,7 @@ impl WindowState {
     }
 
     pub(crate) fn render(&mut self, editors: &[Editor]) {
-        let editor = &editors[self.active];
+        let editor = &editors[self.active_doc()];
         // Keep the status bar in sync with the cursor + diagnostics.
         self.update_status(editor);
 
@@ -83,7 +83,7 @@ impl WindowState {
 
         // --- text areas: the document + one per tab label --------------------
         for &(_, v) in &shown {
-            self.update_line_numbers(v, editors[v].cursor.line);
+            self.update_line_numbers(v, self.views[v].cursor.line);
         }
         let (origin_x, origin_y) = self.text_origin();
         let bounds = TextBounds {
@@ -227,7 +227,8 @@ impl WindowState {
             .unwrap_or((0.0, 0.0));
         let mut selection_rects = Vec::new();
         for &(_, v) in &shown {
-            selection_rects.extend(self.selection_rects(v, editors[v].anchor, editors[v].cursor));
+            let view = &self.views[v];
+            selection_rects.extend(self.selection_rects(v, view.anchor, view.cursor));
         }
 
         // Build the vertex buffer. Draw order matters:
@@ -413,7 +414,7 @@ impl WindowState {
         for &(_, v) in &shown {
             // Diagnostic underlines (Phase 3d): a thin colored bar under
             // each diagnostic range, colored by severity.
-            for (rx, ry, rw, rh, color) in self.diagnostic_rects(v, &editors[v]) {
+            for (rx, ry, rw, rh, color) in self.diagnostic_rects(v, &editors[self.views[v].doc]) {
                 push_rect(&mut vertices, rx, ry, rw, rh, color);
             }
 
@@ -421,7 +422,7 @@ impl WindowState {
             // only when the document overflows the viewport. The thumb
             // brightens while hovered or dragged.
             if let Some((sb_x, _track_y, thumb_y, thumb_h)) =
-                self.scrollbar_geometry(v, editors[v].lines().len())
+                self.scrollbar_geometry(v, editors[self.views[v].doc].lines().len())
             {
                 let dragged = self.scrollbar_drag.is_some_and(|(idx, _)| idx == v);
                 let hovered = self.last_mouse.is_some_and(|(mx, my)| {

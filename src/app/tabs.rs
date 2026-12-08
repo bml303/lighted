@@ -7,23 +7,49 @@ use crate::editor::Editor;
 use crate::view::sidebar::SidebarEntry;
 
 impl Application {
+    /// Give the keyboard to tab (view) `idx`.
     pub(crate) fn activate_tab(&mut self, idx: usize) {
-        if idx >= self.editors.len() {
-            return;
+        match self.window_state.as_mut() {
+            Some(state) if idx < state.views.len() => state.active = idx,
+            _ => return,
         }
+        self.sync_active_tab();
+    }
+
+    /// A tab showing document `doc`: the active one if it does, else one in
+    /// the focused pane, else any.
+    pub(crate) fn view_of(&self, doc: usize) -> Option<usize> {
+        let state = self.window_state.as_ref()?;
+        let views = state.views_of(doc);
+        let focused = &state.panes.list[state.focused_pane()].tabs;
+        views
+            .iter()
+            .find(|v| **v == state.active)
+            .or_else(|| views.iter().find(|v| focused.contains(v)))
+            .or(views.first())
+            .copied()
+    }
+
+    /// Give the keyboard to a tab showing document `doc`.
+    pub(crate) fn activate_doc(&mut self, doc: usize) {
+        if let Some(view) = self.view_of(doc) {
+            self.activate_tab(view);
+        }
+    }
+
+    /// Show the document just pushed onto `editors` in a new tab of the
+    /// focused pane, and give it the keyboard.
+    fn show_new_document(&mut self) {
+        let doc = self.editors.len() - 1;
         if let Some(state) = self.window_state.as_mut() {
-            state.active = idx;
+            state.active = state.add_view(&self.editors[doc], doc);
         }
         self.sync_active_tab();
     }
 
     pub(crate) fn new_tab(&mut self) {
         self.editors.push(Editor::new_empty());
-        if let Some(state) = self.window_state.as_mut() {
-            state.add_view(&self.editors[self.editors.len() - 1]);
-            state.active = self.editors.len() - 1;
-        }
-        self.sync_active_tab();
+        self.show_new_document();
     }
 
     pub(crate) fn close_tab(&mut self) {
@@ -31,13 +57,18 @@ impl Application {
         self.close_tab_at(active);
     }
 
-    /// Close a tab — unless it has unsaved changes, in which case the user
-    /// is asked first (see `ask`).
+    /// Close a tab — unless that would lose unsaved changes, in which case
+    /// the user is asked first (see `ask`). Nothing is lost while the
+    /// document is still open in another tab.
     pub(crate) fn close_tab_at(&mut self, idx: usize) {
-        let Some(editor) = self.editors.get(idx) else {
+        let Some(state) = self.window_state.as_ref() else {
             return;
         };
-        if editor.dirty {
+        let Some(doc) = state.views.get(idx).map(|view| view.doc) else {
+            return;
+        };
+        let editor = &self.editors[doc];
+        if editor.dirty && state.views_of(doc).len() == 1 {
             let (id, title) = (editor.id, editor.title());
             self.activate_tab(idx); // show what the question is about
             self.ask(
@@ -49,26 +80,32 @@ impl Application {
         self.force_close_tab_at(idx);
     }
 
-    /// Close a tab without asking, discarding any unsaved changes.
+    /// Close a tab without asking. Its document goes with it — unsaved
+    /// changes included — unless another tab still shows it.
     pub(crate) fn force_close_tab_at(&mut self, idx: usize) {
-        if self.editors.len() == 1 {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let Some(doc) = state.views.get(idx).map(|view| view.doc) else {
+            return;
+        };
+        if state.views.len() == 1 {
             // Never end up with zero tabs: reset the only document instead.
-            self.editors[0] = Editor::new_empty();
-            if let Some(state) = self.window_state.as_mut() {
-                state.reset_view(0, &self.editors[0]);
-                state.active = 0;
-            }
+            self.editors[doc] = Editor::new_empty();
+            state.reset_view(0, &self.editors[doc]);
+            state.active = 0;
         } else {
-            self.editors.remove(idx);
-            if let Some(state) = self.window_state.as_mut() {
-                // Closing the active document moves on to the tab shown in
-                // its place; closing another leaves the active one active.
-                let next = state.remove_view(idx);
-                state.active = match state.active {
-                    active if active == idx => next,
-                    active if active > idx => active - 1,
-                    active => active,
-                };
+            // Closing the active tab moves on to the one shown in its
+            // place; closing another leaves the active one active.
+            let next = state.remove_view(idx);
+            state.active = match state.active {
+                active if active == idx => next,
+                active if active > idx => active - 1,
+                active => active,
+            };
+            if state.views_of(doc).is_empty() {
+                self.editors.remove(doc);
+                state.doc_removed(doc);
             }
         }
         self.sync_active_tab();
@@ -87,19 +124,22 @@ impl Application {
         self.sync_active_tab();
     }
 
-    /// Ctrl+\: open a pane right of the focused one, and move the active
-    /// tab into it — or, if that is its pane's only tab, start a new
-    /// document there.
+    /// Ctrl+\: open a pane right of the focused one, showing the active
+    /// document a second time — at the same place, to be scrolled and
+    /// edited independently.
     pub(crate) fn split_right(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        if state.panes.list[state.focused_pane()].tabs.len() < 2 {
-            self.editors.push(Editor::new_empty());
-            state.add_view(&self.editors[self.editors.len() - 1]);
-            state.active = self.editors.len() - 1;
+        let (from, doc) = (state.active, state.active_doc());
+        if self.editors[doc].read_only {
+            return; // a preview is shown once
         }
-        state.panes.split(state.active);
+        let new = state.add_view(&self.editors[doc], doc);
+        let scroll = state.views[from].text_buffer.scroll();
+        state.views[new].text_buffer.set_scroll(scroll);
+        state.panes.split(new);
+        state.active = new;
         state.reflow_text();
         self.sync_active_tab();
     }
@@ -140,16 +180,12 @@ impl Application {
                 s == path || (canonical.is_some() && std::fs::canonicalize(s).ok() == canonical)
             })
         };
-        if let Some(idx) = self.editors.iter().position(same_file) {
-            self.activate_tab(idx);
+        if let Some(doc) = self.editors.iter().position(same_file) {
+            self.activate_doc(doc);
             return;
         }
         self.editors.push(Editor::load(Some(path.as_path())));
-        if let Some(state) = self.window_state.as_mut() {
-            state.add_view(&self.editors[self.editors.len() - 1]);
-            state.active = self.editors.len() - 1;
-        }
-        self.sync_active_tab();
+        self.show_new_document();
     }
 
     /// Make `path` the root of the file tree and show it.
@@ -179,14 +215,16 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        debug_assert_eq!(state.views.len(), self.editors.len());
         let active = state.active;
-        state.sync_cursor(&self.editors[active]);
+        let doc = state.active_doc();
+        // The document may be open in another tab that had the cursor.
+        state.take_cursor(active, &mut self.editors[doc]);
+        state.sync_cursor(&self.editors[doc]);
         state.panes.show(active);
-        state.find_refresh(&self.editors[active]);
+        state.find_refresh(&self.editors[doc]);
         state.rebuild_tabs(&self.editors);
-        state.update_title(&self.editors[active]);
-        state.update_gutter(&self.editors[active]);
+        state.update_title(&self.editors[doc]);
+        state.update_gutter(&self.editors[doc]);
         state.window.request_redraw();
         // Keep the language server in sync with the active document.
         self.ensure_lsp();
@@ -203,7 +241,7 @@ impl Application {
         state.sidebar_focused = state.sidebar_open;
         state.sidebar_selected = 0;
         if state.sidebar_open && state.sidebar_root.is_none() {
-            let root = self.editors[state.active]
+            let root = self.editors[state.active_doc()]
                 .source
                 .as_deref()
                 .and_then(|p| std::path::Path::new(p).parent().map(|p| p.to_path_buf()))

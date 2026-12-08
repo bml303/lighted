@@ -11,8 +11,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        let editor = &mut self.editors[active];
+        let doc = state.active_doc();
+        let editor = &mut self.editors[doc];
         editor.select_all();
         state.sync_text_buffer(editor);
         state.update_gutter(editor);
@@ -47,10 +47,10 @@ impl Application {
 
     /// Ctrl+C: copy the selection. (No selection: nothing happens.)
     pub(crate) fn copy_selection(&mut self) {
-        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        if let Some(text) = self.editors[active].selected_text() {
+        if let Some(text) = self.editors[doc].selected_text() {
             self.set_clipboard(text);
         }
     }
@@ -58,22 +58,22 @@ impl Application {
     /// Ctrl+X: cut the selection. The text is only removed once it is safely
     /// on the clipboard, so a clipboard failure never loses it.
     pub(crate) fn cut_selection(&mut self) {
-        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        let Some(text) = self.editors[active].selected_text() else {
+        let Some(text) = self.editors[doc].selected_text() else {
             return;
         };
         if !self.set_clipboard(text) {
             return;
         }
-        self.editors[active].cut();
+        self.editors[doc].cut();
         self.sync_active_after_edit();
     }
 
     /// Ctrl+V: paste clipboard text at the cursor, replacing any selection.
     pub(crate) fn paste_clipboard(&mut self) {
-        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
         // An empty or non-text clipboard is an error in arboard; either way
@@ -84,7 +84,7 @@ impl Application {
         if text.is_empty() {
             return;
         }
-        self.editors[active].paste(&text);
+        self.editors[doc].paste(&text);
         self.sync_active_after_edit();
     }
 
@@ -93,8 +93,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        if !self.editors[active].undo() {
+        let doc = state.active_doc();
+        if !self.editors[doc].undo() {
             return;
         }
         self.sync_active_after_undo_redo();
@@ -105,8 +105,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        if !self.editors[active].redo() {
+        let doc = state.active_doc();
+        if !self.editors[doc].redo() {
             return;
         }
         self.sync_active_after_undo_redo();
@@ -118,8 +118,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        let editor = &self.editors[active];
+        let doc = state.active_doc();
+        let editor = &self.editors[doc];
         state.sync_text_buffer(editor);
         state.rebuild_tabs(&self.editors);
         state.update_gutter(editor);
@@ -130,10 +130,10 @@ impl Application {
 
     /// Alt+Up / Alt+Down: move the cursor's line up or down.
     pub(crate) fn move_line(&mut self, delta: i32) {
-        let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        if self.editors[active].move_line(delta) {
+        if self.editors[doc].move_line(delta) {
             self.sync_active_after_edit();
         }
     }
@@ -144,8 +144,8 @@ impl Application {
             return;
         };
         let extend = state.modifiers.shift_key();
-        let active = state.active;
-        let cursor = self.editors[active].cursor;
+        let doc = state.active_doc();
+        let cursor = self.editors[doc].cursor;
         let (new_cursor, _) = match state.views[state.active].text_buffer.cursor_motion(
             &mut state.font_system,
             cursor,
@@ -155,7 +155,7 @@ impl Application {
             Some(pair) => pair,
             None => return,
         };
-        let editor = &mut self.editors[active];
+        let editor = &mut self.editors[doc];
         editor.delete_between(new_cursor, editor.cursor);
         editor.anchor = editor.cursor;
         self.sync_active_after_edit();
@@ -171,8 +171,8 @@ impl Application {
             return;
         };
         let extend = state.modifiers.shift_key();
-        let active = state.active;
-        let cursor = self.editors[active].cursor;
+        let doc = state.active_doc();
+        let cursor = self.editors[doc].cursor;
         let (new_cursor, _) = match state.views[state.active].text_buffer.cursor_motion(
             &mut state.font_system,
             cursor,
@@ -182,7 +182,7 @@ impl Application {
             Some(pair) => pair,
             None => return,
         };
-        let editor = &mut self.editors[active];
+        let editor = &mut self.editors[doc];
         // Normalize affinity: cosmic-text's motions can return cursors with
         // Affinity::After at glyph boundaries; the editor state only cares
         // about (line, index), and mixing affinities would make the anchor
@@ -200,8 +200,8 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let active = state.active;
-        let editor = &self.editors[active];
+        let doc = state.active_doc();
+        let editor = &self.editors[doc];
         state.sync_text_buffer(editor);
         state.rebuild_tabs(&self.editors);
         state.update_gutter(editor);

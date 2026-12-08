@@ -95,7 +95,7 @@ impl Application {
         let read_only = self
             .window_state
             .as_ref()
-            .is_some_and(|s| self.editors[s.active].read_only);
+            .is_some_and(|s| self.editors[s.active_doc()].read_only);
         if read_only {
             use KeyCode::*;
             let moves = matches!(
@@ -112,18 +112,18 @@ impl Application {
             let Some(state) = self.window_state.as_mut() else {
                 return;
             };
-            let active = state.active;
-            state.handle_key(&mut self.editors[active], key_code, text, state.modifiers)
+            let doc = state.active_doc();
+            state.handle_key(&mut self.editors[doc], key_code, text, state.modifiers)
         };
         if changed {
             let Some(state) = self.window_state.as_mut() else {
                 return;
             };
-            let active = state.active;
-            state.sync_text_buffer(&self.editors[active]);
+            let doc = state.active_doc();
+            state.sync_text_buffer(&self.editors[doc]);
             // The dirty dot in the tab label may have appeared/disappeared.
             state.rebuild_tabs(&self.editors);
-            state.update_title(&self.editors[active]);
+            state.update_title(&self.editors[doc]);
             state.window.request_redraw();
             // Tell the language server about the edit.
             self.notify_doc_change();
@@ -284,7 +284,7 @@ impl Application {
         if let Some(hit) = state.views[state.active].text_buffer.hit(mx - ox, my - oy) {
             // Drop the hit's affinity: it must not leak into editor state.
             let cursor = Cursor::new(hit.line, hit.index);
-            let editor = &mut self.editors[state.active];
+            let editor = &mut self.editors[state.active_doc()];
 
             match clicks {
                 2 => {
@@ -332,7 +332,8 @@ impl Application {
         }
         // Keep the cursor on screen at the new size.
         let active = state.active;
-        let cursor = self.editors[active].cursor;
+        let doc = state.active_doc();
+        let cursor = self.editors[doc].cursor;
         state.views[active]
             .text_buffer
             .shape_until_cursor(&mut state.font_system, cursor, false);
@@ -354,7 +355,7 @@ impl Application {
         let read_only = self
             .window_state
             .as_ref()
-            .is_some_and(|s| self.editors[s.active].read_only);
+            .is_some_and(|s| self.editors[s.active_doc()].read_only);
         if read_only
             && matches!(
                 command,
