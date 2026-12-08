@@ -114,6 +114,7 @@ enum MenuAction {
     Paste,
     SelectAll,
     Find,
+    Replace,
     ToggleSidebar,
 }
 
@@ -147,6 +148,7 @@ const MENUS: &[MenuDef] = &[
             ("Paste", MenuAction::Paste),
             ("Select All", MenuAction::SelectAll),
             ("Find", MenuAction::Find),
+            ("Replace", MenuAction::Replace),
         ],
     },
     MenuDef {
@@ -328,6 +330,20 @@ struct FindState {
     /// Whether typing goes to the find bar (true) or to the document
     /// (false — the bar stays open and matches stay highlighted).
     focused: bool,
+    /// The replacement text, when the bar was opened for replace (Ctrl+H).
+    replace: Option<String>,
+    /// True while typing goes to the replace field rather than the query
+    /// (Tab switches). Only meaningful when `replace` is `Some`.
+    in_replace: bool,
+}
+
+/// Something that would throw away unsaved changes, held back until the
+/// user answers the save / discard / cancel prompt in the status bar.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum PendingAction {
+    /// Close the tab holding the editor with this `Editor::id`.
+    CloseTab(u64),
+    Quit,
 }
 
 /// Which match a find jump selects, relative to the current selection.
@@ -423,6 +439,9 @@ fn main() {
         dialog_rx,
         dialog_open: false,
         initial_root,
+        prompt: None,
+        after_save_as: None,
+        should_quit: false,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("lighted: {err:?}");
@@ -461,6 +480,16 @@ struct Application {
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
+
+    /// Unsaved-changes guard (Phase 5e): the action waiting for the user's
+    /// answer to the prompt shown in the status bar.
+    prompt: Option<PendingAction>,
+    /// An action to finish once a Save As dialog succeeds — the user chose
+    /// "save" in the prompt for a document that has no file yet.
+    after_save_as: Option<PendingAction>,
+    /// Set when the app should exit; acted on in `about_to_wait`, which has
+    /// the event-loop handle.
+    should_quit: bool,
 }
 
 impl Application {
@@ -489,7 +518,26 @@ impl Application {
         self.close_tab_at(active);
     }
 
+    /// Close a tab — unless it has unsaved changes, in which case the user
+    /// is asked first (see `ask`).
     fn close_tab_at(&mut self, idx: usize) {
+        let Some(editor) = self.editors.get(idx) else {
+            return;
+        };
+        if editor.dirty {
+            let (id, title) = (editor.id, editor.title());
+            self.activate_tab(idx); // show what the question is about
+            self.ask(
+                PendingAction::CloseTab(id),
+                format!("{title} has unsaved changes"),
+            );
+            return;
+        }
+        self.force_close_tab_at(idx);
+    }
+
+    /// Close a tab without asking, discarding any unsaved changes.
+    fn force_close_tab_at(&mut self, idx: usize) {
         if self.editors.len() == 1 {
             // Never end up with zero tabs: reset the only document instead.
             self.editors[0] = Editor::new_empty();
@@ -597,7 +645,7 @@ impl Application {
             return;
         };
         if let Err(err) = self.editors[active].save_to(std::path::Path::new(&source)) {
-            eprintln!("lighted: could not save {source}: {err}");
+            self.notify(format!("Could not save {source}: {err}"));
             return;
         }
         if let Some(state) = self.window_state.as_mut() {
@@ -608,6 +656,127 @@ impl Application {
         }
     }
 
+    // --- notices + unsaved-changes guard (Phase 5e) --------------------------
+
+    /// Show a one-line message in the status bar until the next key press.
+    fn notify(&mut self, message: String) {
+        if let Some(state) = self.window_state.as_mut() {
+            state.notice = Some(message);
+            state.window.request_redraw();
+        }
+    }
+
+    /// Hold `action` back and ask in the status bar what to do about the
+    /// unsaved changes. The answer arrives through `prompt_key`.
+    fn ask(&mut self, action: PendingAction, what: String) {
+        self.prompt = Some(action);
+        self.notify(format!(
+            "{what} —  S: save   D: discard   Esc: cancel"
+        ));
+    }
+
+    /// Quit — unless documents have unsaved changes, in which case ask.
+    fn request_quit(&mut self) {
+        let dirty: Vec<&Editor> = self.editors.iter().filter(|e| e.dirty).collect();
+        let what = match dirty.as_slice() {
+            [] => {
+                self.should_quit = true;
+                return;
+            }
+            [one] => format!("{} has unsaved changes", one.title()),
+            many => format!("{} documents have unsaved changes", many.len()),
+        };
+        self.ask(PendingAction::Quit, what);
+    }
+
+    /// Keys while the unsaved-changes prompt is up. The prompt is modal:
+    /// every key press is consumed. Returns false when no prompt is active.
+    fn prompt_key(&mut self, key_event: &KeyEvent) -> bool {
+        let Some(action) = self.prompt else {
+            return false;
+        };
+        let letter = match &key_event.logical_key {
+            winit::keyboard::Key::Character(c) => c.to_ascii_lowercase().chars().next(),
+            _ => None,
+        };
+        let escape = matches!(
+            key_event.physical_key,
+            PhysicalKey::Code(KeyCode::Escape)
+        );
+        match letter {
+            Some('s') | Some('y') => {
+                self.end_prompt();
+                self.save_then(action);
+            }
+            Some('d') | Some('n') => {
+                self.end_prompt();
+                self.perform(action);
+            }
+            _ if escape => self.end_prompt(),
+            _ => {} // anything else: keep asking
+        }
+        true
+    }
+
+    /// Dismiss the prompt (the pending action is dropped unless the caller
+    /// carries it on).
+    fn end_prompt(&mut self) {
+        self.prompt = None;
+        if let Some(state) = self.window_state.as_mut() {
+            state.notice = None;
+            state.window.request_redraw();
+        }
+    }
+
+    /// Carry out a held-back action, discarding whatever is still unsaved.
+    fn perform(&mut self, action: PendingAction) {
+        match action {
+            PendingAction::Quit => self.should_quit = true,
+            PendingAction::CloseTab(id) => {
+                if let Some(idx) = self.editors.iter().position(|e| e.id == id) {
+                    self.force_close_tab_at(idx);
+                }
+            }
+        }
+    }
+
+    /// The "save" answer: save what `action` would lose, then perform it.
+    /// A document without a file needs a Save As dialog first; the action
+    /// then completes when that dialog succeeds (`after_save_as`), and is
+    /// dropped if the dialog is cancelled. If a save fails, nothing is
+    /// closed.
+    fn save_then(&mut self, action: PendingAction) {
+        let targets: Vec<usize> = self
+            .editors
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| match action {
+                PendingAction::CloseTab(id) => e.id == id,
+                PendingAction::Quit => e.dirty,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for idx in targets {
+            let Some(source) = self.editors[idx].source.clone() else {
+                // Untitled: name it first, then continue with `action`
+                // (for Quit this comes back here for any remaining ones).
+                self.activate_tab(idx);
+                self.after_save_as = Some(action);
+                self.request_dialog(DialogKind::SaveAs);
+                return;
+            };
+            if let Err(err) = self.editors[idx].save_to(std::path::Path::new(&source)) {
+                self.activate_tab(idx);
+                self.notify(format!("Could not save {source}: {err}"));
+                return;
+            }
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            state.rebuild_tabs(&self.editors);
+        }
+        self.perform(action);
+    }
+
     // --- file dialogs (Phase 5d) ---------------------------------------------
 
     /// Show a native file dialog. It runs on its own thread — a blocking
@@ -616,6 +785,7 @@ impl Application {
     /// it (see `drain_dialogs`).
     fn request_dialog(&mut self, kind: DialogKind) {
         if self.dialog_open {
+            self.after_save_as = None;
             return; // one dialog at a time
         }
         let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
@@ -678,7 +848,9 @@ impl Application {
         while let Ok(result) = self.dialog_rx.try_recv() {
             self.dialog_open = false;
             match result {
-                DialogResult::Cancelled => {}
+                // Cancelling a Save As also cancels the close/quit that
+                // was waiting for it.
+                DialogResult::Cancelled => self.after_save_as = None,
                 DialogResult::OpenFiles(paths) => {
                     for path in paths {
                         self.open_file(path);
@@ -691,7 +863,8 @@ impl Application {
                         continue;
                     };
                     if let Err(err) = self.editors[idx].save_to(&path) {
-                        eprintln!("lighted: could not save {}: {err}", path.display());
+                        self.after_save_as = None;
+                        self.notify(format!("Could not save {}: {err}", path.display()));
                         continue;
                     }
                     // The name (and maybe the language) changed: refresh
@@ -700,6 +873,11 @@ impl Application {
                         state.rebuild_sidebar();
                     }
                     self.sync_active_tab();
+                    // Saving was the first half of a guarded close/quit:
+                    // carry on (saving any further unsaved documents).
+                    if let Some(action) = self.after_save_as.take() {
+                        self.save_then(action);
+                    }
                 }
             }
         }
@@ -851,9 +1029,10 @@ impl Application {
 
     // --- find in file (Phase 5c) ---------------------------------------------
 
-    /// Ctrl+F: open (or re-focus) the find bar. A single-line selection
-    /// becomes the query, like VSCode.
-    fn open_find(&mut self) {
+    /// Ctrl+F / Ctrl+H: open (or re-focus) the find bar, with a replace
+    /// field for Ctrl+H. A single-line selection becomes the query, like
+    /// VSCode.
+    fn open_find(&mut self, with_replace: bool) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -864,8 +1043,14 @@ impl Application {
             query: String::new(),
             matches: Vec::new(),
             focused: true,
+            replace: None,
+            in_replace: false,
         });
         find.focused = true;
+        find.in_replace = false;
+        if with_replace && find.replace.is_none() {
+            find.replace = Some(String::new());
+        }
         if let Some(seed) = seed {
             find.query = seed;
         }
@@ -892,7 +1077,18 @@ impl Application {
             KeyCode::Escape => state.find = None,
             KeyCode::F3 => state.find_jump(editor, step),
             _ if !find.focused => return false,
+            KeyCode::Enter | KeyCode::NumpadEnter if find.in_replace => {
+                self.replace_current();
+                return true;
+            }
             KeyCode::Enter | KeyCode::NumpadEnter => state.find_jump(editor, step),
+            // Tab moves between the query and the replace field.
+            KeyCode::Tab if find.replace.is_some() => find.in_replace = !find.in_replace,
+            KeyCode::Backspace if find.in_replace => {
+                if let Some(r) = find.replace.as_mut() {
+                    r.pop();
+                }
+            }
             KeyCode::Backspace => {
                 find.query.pop();
                 state.find_refresh(editor);
@@ -912,9 +1108,14 @@ impl Application {
             | KeyCode::PageDown => {}
             _ => {
                 if let Some(t) = text.filter(|t| !t.chars().any(char::is_control)) {
-                    find.query.push_str(t);
-                    state.find_refresh(editor);
-                    state.find_jump(editor, FindJump::Here);
+                    match find.replace.as_mut().filter(|_| find.in_replace) {
+                        Some(r) => r.push_str(t),
+                        None => {
+                            find.query.push_str(t);
+                            state.find_refresh(editor);
+                            state.find_jump(editor, FindJump::Here);
+                        }
+                    }
                 }
             }
         }
@@ -922,8 +1123,71 @@ impl Application {
         true
     }
 
+    /// Enter in the replace field: if the selection is a match, replace it;
+    /// either way move on to the next match (so the first Enter on a fresh
+    /// search just selects, like VSCode).
+    fn replace_current(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let editor = &mut self.editors[active];
+        let Some(find) = state.find.as_ref() else {
+            return;
+        };
+        let Some(replacement) = find.replace.clone() else {
+            return;
+        };
+        let (from, to) = (
+            editor.anchor.min(editor.cursor),
+            editor.anchor.max(editor.cursor),
+        );
+        let current = find.matches.iter().copied().find(|m| {
+            (m.line, m.start, m.line, m.end) == (from.line, from.index, to.line, to.index)
+        });
+        match current {
+            Some(m) => {
+                editor.replace_range(m.line, m.start, m.end, &replacement);
+                // Re-syncs the text (which also recomputes the matches) and
+                // tells the language server.
+                self.sync_active_after_edit();
+                // The cursor now sits after the replacement, so searching
+                // from it can't re-match inside the new text.
+                if let Some(state) = self.window_state.as_mut() {
+                    state.find_jump(&mut self.editors[active], FindJump::Here);
+                    state.window.request_redraw();
+                }
+            }
+            None => {
+                state.find_jump(editor, FindJump::Next);
+                state.window.request_redraw();
+            }
+        }
+    }
+
+    /// Ctrl+Enter in the find bar: replace every match, as one undo step.
+    fn replace_all(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let active = state.active;
+        let Some(find) = state.find.as_ref() else {
+            return;
+        };
+        let Some(replacement) = find.replace.clone() else {
+            return;
+        };
+        let ranges: Vec<_> = find.matches.iter().map(|m| (m.line, m.start, m.end)).collect();
+        let n = self.editors[active].replace_all(&ranges, &replacement);
+        if n == 0 {
+            return;
+        }
+        self.sync_active_after_edit();
+        self.notify(format!("Replaced {n} occurrence{}", if n == 1 { "" } else { "s" }));
+    }
+
     /// Ctrl+V while the find bar is focused: paste (the first line of) the
-    /// clipboard into the query.
+    /// clipboard into the active field.
     fn paste_into_find(&mut self) {
         let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) else {
             return;
@@ -934,7 +1198,11 @@ impl Application {
         let active = state.active;
         let editor = &mut self.editors[active];
         if let Some(find) = state.find.as_mut() {
-            find.query.push_str(text.lines().next().unwrap_or(""));
+            let line = text.lines().next().unwrap_or("");
+            match find.replace.as_mut().filter(|_| find.in_replace) {
+                Some(r) => r.push_str(line),
+                None => find.query.push_str(line),
+            }
         }
         state.find_refresh(editor);
         state.find_jump(editor, FindJump::Here);
@@ -1202,9 +1470,19 @@ impl Application {
         if key_event.state != ElementState::Pressed {
             return;
         }
+        // The unsaved-changes prompt is modal: it sees every key first.
+        if self.prompt_key(&key_event) {
+            return;
+        }
         let PhysicalKey::Code(key_code) = key_event.physical_key else {
             return;
         };
+        // Any key press dismisses a status-bar notice.
+        if let Some(state) = self.window_state.as_mut()
+            && state.notice.take().is_some()
+        {
+            state.window.request_redraw();
+        }
 
         // Ctrl shortcuts (tab management; more arrive in later phases).
         // (Ctrl+Q is handled in `window_event`, which has the event loop
@@ -1248,11 +1526,14 @@ impl Application {
                 Some('x') => self.cut_selection(),
                 Some('v') if find_focused => self.paste_into_find(),
                 Some('v') => self.paste_clipboard(),
-                Some('f') => self.open_find(),
+                Some('f') => self.open_find(false),
+                Some('h') => self.open_find(true),
+                Some('q') => self.request_quit(),
                 Some('z') if shift => self.redo_active(),
                 Some('z') => self.undo_active(),
                 Some('y') => self.redo_active(),
                 _ => match key_code {
+                    KeyCode::Enter | KeyCode::NumpadEnter if find_focused => self.replace_all(),
                     KeyCode::Backspace => self.delete_word_left(),
                     // Word / document motions need the text layout: they run
                     // through the shaped buffer, so they live in helpers below.
@@ -1318,7 +1599,10 @@ impl Application {
         }
     }
 
-    fn on_click(&mut self, event_loop: &ActiveEventLoop, mx: f32, my: f32, clicks: u16) {
+    fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
+        // A click answers the unsaved-changes prompt with "cancel" and
+        // dismisses any status-bar notice, then acts as a normal click.
+        self.end_prompt();
         // 0. An open dropdown menu? Decide: item click, menu-bar click
         //    (toggle/switch), or dismiss.
         if self
@@ -1340,7 +1624,7 @@ impl Application {
                 if let Some(s) = self.window_state.as_mut() {
                     s.open_menu_at(None); // close the menu
                 }
-                self.run_menu_action(event_loop, action);
+                self.run_menu_action(action);
                 return;
             }
             // Menu-bar clicks fall through to the toggle/switch below; clicks
@@ -1471,7 +1755,7 @@ impl Application {
     }
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
-    fn run_menu_action(&mut self, event_loop: &ActiveEventLoop, action: MenuAction) {
+    fn run_menu_action(&mut self, action: MenuAction) {
         match action {
             MenuAction::NewTab => self.new_tab(),
             MenuAction::Save => self.save_active(),
@@ -1486,8 +1770,9 @@ impl Application {
             MenuAction::Copy => self.copy_selection(),
             MenuAction::Paste => self.paste_clipboard(),
             MenuAction::SelectAll => self.select_all(),
-            MenuAction::Find => self.open_find(),
-            MenuAction::Quit => event_loop.exit(),
+            MenuAction::Find => self.open_find(false),
+            MenuAction::Replace => self.open_find(true),
+            MenuAction::Quit => self.request_quit(),
         }
     }
 }
@@ -1559,33 +1844,28 @@ impl winit::application::ApplicationHandler for Application {
         self.drain_lsp();
     }
 
+    /// Runs after each batch of events: the one place the app exits, once
+    /// `request_quit` (or the unsaved-changes prompt) has cleared it.
+    /// (`destroy()` is deliberately skipped: the OS reclaims everything when
+    /// the loop exits, and the GPU resources drop with `WindowState`.)
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.should_quit {
+            event_loop.exit();
+        }
+    }
+
     fn window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        _event_loop: &ActiveEventLoop,
         _window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            // The window's close button: same guard as File > Quit. The
+            // actual exit happens in `about_to_wait`.
+            WindowEvent::CloseRequested => self.request_quit(),
 
-            WindowEvent::KeyboardInput { event, .. } => {
-                // Ctrl+Q quits (mirrors the File > Quit menu item). Handled
-                // here because exiting needs the event-loop handle.
-                if event.state == ElementState::Pressed
-                    && self
-                        .window_state
-                        .as_ref()
-                        .is_some_and(|s| s.modifiers.control_key())
-                    && matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyQ))
-                {
-                    // `destroy()` is deliberately skipped: the OS reclaims
-                    // everything when the loop exits, and the window's GPU
-                    // resources are dropped with the whole `WindowState`.
-                    event_loop.exit();
-                } else {
-                    self.on_key(event);
-                }
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 if let Some(state) = self.window_state.as_mut() {
@@ -1645,7 +1925,7 @@ impl winit::application::ApplicationHandler for Application {
                         };
                         state.last_click = Some((now, x, y));
                         let clicks = state.last_click_count;
-                        self.on_click(event_loop, x, y, clicks);
+                        self.on_click(x, y, clicks);
                     }
                 }
                 // Releasing the left button ends a scrollbar drag.
@@ -1791,6 +2071,9 @@ struct WindowState {
 
     /// The find bar, when open (Phase 5c).
     find: Option<FindState>,
+    /// A one-line message shown in the status bar ahead of everything else:
+    /// errors, confirmations, and the unsaved-changes prompt (Phase 5e).
+    notice: Option<String>,
 
     /// True while the left button is held after a single press in the
     /// document: mouse motion then extends the selection (drag select).
@@ -2030,6 +2313,7 @@ impl WindowState {
             line_number_width: 0.0,
             char_width,
             find: None,
+            notice: None,
             selecting: false,
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
@@ -2141,8 +2425,10 @@ impl WindowState {
     /// The find bar's text, shown in the status bar while the bar is open.
     fn find_status(&self, editor: &Editor) -> Option<String> {
         let find = self.find.as_ref()?;
-        let caret = if find.focused { "▏" } else { "" };
-        let count = if find.query.is_empty() {
+        let caret = |active: bool| if find.focused && active { "▏" } else { "" };
+        let count = if find.query.is_empty() && find.replace.is_some() {
+            "Tab: switch field · Enter: replace · Ctrl+Enter: replace all · Esc: close".to_string()
+        } else if find.query.is_empty() {
             "Enter: next · Shift+Enter: previous · Esc: close".to_string()
         } else if find.matches.is_empty() {
             "no results".to_string()
@@ -2158,7 +2444,15 @@ impl WindowState {
                 None => format!("{} results", find.matches.len()),
             }
         };
-        Some(format!("Find: {}{caret}    {count}", find.query))
+        let query_caret = caret(!find.in_replace);
+        Some(match &find.replace {
+            Some(r) => format!(
+                "Find: {}{query_caret}    Replace: {r}{}    {count}",
+                find.query,
+                caret(find.in_replace)
+            ),
+            None => format!("Find: {}{query_caret}    {count}", find.query),
+        })
     }
 
     // --- line numbers (Phase 5b) ---------------------------------------------
@@ -3330,7 +3624,7 @@ impl WindowState {
     /// cursor (if any). Re-shapes only when the message actually changes.
     fn update_status(&mut self, editor: &Editor) {
         // The find bar takes over the status bar while it is open.
-        let msg = self.find_status(editor).unwrap_or_else(|| {
+        let msg = self.notice.clone().or_else(|| self.find_status(editor)).unwrap_or_else(|| {
             editor
                 .diagnostics
                 .iter()

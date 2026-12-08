@@ -2,7 +2,7 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
-**Current state: Phase 5d.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find in file, and Open / Save As dialogs.
+**Current state: Phase 5e.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find and replace, Open / Save As dialogs, and an unsaved-changes guard.
 
 ## The stack
 
@@ -63,6 +63,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Enter / Shift+Enter** or **F3 / Shift+F3** — next / previous match
 - **Esc** — close the find bar; clicking into the document keeps it open and returns typing to the document
 - Lowercase queries ignore case; a query with an uppercase letter matches exactly
+- **Ctrl+H** — find bar with a replace field; **Tab** switches between the two fields
+- **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
 **File shortcuts:**
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
@@ -70,12 +72,12 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
-- **Ctrl+W** — close tab
+- **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle tabs
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace
 - **View** — Toggle Sidebar
 - **Esc** — close an open menu
 
@@ -190,9 +192,10 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 5d — opening and saving**~~ ✅ done: native Open File / Open
   Folder / Save As dialogs (`rfd`, run off the UI thread), `lighted <folder>`
   on the command line, and a minimum window size.
-- **Phase 5 — daily-driver basics (next):** replace, an unsaved-changes
-  guard, and an error/notification area (save failures currently only go
-  to stderr).
+- ~~**Phase 5e — replace + unsaved-changes guard**~~ ✅ done: `Ctrl+H`
+  replace (current match or all), a save / discard / cancel prompt in the
+  status bar before a tab close or quit would lose changes (including the
+  window's close button), and status-bar notices for save errors.
 - **Phase 6 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 

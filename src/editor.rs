@@ -462,6 +462,42 @@ impl Editor {
         self.cursor.line != self.anchor.line || self.cursor.index != self.anchor.index
     }
 
+    // --- replace -------------------------------------------------------------
+
+    /// Replace the byte range `start..end` of `line` with `text` (which must
+    /// not contain a newline). One undo step; the cursor ends up collapsed
+    /// right after the replacement.
+    pub fn replace_range(&mut self, line: usize, start: usize, end: usize, text: &str) {
+        self.replace_all(&[(line, start, end)], text);
+    }
+
+    /// Replace every `(line, start, end)` range with `text` as a single undo
+    /// step. Ranges must be in document order and non-overlapping (what
+    /// `find::find_matches` produces). The cursor ends up collapsed after the
+    /// last replacement. Returns the number of replacements made.
+    pub fn replace_all(&mut self, ranges: &[(usize, usize, usize)], text: &str) -> usize {
+        let Some(&(last_line, last_start, _)) = ranges.last() else {
+            return 0;
+        };
+        self.push_undo(None);
+        // Where the last range starts once the earlier replacements on its
+        // line have shifted it.
+        let mut shifted_start = last_start as isize;
+        for &(line, start, end) in &ranges[..ranges.len() - 1] {
+            if line == last_line {
+                shifted_start += text.len() as isize - (end - start) as isize;
+            }
+        }
+        // Back to front, so earlier ranges keep their offsets.
+        for &(line, start, end) in ranges.iter().rev() {
+            self.lines[line].replace_range(start..end, text);
+        }
+        self.cursor = Cursor::new(last_line, shifted_start as usize + text.len());
+        self.anchor = self.cursor;
+        self.dirty = true;
+        ranges.len()
+    }
+
     // --- indentation ---------------------------------------------------------
 
     /// One indentation level for this document: a tab if the file already
@@ -1060,5 +1096,37 @@ mod tests {
     #[test]
     fn editors_get_distinct_ids() {
         assert_ne!(Editor::new_empty().id, Editor::new_empty().id);
+    }
+
+    #[test]
+    fn replace_range_puts_cursor_after_replacement() {
+        let mut e = Editor::new_empty();
+        e.paste("foo bar foo");
+        e.replace_range(0, 4, 7, "quux");
+        assert_eq!(e.lines(), &["foo quux foo"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (0, 8));
+        assert!(!e.has_selection());
+    }
+
+    #[test]
+    fn replace_all_is_one_undo_step() {
+        let mut e = Editor::new_empty();
+        e.paste("foo bar foo\nxfoo");
+        let n = e.replace_all(&[(0, 0, 3), (0, 8, 11), (1, 1, 4)], "ab");
+        assert_eq!(n, 3);
+        assert_eq!(e.lines(), &["ab bar ab", "xab"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 3));
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["foo bar foo", "xfoo"]);
+    }
+
+    #[test]
+    fn replace_all_cursor_accounts_for_shifts_on_the_last_line() {
+        let mut e = Editor::new_empty();
+        e.paste("a a a");
+        e.replace_all(&[(0, 0, 1), (0, 2, 3), (0, 4, 5)], "long");
+        assert_eq!(e.lines(), &["long long long"]);
+        assert_eq!(e.cursor.index, 14);
+        assert_eq!(e.replace_all(&[], "x"), 0);
     }
 }
