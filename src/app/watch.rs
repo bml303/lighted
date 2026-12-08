@@ -1,0 +1,252 @@
+//! Noticing changes made to files by other programs.
+//!
+//! The directories of the open files and the file tree's folder are
+//! watched (not their subdirectories). When something in them changes:
+//!
+//! - an open document whose file now has different content is reloaded —
+//!   unless it has unsaved changes, in which case it is left alone and the
+//!   status bar says so;
+//! - the file tree is listed again if the change was in its folder.
+//!
+//! Whether a file "changed" is decided by its content, not by the event:
+//! our own saves, and events that touch a file without altering it, cause
+//! nothing.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+
+use notify::event::{AccessKind, AccessMode, EventKind};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::app::Application;
+use crate::view::doc::changed_lines;
+
+/// The watcher and what it is watching.
+pub(crate) struct FileWatcher {
+    watcher: RecommendedWatcher,
+    /// Paths that something happened to, from the watcher's thread.
+    changed: Receiver<PathBuf>,
+    /// The directories being watched (canonical).
+    watched: BTreeSet<PathBuf>,
+    /// What `watched` was last computed from: the open files and the file
+    /// tree's folder. Lets `sync_watches` return early when neither changed.
+    wanted_for: (Vec<Option<String>>, Option<PathBuf>),
+}
+
+impl FileWatcher {
+    /// Start watching (nothing yet). `wake` is called, on the watcher's
+    /// thread, whenever there are changes to collect. `None` if the
+    /// platform's file notification is unavailable.
+    pub(crate) fn new(wake: impl Fn() + Send + 'static) -> Option<FileWatcher> {
+        let (tx, changed) = channel();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else {
+                return;
+            };
+            // Reading a file is not a change (and we read files in response
+            // to events); a file closed after writing is.
+            if matches!(event.kind, EventKind::Access(kind)
+                if kind != AccessKind::Close(AccessMode::Write))
+            {
+                return;
+            }
+            for path in event.paths {
+                let _ = tx.send(path);
+            }
+            wake();
+        })
+        .ok()?;
+        Some(FileWatcher {
+            watcher,
+            changed,
+            watched: BTreeSet::new(),
+            wanted_for: (Vec::new(), None),
+        })
+    }
+
+    /// Watch exactly the directories in `wanted`.
+    fn set_watched(&mut self, wanted: BTreeSet<PathBuf>) {
+        for dir in self.watched.difference(&wanted) {
+            let _ = self.watcher.unwatch(dir);
+        }
+        for dir in wanted.difference(&self.watched) {
+            // A directory that cannot be watched is simply not watched.
+            let _ = self.watcher.watch(dir, RecursiveMode::NonRecursive);
+        }
+        self.watched = wanted;
+    }
+}
+
+/// The directory to watch for `file`: its parent, canonical.
+fn watch_dir(file: &Path) -> Option<PathBuf> {
+    std::path::absolute(file)
+        .ok()?
+        .parent()?
+        .canonicalize()
+        .ok()
+}
+
+impl Application {
+    /// Watch exactly the directories of the open files and the file tree's
+    /// folder. Cheap when neither changed since the last call, so it runs
+    /// after every batch of events.
+    pub(crate) fn sync_watches(&mut self) {
+        let Some(files) = self.watcher.as_mut() else {
+            return;
+        };
+        let sources: Vec<Option<String>> = self.editors.iter().map(|e| e.source.clone()).collect();
+        let sidebar_root = self
+            .window_state
+            .as_ref()
+            .and_then(|s| s.sidebar_root.clone());
+        if files.wanted_for.0 == sources && files.wanted_for.1 == sidebar_root {
+            return;
+        }
+
+        let mut wanted: BTreeSet<PathBuf> = sources
+            .iter()
+            .flatten()
+            .filter_map(|source| watch_dir(Path::new(source)))
+            .collect();
+        wanted.extend(
+            sidebar_root
+                .as_ref()
+                .and_then(|root| root.canonicalize().ok()),
+        );
+        files.set_watched(wanted);
+        files.wanted_for = (sources, sidebar_root);
+    }
+
+    /// Collect what the watcher reported (woken by `user_event`) and act
+    /// on it: reload changed documents, re-list the file tree.
+    pub(crate) fn drain_watcher(&mut self) {
+        let Some(files) = self.watcher.as_mut() else {
+            return;
+        };
+        let changed: BTreeSet<PathBuf> = files.changed.try_iter().collect();
+        if changed.is_empty() {
+            return;
+        }
+
+        for idx in 0..self.editors.len() {
+            let on_disk = self.editors[idx]
+                .source
+                .as_deref()
+                .and_then(|source| std::path::absolute(source).ok())
+                .filter(|path| {
+                    // Events name the file inside its (canonical) directory.
+                    let canonical = path.canonicalize().ok();
+                    changed.contains(path) || canonical.is_some_and(|p| changed.contains(&p))
+                });
+            if let Some(path) = on_disk {
+                self.check_disk(idx, &path);
+            }
+        }
+
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let root = state
+            .sidebar_root
+            .as_ref()
+            .and_then(|r| r.canonicalize().ok());
+        if state.sidebar_open
+            && root.is_some_and(|root| changed.iter().any(|p| p.parent() == Some(root.as_path())))
+        {
+            state.rebuild_sidebar();
+            let last = state.sidebar_entries.len().saturating_sub(1);
+            state.sidebar_selected = state.sidebar_selected.min(last);
+            state.window.request_redraw();
+        }
+    }
+
+    /// The file of document `idx` may have changed: compare, then reload
+    /// the document or — if it has unsaved changes — say what happened.
+    fn check_disk(&mut self, idx: usize, path: &Path) {
+        // Unreadable (deleted, or mid-way through being replaced): keep
+        // what we have. A replacement shows up as another event.
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let editor = &mut self.editors[idx];
+        if !editor.disk_changed(&text) {
+            return;
+        }
+        let name = editor.title();
+        if editor.dirty {
+            self.notify(format!(
+                "{name} changed on disk; saving will overwrite that change"
+            ));
+            return;
+        }
+        if !editor.reload(&text) {
+            return;
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            if idx == state.active {
+                self.sync_active_after_edit();
+            } else {
+                state.sync_view_text(idx, &self.editors[idx]);
+                state.views[idx].gutter_lines = changed_lines(&self.editors[idx]);
+                state.rebuild_tabs(&self.editors);
+            }
+        }
+        self.notify(format!("{name} changed on disk; reloaded"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Everything reported within `wait`, or until `want` shows up.
+    fn reported(files: &FileWatcher, want: &Path, wait: Duration) -> BTreeSet<PathBuf> {
+        let deadline = Instant::now() + wait;
+        let mut seen = BTreeSet::new();
+        while Instant::now() < deadline && !seen.contains(want) {
+            seen.extend(files.changed.try_iter());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        seen
+    }
+
+    #[test]
+    fn writes_in_a_watched_directory_are_reported_until_unwatched() {
+        let dir = std::env::temp_dir().join(format!("lighted-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one").unwrap();
+
+        let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = woken.clone();
+        let mut files = FileWatcher::new(move || {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        })
+        .expect("file notification");
+        assert_eq!(watch_dir(&file), Some(dir.clone()));
+        files.set_watched(BTreeSet::from([dir.clone()]));
+
+        // An in-place write, and a replace-by-rename (how many editors save).
+        std::fs::write(&file, "two").unwrap();
+        assert!(reported(&files, &file, Duration::from_secs(5)).contains(&file));
+        assert!(woken.load(std::sync::atomic::Ordering::Relaxed));
+        let temp = dir.join("a.txt.tmp");
+        std::fs::write(&temp, "three").unwrap();
+        std::fs::rename(&temp, &file).unwrap();
+        assert!(reported(&files, &file, Duration::from_secs(5)).contains(&file));
+
+        // Reading is not reported (or reloading would never settle).
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = files.changed.try_iter().count();
+        std::fs::read_to_string(&file).unwrap();
+        assert!(reported(&files, &file, Duration::from_millis(300)).is_empty());
+
+        files.set_watched(BTreeSet::new());
+        std::fs::write(&file, "four").unwrap();
+        assert!(reported(&files, &file, Duration::from_millis(300)).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
