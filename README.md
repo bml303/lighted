@@ -82,6 +82,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - Source of truth: `lines: Vec<String>` (one entry per line, no newline separators).
 - Cursor/anchor: cosmic-text `Cursor { line, index }` where `index` is a byte offset within the line.
 - Editing operations: insert text, insert newline, backspace, forward delete, delete selection (handles multi-line splices).
+- Undo/redo: snapshot-based stacks (capped at 500 entries); consecutive same-label operations (typing, backspacing) coalesce into one `Ctrl+Z` step, VSCode-style.
 
 **Syntax highlighting** (`highlight.rs`, Phase 4a):
 - `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file extension, plus a compiled `tree_sitter::Query`.
@@ -96,7 +97,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 **Rendering mirror** (`main.rs`):
 - `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, synced from `Editor` via `set_rich_text()` (text + highlight spans).
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
-- Batched vertex buffer: tab bar + selection rects (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
+- Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
 - File tree: `Ctrl+B` toggles a sidebar listing a directory (dirs first, `..` to go up). Entries render as one pre-shaped cosmic-text line-buffer; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
 
@@ -119,7 +120,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 2. Lay out tab rects (stored for click hit-testing); build text areas (document + tab labels + sidebar rows + status message).
 3. `prepare` — shape + rasterize any dirty glyphs into the atlas.
 4. Compute cursor position, selection highlight rects, and diagnostic underlines from the text layout.
-5. Build vertex buffer: tab bar + sidebar + selections + diagnostic bars + git gutter (behind text), then cursor (in front).
+5. Build vertex buffer: tab bar + sidebar + selections + diagnostic bars + git gutter + scrollbar thumb (behind text), then cursor (in front).
 6. Acquire a swapchain image.
 7. One render pass: **clear → draw rects behind text → draw text (glyphon) → draw cursor**.
 8. Submit + present.
@@ -144,6 +145,14 @@ Phase 3 is delivered in sub-phases:
   now non-sRGB (`Bgra8Unorm`) with glyphon `ColorMode::Web`, so every color
   written (clear color, chrome rects, glyphs) is the plain theme value with
   no driver-dependent sRGB conversion anywhere.
+- ~~**Phase 4c–4h — real-editing hardening**~~ ✅ done: VSCode-compatible
+  keymap (logical-key aware, so it works on any layout), double/triple-click
+  word/line selection, snapshot-based undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z` /
+  `Ctrl+Y`, coalesced typing), and a draggable vertical scrollbar. Several
+  cosmic-text traps were found and fixed along the way: `LayoutRun::highlight`
+  has no line-range filter (selection bands must be clipped to the selected
+  lines), cursor *affinity* must not leak into editor state, and X11 winit
+  reports `text: Some(..)` even for Backspace/Delete.
 - **Phase 4 — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.
 

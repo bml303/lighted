@@ -81,6 +81,13 @@ const MENU_ROW_HEIGHT: f32 = 22.0;
 /// Total top chrome (menu bar + tab bar); document/sidebar start below it.
 const TOP_BAR_HEIGHT: f32 = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
 
+/// Width of the scrollbar column at the right edge of the document area,
+/// in physical pixels (VSCode's default is 14).
+const SCROLLBAR_WIDTH: f32 = 14.0;
+/// Minimum scrollbar thumb height, in physical pixels: even a very long
+/// document keeps a grabbable handle.
+const SCROLLBAR_MIN_THUMB: f32 = 28.0;
+
 /// An action a menu item can trigger. Only things that actually exist yet.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum MenuAction {
@@ -139,6 +146,83 @@ fn rgba(rgb: Rgb) -> [f32; 4] {
 /// A theme RGB triple as a glyphon text `Color`.
 fn rgb(color: Rgb) -> Color {
     Color::rgb(color.0, color.1, color.2)
+}
+
+/// Number of text lines fully visible in a viewport of `viewport_h` pixels.
+fn visible_lines(viewport_h: f32, line_height: f32) -> usize {
+    (viewport_h / line_height).floor().max(1.0) as usize
+}
+
+/// Compute the vertical scrollbar thumb rectangle from document geometry.
+///
+/// Pure function (no wgpu / cosmic-text state) so it is unit-testable.
+///
+/// * `viewport_h` — height of the visible document area, in physical pixels.
+/// * `line_height` — height of one text line, in physical pixels.
+/// * `n_lines` — total lines in the document.
+/// * `scroll_line` — the 0-based line currently at the top of the viewport.
+///
+/// Returns `Some((thumb_y, thumb_h))` as offsets within the scrollbar track
+/// (which spans the document viewport), or `None` when the document fits
+/// entirely and no scrollbar is needed. The thumb height is proportional to
+/// the visible fraction, clamped to a minimum so long documents stay
+/// grabbable; `thumb_y` maps the scroll position linearly onto the track.
+fn scrollbar_thumb(
+    viewport_h: f32,
+    line_height: f32,
+    n_lines: usize,
+    scroll_line: usize,
+) -> Option<(f32, f32)> {
+    if line_height <= 0.0 || viewport_h <= 0.0 {
+        return None;
+    }
+    let visible = visible_lines(viewport_h, line_height);
+    // Document fits: nothing to scroll, no scrollbar.
+    if n_lines <= visible {
+        return None;
+    }
+    // Thumb height ∝ visible fraction, with a floor so it stays grabbable.
+    let frac = visible as f32 / n_lines as f32;
+    let thumb_h = (viewport_h * frac).max(SCROLLBAR_MIN_THUMB).min(viewport_h);
+    // How far the thumb can travel within the track.
+    let travel = viewport_h - thumb_h;
+    // The maximum scroll line is "total minus visible" (last page).
+    let max_scroll = n_lines.saturating_sub(visible);
+    let scroll_line = scroll_line.min(max_scroll);
+    // Linear map of scroll position onto the track.
+    let thumb_y = if max_scroll == 0 {
+        0.0
+    } else {
+        travel * scroll_line as f32 / max_scroll as f32
+    };
+    Some((thumb_y, thumb_h))
+}
+
+/// Inverse of [`scrollbar_thumb`]: map a thumb offset within the track back
+/// to the document line it represents. Used when dragging the thumb or
+/// clicking the track. Returns `None` when the document needs no scrollbar.
+fn scroll_line_for_thumb_y(
+    viewport_h: f32,
+    line_height: f32,
+    n_lines: usize,
+    thumb_y: f32,
+) -> Option<usize> {
+    if line_height <= 0.0 || viewport_h <= 0.0 {
+        return None;
+    }
+    let visible = visible_lines(viewport_h, line_height);
+    if n_lines <= visible {
+        return None;
+    }
+    let frac = visible as f32 / n_lines as f32;
+    let thumb_h = (viewport_h * frac).max(SCROLLBAR_MIN_THUMB).min(viewport_h);
+    let travel = viewport_h - thumb_h;
+    let max_scroll = n_lines.saturating_sub(visible);
+    if travel <= 0.0 || max_scroll == 0 {
+        return Some(0);
+    }
+    let frac = (thumb_y / travel).clamp(0.0, 1.0);
+    Some((frac * max_scroll as f32).round() as usize)
 }
 
 /// The theme background, brightened by `factor` (1.0 = unchanged, >1 = lighter,
@@ -1082,8 +1166,18 @@ impl winit::application::ApplicationHandler for Application {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = (position.x as f32, position.y as f32);
+                let dragging = self
+                    .window_state
+                    .as_ref()
+                    .is_some_and(|s| s.scrollbar_drag.is_some());
                 if let Some(state) = self.window_state.as_mut() {
-                    state.last_mouse = Some((position.x as f32, position.y as f32));
+                    state.last_mouse = Some((x, y));
+                    if dragging {
+                        let n_lines = self.editors[state.active].lines().len();
+                        state.scrollbar_drag_to(y, n_lines);
+                        state.window.request_redraw();
+                    }
                 }
             }
 
@@ -1097,23 +1191,37 @@ impl winit::application::ApplicationHandler for Application {
                     && let Some(state) = self.window_state.as_mut()
                     && let Some((x, y)) = state.last_mouse
                 {
-                    // winit 0.30 doesn't report click counts, so we track them:
-                    // a press within 400 ms and ~5 px of the previous press
-                    // counts as the next click in a sequence.
-                    let now = std::time::Instant::now();
-                    let consecutive = state.last_click.is_some_and(|(t, px, py)| {
-                        now.duration_since(t).as_millis() < 400
-                            && (x - px).abs() < 5.0
-                            && (y - py).abs() < 5.0
-                    });
-                    state.last_click_count = if consecutive {
-                        (state.last_click_count % 3) + 1
+                    // The scrollbar column owns its presses: thumb drag or
+                    // track jump instead of an editor click.
+                    let n_lines = self.editors[state.active].lines().len();
+                    if state.scrollbar_press(x, y, n_lines) {
+                        state.window.request_redraw();
                     } else {
-                        1
-                    };
-                    state.last_click = Some((now, x, y));
-                    let clicks = state.last_click_count;
-                    self.on_click(event_loop, x, y, clicks);
+                        // winit 0.30 doesn't report click counts, so we track
+                        // them: a press within 400 ms and ~5 px of the previous
+                        // press counts as the next click in a sequence.
+                        let now = std::time::Instant::now();
+                        let consecutive = state.last_click.is_some_and(|(t, px, py)| {
+                            now.duration_since(t).as_millis() < 400
+                                && (x - px).abs() < 5.0
+                                && (y - py).abs() < 5.0
+                        });
+                        state.last_click_count = if consecutive {
+                            (state.last_click_count % 3) + 1
+                        } else {
+                            1
+                        };
+                        state.last_click = Some((now, x, y));
+                        let clicks = state.last_click_count;
+                        self.on_click(event_loop, x, y, clicks);
+                    }
+                }
+                // Releasing the left button ends a scrollbar drag.
+                if button == MouseButton::Left
+                    && button_state == ElementState::Released
+                    && let Some(state) = self.window_state.as_mut()
+                {
+                    state.scrollbar_drag = None;
                 }
             }
 
@@ -1228,6 +1336,11 @@ struct WindowState {
     /// Fractional remainder of vertical scroll, in lines — accumulates small
     /// trackpad deltas until a whole line scrolls (Phase 4b).
     wheel_accum: f32,
+
+    /// Scrollbar drag state: while `Some`, the left button is held on the
+    /// scrollbar thumb; the value is the grab offset (px from the thumb's
+    /// top edge), so the thumb doesn't jump to the cursor on pickup.
+    scrollbar_drag: Option<f32>,
 
     /// Current cursor position (line, byte index), synced from the Editor.
     cursor_line: usize,
@@ -1439,6 +1552,7 @@ impl WindowState {
             dropdown_buffer,
             dropdown_width: 0.0,
             wheel_accum: 0.0,
+            scrollbar_drag: None,
             cursor_line: editor.cursor.line,
             cursor_index: editor.cursor.index,
             anchor_line: editor.anchor.line,
@@ -1484,7 +1598,8 @@ impl WindowState {
     /// glyphon TextArea placement 1:1.
     fn reflow_text(&mut self) {
         let (ox, _) = self.text_origin();
-        let w = (self.surface_config.width as f32 - ox).max(1.0);
+        // Reserve the scrollbar column so text never flows underneath it.
+        let w = (self.surface_config.width as f32 - ox - SCROLLBAR_WIDTH).max(1.0);
         let h = self.doc_viewport_height();
         self.text_buffer.set_size(Some(w), Some(h));
         self.text_buffer
@@ -1513,6 +1628,72 @@ impl WindowState {
         self.text_buffer.set_scroll(scroll);
         self.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
+    }
+
+    // --- scrollbar (Phase 4h) ------------------------------------------------
+
+    /// Scrollbar geometry in absolute screen coordinates:
+    /// (column x, track top, thumb top, thumb height), or `None` when the
+    /// document fits the viewport and no scrollbar is needed.
+    fn scrollbar_geometry(&self, n_lines: usize) -> Option<(f32, f32, f32, f32)> {
+        let track_x = self.surface_config.width as f32 - SCROLLBAR_WIDTH;
+        let track_y = TOP_BAR_HEIGHT;
+        let track_h = self.doc_viewport_height();
+        let scroll_line = self.text_buffer.scroll().line;
+        let (thumb_y, thumb_h) = scrollbar_thumb(track_h, self.line_height, n_lines, scroll_line)?;
+        Some((track_x, track_y, track_y + thumb_y, thumb_h))
+    }
+
+    /// Jump the document scroll to `line` at the top of the viewport
+    /// (snapped to whole lines, like wheel scrolling). Used by the scrollbar.
+    fn set_scroll_line(&mut self, line: usize) {
+        let mut scroll = self.text_buffer.scroll();
+        if scroll.line == line {
+            return;
+        }
+        scroll.line = line;
+        scroll.vertical = 0.0;
+        self.text_buffer.set_scroll(scroll);
+        self.text_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+    }
+
+    /// Left press inside the scrollbar column: on the thumb, begin a drag
+    /// (recording where inside the thumb the grab happened, so it doesn't
+    /// jump to the cursor); on the track, jump so the clicked spot lands at
+    /// the same place in the viewport. Returns true when the press was
+    /// consumed by the scrollbar.
+    fn scrollbar_press(&mut self, x: f32, y: f32, n_lines: usize) -> bool {
+        let Some((track_x, track_y, thumb_y, thumb_h)) = self.scrollbar_geometry(n_lines) else {
+            return false; // no overflow — the column is just empty space
+        };
+        let track_h = self.doc_viewport_height();
+        if x < track_x || y < track_y || y > track_y + track_h {
+            return false;
+        }
+        if y >= thumb_y && y <= thumb_y + thumb_h {
+            // Grabbed the thumb: remember the offset inside it.
+            self.scrollbar_drag = Some(y - thumb_y);
+        } else {
+            // Track click: center the clicked position in the viewport.
+            let rel = (y - track_y - thumb_h / 2.0).max(0.0);
+            if let Some(line) = scroll_line_for_thumb_y(track_h, self.line_height, n_lines, rel) {
+                self.set_scroll_line(line);
+            }
+        }
+        true
+    }
+
+    /// While dragging: move the thumb so its top follows `y - grab_offset`.
+    fn scrollbar_drag_to(&mut self, y: f32, n_lines: usize) {
+        let Some(grab) = self.scrollbar_drag else {
+            return;
+        };
+        let track_h = self.doc_viewport_height();
+        let thumb_y = (y - grab - TOP_BAR_HEIGHT).clamp(0.0, track_h);
+        if let Some(line) = scroll_line_for_thumb_y(track_h, self.line_height, n_lines, thumb_y) {
+            self.set_scroll_line(line);
+        }
     }
 
     // --- main menu (Phase 4b) ------------------------------------------------
@@ -2139,6 +2320,29 @@ impl WindowState {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, *color);
         }
 
+        // Vertical scrollbar (Phase 4h): right edge of the document area,
+        // drawn only when the document overflows the viewport. The thumb
+        // brightens while hovered or dragged.
+        if let Some((sb_x, _track_y, thumb_y, thumb_h)) =
+            self.scrollbar_geometry(editor.lines().len())
+        {
+            let hovered = self.scrollbar_drag.is_some()
+                || self
+                    .last_mouse
+                    .is_some_and(|(mx, my)| mx >= sb_x && my >= thumb_y && my <= thumb_y + thumb_h);
+            let mut thumb = rgba(self.theme.foreground);
+            thumb[3] = if hovered { 0.40 } else { 0.22 };
+            // Inset the thumb so it reads as a handle, not a full-width bar.
+            push_rect(
+                &mut vertices,
+                sb_x + 3.0,
+                thumb_y,
+                SCROLLBAR_WIDTH - 6.0,
+                thumb_h,
+                thumb,
+            );
+        }
+
         // Status bar background (bottom strip) + top border. Behind the text
         // range: the status message rides the glyphon pass on top of it.
         let h = self.surface_config.height as f32;
@@ -2607,4 +2811,63 @@ fn create_rect_pipeline(
     });
 
     (pipeline, bind_group, uniform_buffer, vertex_buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_hidden_when_document_fits() {
+        // 100px viewport, 20px lines -> 5 visible lines; up to 5 fit.
+        assert!(scrollbar_thumb(100.0, 20.0, 5, 0).is_none());
+        assert!(scrollbar_thumb(100.0, 20.0, 1, 0).is_none());
+    }
+
+    #[test]
+    fn scrollbar_thumb_proportions_and_range() {
+        // 800px viewport, 20px lines -> 40 visible; 400 lines total.
+        // Thumb = 800 * 40/400 = 80px; travel = 720; max_scroll = 360.
+        let (y0, h) = scrollbar_thumb(800.0, 20.0, 400, 0).unwrap();
+        assert_eq!(h, 80.0);
+        assert_eq!(y0, 0.0);
+        // Bottom of the document: thumb sits at the end of the track.
+        let (y1, _) = scrollbar_thumb(800.0, 20.0, 400, 360).unwrap();
+        assert_eq!(y1, 720.0);
+        // Middle.
+        let (ym, _) = scrollbar_thumb(800.0, 20.0, 400, 180).unwrap();
+        assert_eq!(ym, 360.0);
+        // A scroll line past the maximum is clamped.
+        let (yc, _) = scrollbar_thumb(800.0, 20.0, 400, 9999).unwrap();
+        assert_eq!(yc, 720.0);
+    }
+
+    #[test]
+    fn scrollbar_thumb_has_minimum_height() {
+        // Tiny visible fraction: the thumb never shrinks below the floor.
+        let (_, h) = scrollbar_thumb(800.0, 20.0, 100_000, 0).unwrap();
+        assert_eq!(h, SCROLLBAR_MIN_THUMB);
+    }
+
+    #[test]
+    fn scrollbar_inverse_roundtrips() {
+        // Dragging the thumb to any offset maps back to a scroll line, and
+        // re-projecting that line lands on the same spot (within rounding).
+        let (vh, lh, n) = (800.0, 20.0, 400usize);
+        for &ty in &[0.0, 100.0, 360.0, 720.0] {
+            let line = scroll_line_for_thumb_y(vh, lh, n, ty).unwrap();
+            let (y2, _) = scrollbar_thumb(vh, lh, n, line).unwrap();
+            assert!(
+                (y2 - ty).abs() < 2.5,
+                "roundtrip failed at {ty}: line {line} -> {y2}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrollbar_inverse_clamps_and_none_when_fits() {
+        assert_eq!(scroll_line_for_thumb_y(800.0, 20.0, 400, -50.0), Some(0));
+        assert_eq!(scroll_line_for_thumb_y(800.0, 20.0, 400, 5000.0), Some(360));
+        assert!(scroll_line_for_thumb_y(800.0, 20.0, 5, 0.0).is_none());
+    }
 }
