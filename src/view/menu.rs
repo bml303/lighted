@@ -40,6 +40,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::SelectAll,
             Command::Find,
             Command::Replace,
+            Command::FindInFiles,
         ],
     },
     MenuDef {

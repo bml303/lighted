@@ -1,5 +1,5 @@
-//! The project: which files belong to it, and finding one by a fuzzy query
-//! (the "Go to File" list).
+//! The project: which files belong to it, finding one by a fuzzy query
+//! (the "Go to File" list), and searching their text ("Find in Files").
 //!
 //! A project is a git working tree where there is one — its files are then
 //! whatever git tracks plus untracked files it does not ignore, so build
@@ -10,10 +10,17 @@
 use std::path::{Path, PathBuf};
 
 use crate::command::fuzzy_score;
+use crate::find::{find_in_line, is_exact};
 use crate::git;
 
 /// A walk (outside a repository) stops after this many files.
 const WALK_LIMIT: usize = 20_000;
+
+/// Files larger than this are not searched (generated or data files).
+const SEARCH_MAX_FILE: u64 = 1 << 20;
+
+/// Loading text for a search stops once this much has been read.
+const SEARCH_MAX_TOTAL: usize = 64 << 20;
 
 /// Directories a walk does not descend into.
 const SKIPPED_DIRS: &[&str] = &["target", "node_modules", "build", "dist", "__pycache__"];
@@ -98,9 +105,155 @@ pub(crate) fn rank_files(query: &str, files: &[String], limit: usize) -> Vec<usi
     scored.into_iter().map(|(_, _, i)| i).collect()
 }
 
+/// A file's text, held in memory while a search is open.
+pub(crate) struct SearchFile {
+    /// Path relative to the project root.
+    pub(crate) path: String,
+    pub(crate) text: String,
+}
+
+/// A line that matches a search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hit {
+    /// Index into the searched files.
+    pub(crate) file: usize,
+    /// 0-based line number.
+    pub(crate) line: usize,
+    /// Where the line is in the file's text (without its line break).
+    pub(crate) line_range: std::ops::Range<usize>,
+    /// The first match, as a byte range within the line.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+/// Read the text of `files` (paths relative to `root`) for searching, in
+/// the same order. Left out: files that are large, binary or not UTF-8,
+/// and everything after the total size limit is reached.
+pub(crate) fn load_texts(root: &Path, files: &[String]) -> Vec<SearchFile> {
+    let mut loaded = Vec::new();
+    let mut total = 0;
+    for path in files {
+        if total >= SEARCH_MAX_TOTAL {
+            break;
+        }
+        let full = root.join(path);
+        if !std::fs::metadata(&full).is_ok_and(|m| m.is_file() && m.len() <= SEARCH_MAX_FILE) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&full) else {
+            continue; // unreadable, or not UTF-8
+        };
+        if text.contains('\0') {
+            continue; // binary data that happens to be valid UTF-8
+        }
+        total += text.len();
+        loaded.push(SearchFile {
+            path: path.clone(),
+            text,
+        });
+    }
+    loaded
+}
+
+/// The lines of `files` containing `query`, in file and line order; at most
+/// `limit` of them. Matching is "smart case", as in find-in-file (see
+/// `crate::find`). An empty query finds nothing.
+pub(crate) fn search(query: &str, files: &[SearchFile], limit: usize) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    if query.is_empty() {
+        return hits;
+    }
+    let exact = is_exact(query);
+    for (file, source) in files.iter().enumerate() {
+        let mut offset = 0;
+        for (line, text) in source.text.split('\n').enumerate() {
+            let line_start = offset;
+            offset += text.len() + 1;
+            let text = text.strip_suffix('\r').unwrap_or(text);
+            if let Some(start) = find_in_line(text, query, exact, 0) {
+                if hits.len() == limit {
+                    return hits;
+                }
+                hits.push(Hit {
+                    file,
+                    line,
+                    line_range: line_start..line_start + text.len(),
+                    start,
+                    end: start + query.len(),
+                });
+            }
+        }
+    }
+    hits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn corpus(files: &[(&str, &str)]) -> Vec<SearchFile> {
+        files
+            .iter()
+            .map(|(path, text)| SearchFile {
+                path: path.to_string(),
+                text: text.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn search_finds_lines_with_smart_case() {
+        let files = corpus(&[
+            ("a.rs", "fn main() {\n    let Total = 1;\n}\n"),
+            ("b.rs", "// total\r\nlet total = Total;"),
+        ]);
+        let found = |query: &str| -> Vec<(usize, usize, &str, &str)> {
+            search(query, &files, 100)
+                .into_iter()
+                .map(|h| {
+                    let line = &files[h.file].text[h.line_range.clone()];
+                    (h.file, h.line, line, &line[h.start..h.end])
+                })
+                .collect::<Vec<_>>()
+        };
+        // Lowercase query: any case. One hit per line, at its first match.
+        assert_eq!(
+            found("total"),
+            [
+                (0, 1, "    let Total = 1;", "Total"),
+                (1, 0, "// total", "total"),
+                (1, 1, "let total = Total;", "total"),
+            ]
+        );
+        // An uppercase letter makes it exact.
+        assert_eq!(
+            found("Total"),
+            [
+                (0, 1, "    let Total = 1;", "Total"),
+                (1, 1, "let total = Total;", "Total"),
+            ]
+        );
+        assert!(found("").is_empty());
+        assert!(found("nowhere").is_empty());
+        assert_eq!(search("t", &files, 2).len(), 2);
+    }
+
+    #[test]
+    fn loading_skips_binary_and_missing_files() {
+        let dir = std::env::temp_dir().join(format!("lighted-load-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("text.txt"), "hello").unwrap();
+        std::fs::write(dir.join("nul.bin"), "a\0b").unwrap();
+        std::fs::write(dir.join("latin1.txt"), [0xE9u8, 0x20, 0xFF]).unwrap();
+        let names = ["gone.txt", "latin1.txt", "nul.bin", "text.txt"].map(String::from);
+        let loaded = load_texts(&dir, &names);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            (loaded[0].path.as_str(), loaded[0].text.as_str()),
+            ("text.txt", "hello")
+        );
+    }
 
     fn ranked<'a>(query: &str, files: &'a [String]) -> Vec<&'a str> {
         rank_files(query, files, 50)

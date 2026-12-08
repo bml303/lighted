@@ -17,38 +17,47 @@ pub struct Match {
     pub end: usize,
 }
 
+/// Whether `query` is matched exactly (it has an uppercase letter) rather
+/// than ignoring ASCII case.
+pub fn is_exact(query: &str) -> bool {
+    query.chars().any(|c| c.is_uppercase())
+}
+
+/// The byte index of the first match of `query` in `text` at or after byte
+/// `from`. `exact` is `is_exact(query)`, passed in so that searching many
+/// lines works it out once. An empty query matches nothing.
+pub fn find_in_line(text: &str, query: &str, exact: bool, from: usize) -> Option<usize> {
+    let (hay, needle) = (text.as_bytes(), query.as_bytes());
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    // Comparing bytes (ignoring ASCII case only) keeps offsets valid: a
+    // window equal to a whole UTF-8 string starts and ends on char
+    // boundaries, because lead and continuation bytes never coincide.
+    (from..=hay.len() - needle.len()).find(|&i| {
+        let window = &hay[i..i + needle.len()];
+        if exact {
+            window == needle
+        } else {
+            window.eq_ignore_ascii_case(needle)
+        }
+    })
+}
+
 /// All non-overlapping matches of `query` in `lines`, in document order.
 /// An empty query matches nothing.
 pub fn find_matches(lines: &[String], query: &str) -> Vec<Match> {
-    let needle = query.as_bytes();
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let exact = query.chars().any(|c| c.is_uppercase());
+    let exact = is_exact(query);
     let mut out = Vec::new();
     for (line, text) in lines.iter().enumerate() {
-        let hay = text.as_bytes();
-        let mut i = 0;
-        while i + needle.len() <= hay.len() {
-            let window = &hay[i..i + needle.len()];
-            // Comparing bytes (ignoring ASCII case only) keeps offsets valid:
-            // a window equal to a whole UTF-8 string starts and ends on char
-            // boundaries, because lead and continuation bytes never coincide.
-            let hit = if exact {
-                window == needle
-            } else {
-                window.eq_ignore_ascii_case(needle)
-            };
-            if hit {
-                out.push(Match {
-                    line,
-                    start: i,
-                    end: i + needle.len(),
-                });
-                i += needle.len();
-            } else {
-                i += 1;
-            }
+        let mut from = 0;
+        while let Some(start) = find_in_line(text, query, exact, from) {
+            from = start + query.len();
+            out.push(Match {
+                line,
+                start,
+                end: from,
+            });
         }
     }
     out
