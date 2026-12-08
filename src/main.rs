@@ -38,6 +38,7 @@ mod editor;
 mod find;
 mod git;
 mod highlight;
+mod language;
 mod lsp;
 mod project;
 mod theme;

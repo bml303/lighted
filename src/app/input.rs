@@ -7,7 +7,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use crate::app::{Application, DialogKind};
 use crate::command::{Chord, Command};
 use crate::editor::Editor;
-use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
+use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::menu::MENUS;
 use crate::view::search::FindJump;
 
@@ -181,29 +181,40 @@ impl Application {
             return;
         }
 
-        // 3. Sidebar (when open): a row click opens a file or enters a dir.
-        let sidebar_click = self.window_state.as_ref().and_then(|s| {
-            if mx >= SIDEBAR_WIDTH {
-                return None;
-            }
-            s.sidebar_row_at(my)
-                .map(|row| s.sidebar_entries[row].clone())
-        });
-        if let Some(entry) = sidebar_click {
+        // 3. Sidebar (when open). A press on its right edge starts
+        //    resizing it; a row click opens a file, or opens/closes a
+        //    directory in the tree; anywhere else in it just focuses it.
+        if let Some(s) = self.window_state.as_mut()
+            && s.on_sidebar_edge(mx, my)
+        {
+            s.sidebar_resizing = true;
+            return;
+        }
+        let in_sidebar = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.sidebar_open && mx < s.sidebar_width && my >= TOP_BAR_HEIGHT);
+        let sidebar_click = self
+            .window_state
+            .as_ref()
+            .filter(|_| in_sidebar)
+            .and_then(|s| Some((s.sidebar_row_at(my)?, s)))
+            .map(|(row, s)| (row, s.sidebar_entries[row].clone()));
+        if in_sidebar && sidebar_click.is_none() {
             if let Some(s) = self.window_state.as_mut() {
                 s.sidebar_focused = true;
-                s.sidebar_selected = s
-                    .sidebar_entries
-                    .iter()
-                    .position(|e| e.path == entry.path)
-                    .unwrap_or(0);
+                s.window.request_redraw();
+            }
+            return;
+        }
+        if let Some((row, entry)) = sidebar_click {
+            if let Some(s) = self.window_state.as_mut() {
+                s.sidebar_focused = true;
+                s.sidebar_selected = row;
             }
             if entry.is_dir {
                 if let Some(s) = self.window_state.as_mut() {
-                    s.sidebar_root = Some(entry.path);
-                    s.rebuild_sidebar();
-                    s.sidebar_selected = 0;
-                    s.window.request_redraw();
+                    s.toggle_sidebar_dir(&entry.path);
                 }
             } else {
                 self.open_file(entry.path);
@@ -270,8 +281,8 @@ impl Application {
     }
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
-    /// Zoom the document text by `delta` pixels of font size, or back to
-    /// the default for `None`, and say what the size is now.
+    /// Zoom the whole window in or out by `delta` steps, or back to 100%
+    /// for `None`, and say what the zoom is now.
     fn zoom(&mut self, delta: Option<f32>) {
         let Some(state) = self.window_state.as_mut() else {
             return;
@@ -286,8 +297,8 @@ impl Application {
         state.views[active]
             .text_buffer
             .shape_until_cursor(&mut state.font_system, cursor, false);
-        let size = state.font_size;
-        self.notify(format!("Font size {size}"));
+        let percent = (state.ui_scale * 100.0).round();
+        self.notify(format!("Zoom {percent}%"));
     }
 
     /// Run a command — the single entry point for everything the menu bar

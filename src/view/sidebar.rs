@@ -1,24 +1,121 @@
-//! The file-tree sidebar: listing a directory and hit-testing its rows.
+//! The file-tree sidebar: a folder shown as a tree whose directories open
+//! and close in place.
+//!
+//! `sidebar_entries` is the tree flattened to the rows it currently shows
+//! (the children of every expanded directory, in order, each with its
+//! depth). Only the rows that fit are shaped into `sidebar_buffer`; the
+//! list scrolls by changing `sidebar_top`. A row is never wrapped — a name
+//! too long for the sidebar is cut off at its edge — so row `n` is always
+//! `n` row-heights down, which is what clicking relies on.
 
+use std::path::{Path, PathBuf};
+
+use glyphon::cosmic_text::Wrap;
 use glyphon::{Attrs, Buffer, Color, Family, Metrics, Shaping};
 
 use crate::editor::PADDING;
 use crate::git;
 use crate::view::WindowState;
-use crate::view::layout::{SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
+use crate::view::layout::{
+    SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT, SIDEBAR_MIN_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
+};
 use crate::view::style::rgb;
+
+/// The tree stops listing after this many rows (a runaway expansion).
+const MAX_ROWS: usize = 20_000;
+/// How close to the sidebar's right edge a press starts resizing it.
+const RESIZE_GRIP: f32 = 4.0;
+/// The document keeps at least this much width when the sidebar grows.
+const MIN_DOCUMENT_WIDTH: f32 = 240.0;
 
 /// One row in the file-tree sidebar.
 #[derive(Clone)]
 pub(crate) struct SidebarEntry {
     pub(crate) name: String,
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) path: PathBuf,
     pub(crate) is_dir: bool,
+    /// How many directories below the root this entry is.
+    pub(crate) depth: usize,
+    /// The file's git state, if it has one worth showing.
+    state: Option<git::FileState>,
+}
+
+/// The entries of `dir`: directories first, then files, each group sorted
+/// by name ignoring case. The `.git` directory is left out.
+fn list_dir(dir: &Path) -> Vec<(String, PathBuf, bool)> {
+    let mut entries: Vec<(String, PathBuf, bool)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = path.is_dir();
+            (name, path, is_dir)
+        })
+        .filter(|(name, _, is_dir)| !(*is_dir && name == ".git"))
+        .collect();
+    entries.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    entries
+}
+
+/// Flatten the tree under `dir` into `rows`: its entries, and below each
+/// expanded directory that directory's own.
+fn list_tree(
+    dir: &Path,
+    depth: usize,
+    expanded: &std::collections::BTreeSet<PathBuf>,
+    rows: &mut Vec<SidebarEntry>,
+) {
+    for (name, path, is_dir) in list_dir(dir) {
+        if rows.len() >= MAX_ROWS {
+            return;
+        }
+        let open = is_dir && expanded.contains(&path);
+        rows.push(SidebarEntry {
+            name,
+            path: path.clone(),
+            is_dir,
+            depth,
+            state: None,
+        });
+        if open {
+            list_tree(&path, depth + 1, expanded, rows);
+        }
+    }
+}
+
+/// The directories to expand so that `file` is visible in a tree rooted at
+/// `root`: every directory strictly between the two. Empty if `file` is
+/// not under `root`.
+pub(crate) fn dirs_leading_to(root: &Path, file: &Path) -> Vec<PathBuf> {
+    let Some(relative) = file.parent().and_then(|dir| dir.strip_prefix(root).ok()) else {
+        return Vec::new();
+    };
+    let mut dir = root.to_path_buf();
+    relative
+        .components()
+        .map(|part| {
+            dir.push(part);
+            dir.clone()
+        })
+        .collect()
 }
 
 impl WindowState {
-    /// Which sidebar row (if any) is at screen y? Rows are SIDEBAR_LINE_HEIGHT
-    /// tall, starting just below the top chrome (menu + tab bars).
+    /// How many rows fit in the sidebar.
+    pub(crate) fn sidebar_visible_rows(&self) -> usize {
+        let height = self.height() - TOP_BAR_HEIGHT - PADDING - STATUS_BAR_HEIGHT;
+        ((height / SIDEBAR_LINE_HEIGHT).floor() as usize).max(1)
+    }
+
+    /// Which sidebar row (an index into `sidebar_entries`) is at screen y,
+    /// if any? Rows are SIDEBAR_LINE_HEIGHT tall, starting just below the
+    /// top chrome (menu + tab bars).
     pub(crate) fn sidebar_row_at(&self, y: f32) -> Option<usize> {
         if !self.sidebar_open {
             return None;
@@ -28,96 +125,221 @@ impl WindowState {
             return None;
         }
         let row = (rel / SIDEBAR_LINE_HEIGHT) as usize;
-        if row < self.sidebar_entries.len() {
-            Some(row)
-        } else {
-            None
+        (row < self.sidebar_visible_rows())
+            .then_some(self.sidebar_top + row)
+            .filter(|row| *row < self.sidebar_entries.len())
+    }
+
+    /// Is `(x, y)` on the sidebar's right edge, where dragging resizes it?
+    pub(crate) fn on_sidebar_edge(&self, x: f32, y: f32) -> bool {
+        self.sidebar_open && y >= TOP_BAR_HEIGHT && (x - self.sidebar_width).abs() <= RESIZE_GRIP
+    }
+
+    /// Make the sidebar `width` pixels wide, within what the window allows.
+    pub(crate) fn set_sidebar_width(&mut self, width: f32) {
+        let most = (self.width() - MIN_DOCUMENT_WIDTH).max(SIDEBAR_MIN_WIDTH);
+        let width = width.round().clamp(SIDEBAR_MIN_WIDTH, most);
+        if width != self.sidebar_width {
+            self.sidebar_width = width;
+            self.reflow_text(); // the document's width changed
+            self.window.request_redraw();
         }
     }
 
-    /// (Re)list `sidebar_root` in the sidebar: read the directory, sort
-    /// (dirs first, ".." leading), and re-shape the sidebar text buffer.
+    /// The directories whose contents the tree shows: its root and every
+    /// expanded directory.
+    pub(crate) fn sidebar_dirs(&self) -> Vec<PathBuf> {
+        self.sidebar_root
+            .iter()
+            .chain(&self.sidebar_expanded)
+            .cloned()
+            .collect()
+    }
+
+    /// Open or close the directory at `path` in the tree.
+    pub(crate) fn toggle_sidebar_dir(&mut self, path: &Path) {
+        if !self.sidebar_expanded.remove(path) {
+            self.sidebar_expanded.insert(path.to_path_buf());
+        }
+        self.rebuild_sidebar();
+    }
+
+    /// Scroll the tree by `rows` (positive = further down the list).
+    pub(crate) fn sidebar_scroll_by(&mut self, rows: i32) {
+        let last_top = self
+            .sidebar_entries
+            .len()
+            .saturating_sub(self.sidebar_visible_rows());
+        let top = (self.sidebar_top as i64 + rows as i64).clamp(0, last_top as i64) as usize;
+        if top != self.sidebar_top {
+            self.sidebar_top = top;
+            self.reshape_sidebar();
+        }
+    }
+
+    /// Scroll just enough to bring the selected row into view.
+    pub(crate) fn sidebar_reveal_selected(&mut self) {
+        let visible = self.sidebar_visible_rows();
+        if self.sidebar_selected < self.sidebar_top {
+            self.sidebar_top = self.sidebar_selected;
+        } else if self.sidebar_selected >= self.sidebar_top + visible {
+            self.sidebar_top = self.sidebar_selected + 1 - visible;
+        }
+        self.reshape_sidebar();
+    }
+
+    /// (Re)list the tree under `sidebar_root`: read the root and every
+    /// expanded directory, look up git states, and re-shape. The selection
+    /// stays on the same entry if it is still listed.
     pub(crate) fn rebuild_sidebar(&mut self) {
-        let mut entries: Vec<SidebarEntry> = Vec::new();
+        let selected = self
+            .sidebar_entries
+            .get(self.sidebar_selected)
+            .map(|entry| entry.path.clone());
+
+        let mut entries = Vec::new();
         if let Some(root) = self.sidebar_root.as_ref() {
-            if let Some(parent) = root.parent() {
-                entries.push(SidebarEntry {
-                    name: "..".to_string(),
-                    path: parent.to_path_buf(),
-                    is_dir: true,
-                });
-            }
-            if let Ok(rd) = std::fs::read_dir(root) {
-                for entry in rd.flatten() {
-                    let path = entry.path();
-                    entries.push(SidebarEntry {
-                        name: entry.file_name().to_string_lossy().to_string(),
-                        is_dir: path.is_dir(),
-                        path,
-                    });
+            // Directories that no longer exist stop being "expanded".
+            self.sidebar_expanded.retain(|dir| dir.is_dir());
+            list_tree(root, 0, &self.sidebar_expanded, &mut entries);
+
+            // Git state per file (Phase 3e), for the row colors.
+            if let Some(repo) = git::repo_root(root) {
+                let states = git::statuses(&repo);
+                for entry in &mut entries {
+                    entry.state = entry
+                        .path
+                        .strip_prefix(&repo)
+                        .ok()
+                        .and_then(|rel| states.get(rel.to_string_lossy().as_ref()).copied());
                 }
             }
         }
-        // Sort: ".." first, then directories, then files; case-insensitive by name.
-        let rank = |e: &SidebarEntry| {
-            if e.name == ".." {
-                0
-            } else if e.is_dir {
-                1
-            } else {
-                2
-            }
-        };
-        entries.sort_by(|a, b| {
-            rank(a)
-                .cmp(&rank(b))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-
         self.sidebar_entries = entries;
-
-        // Rebuild the shaped text buffer: one line per entry, colored by
-        // git state (Phase 3e), using the theme's VCS colors:
-        // untracked = created (green), modified/added/renamed = modified,
-        // clean = foreground.
-        let statuses = self
-            .sidebar_root
-            .as_ref()
-            .and_then(|root| git::repo_root(root))
-            .map(|root| {
-                let map = git::statuses(&root);
-                (root, map)
+        self.sidebar_selected = selected
+            .and_then(|path| self.sidebar_entries.iter().position(|e| e.path == path))
+            .unwrap_or_else(|| {
+                self.sidebar_selected
+                    .min(self.sidebar_entries.len().saturating_sub(1))
             });
-        let entry_state = |e: &SidebarEntry| -> Option<git::FileState> {
-            let (root, map) = statuses.as_ref()?;
-            let rel = e.path.strip_prefix(root).ok()?;
-            map.get(rel.to_string_lossy().as_ref()).copied()
-        };
+        self.sidebar_scroll_by(0); // the list may have become shorter
+        self.reshape_sidebar();
+    }
+
+    /// Shape the rows currently in view: one line per row — indentation, a
+    /// marker for directories (▸ closed, ▾ open), the name — colored by git
+    /// state using the theme's VCS colors: untracked = created (green),
+    /// modified/added/renamed = modified, otherwise the foreground.
+    pub(crate) fn reshape_sidebar(&mut self) {
         let fg = self.theme.foreground;
         let base = Attrs::new()
             .family(Family::Monospace)
             .color(Color::rgb(fg.0, fg.1, fg.2));
+        let rows: Vec<(String, Color)> = self
+            .sidebar_entries
+            .iter()
+            .skip(self.sidebar_top)
+            .take(self.sidebar_visible_rows())
+            .map(|entry| {
+                let marker = match (entry.is_dir, self.sidebar_expanded.contains(&entry.path)) {
+                    (true, true) => "▾ ",
+                    (true, false) => "▸ ",
+                    (false, _) => "  ",
+                };
+                let color = match entry.state {
+                    Some(git::FileState::Untracked) => rgb(self.theme.created),
+                    Some(git::FileState::Modified)
+                    | Some(git::FileState::Added)
+                    | Some(git::FileState::Renamed) => rgb(self.theme.modified),
+                    _ => rgb(self.theme.foreground),
+                };
+                (
+                    format!("{}{marker}{}\n", "  ".repeat(entry.depth), entry.name),
+                    color,
+                )
+            })
+            .collect();
+
         let mut buf = Buffer::new(
             &mut self.font_system,
             Metrics::new(SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT),
         );
-        buf.set_size(Some(SIDEBAR_WIDTH - 2.0 * PADDING), None);
-        let mut spans: Vec<(&str, Attrs)> = Vec::new();
-        for (i, e) in self.sidebar_entries.iter().enumerate() {
-            let color = match entry_state(e) {
-                Some(git::FileState::Untracked) => rgb(self.theme.created),
-                Some(git::FileState::Modified)
-                | Some(git::FileState::Added)
-                | Some(git::FileState::Renamed) => rgb(self.theme.modified),
-                _ => rgb(self.theme.foreground),
-            };
-            spans.push((e.name.as_str(), base.clone().color(color)));
-            if i + 1 < self.sidebar_entries.len() {
-                spans.push(("\n", base.clone()));
-            }
-        }
-        buf.set_rich_text(spans, &base, Shaping::Advanced, None);
+        // No width and no wrapping: one row per entry, whatever its length.
+        buf.set_wrap(Wrap::None);
+        buf.set_size(None, None);
+        buf.set_rich_text(
+            rows.iter()
+                .map(|(text, color)| (text.as_str(), base.clone().color(*color))),
+            &base,
+            Shaping::Advanced,
+            None,
+        );
         buf.shape_until_scroll(&mut self.font_system, false);
         self.sidebar_buffer = buf;
+        self.window.request_redraw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_tree_lists_expanded_directories_in_place() {
+        let root = std::env::temp_dir().join(format!("lighted-tree-{}", std::process::id()));
+        for dir in ["src/deep", "docs", ".git/objects", "Zeta"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [
+            "b.txt",
+            "A.txt",
+            "src/main.rs",
+            "src/deep/x.rs",
+            "docs/d.md",
+            ".env",
+        ] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let rows = |expanded: &[&str]| -> Vec<String> {
+            let expanded: BTreeSet<PathBuf> = expanded.iter().map(|d| root.join(d)).collect();
+            let mut rows = Vec::new();
+            list_tree(&root, 0, &expanded, &mut rows);
+            rows.iter()
+                .map(|e| {
+                    format!(
+                        "{}{}{}",
+                        "-".repeat(e.depth),
+                        e.name,
+                        if e.is_dir { "/" } else { "" }
+                    )
+                })
+                .collect()
+        };
+        // Directories first, names sorted ignoring case, no `.git`.
+        assert_eq!(
+            rows(&[]),
+            ["docs/", "src/", "Zeta/", ".env", "A.txt", "b.txt"]
+        );
+        assert_eq!(
+            rows(&["src", "src/deep"]),
+            [
+                "docs/", "src/", "-deep/", "--x.rs", "-main.rs", "Zeta/", ".env", "A.txt", "b.txt"
+            ]
+        );
+        // A directory expanded inside a closed one stays hidden.
+        assert_eq!(rows(&["src/deep"]).len(), 6);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_directories_down_to_a_file_are_found() {
+        let dirs = |root: &str, file: &str| dirs_leading_to(Path::new(root), Path::new(file));
+        assert_eq!(
+            dirs("/p", "/p/src/view/mod.rs"),
+            [PathBuf::from("/p/src"), PathBuf::from("/p/src/view")]
+        );
+        assert!(dirs("/p", "/p/Cargo.toml").is_empty());
+        assert!(dirs("/p", "/elsewhere/x.rs").is_empty());
     }
 }

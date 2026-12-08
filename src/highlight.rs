@@ -33,6 +33,7 @@ use std::ops::Range;
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::editor::{Change, line_change};
+use crate::language;
 use crate::theme::{Rgb, Theme};
 
 /// A colored stretch of one line, in byte offsets of that line.
@@ -63,24 +64,27 @@ impl Highlighter {
     /// anything unrecognized degrades gracefully to no highlighting. Call
     /// `reset` with the text before asking for spans.
     pub fn new(path: Option<&str>, theme: &Theme) -> Self {
-        let ext = path.and_then(|p| p.rsplit('.').next());
-        let (lang_name, language) = ext.and_then(language_for_ext).unzip();
-
         let mut parser = Parser::new();
-        if let Some(lang) = language.as_ref() {
+        let mut query = None;
+        if let Some(language) = path.and_then(language::for_path) {
+            let grammar = (language.grammar)();
             // A grammar failure here would be a build-time bug; panic loudly.
-            parser.set_language(lang).expect("failed to set language");
-        }
-
-        // Query: Zed extension asset first, bundled fallback second.
-        let query = match (language.as_ref(), lang_name) {
-            (Some(lang), Some(name)) => {
-                query_source(name).and_then(|src| Query::new(lang, &src).ok())
+            parser
+                .set_language(&grammar)
+                .expect("failed to set language");
+            // The first query that compiles against our grammar: a Zed
+            // extension's (it may be written for another grammar version),
+            // then the bundled one.
+            query = zed_query_source(language.name)
+                .into_iter()
+                .chain([language.highlights.concat()])
+                .find_map(|source| Query::new(&grammar, &source).ok());
+            if query.is_none() {
+                eprintln!(
+                    "lighted: no highlighting query compiled for {}",
+                    language.name
+                );
             }
-            _ => None,
-        };
-        if let (None, Some(name)) = (&query, lang_name) {
-            eprintln!("lighted: no highlighting query compiled for {name}");
         }
 
         Self {
@@ -263,15 +267,47 @@ fn merge_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     merged
 }
 
+/// Capture names that grammars' own queries use, and the Zed theme scope
+/// that plays the same role. Consulted when the name itself (and its base,
+/// see `color_for`) is not in the theme.
+const SCOPE_ALIASES: &[(&str, &str)] = &[
+    ("text.title", "title"),
+    ("text.literal", "string"),
+    ("text.uri", "link_uri"),
+    ("text.reference", "link_text"),
+    ("text.emphasis", "emphasis"),
+    ("text.strong", "emphasis.strong"),
+    ("escape", "string.escape"),
+    ("module", "type"),
+    ("namespace", "type"),
+    ("delimiter", "punctuation.delimiter"),
+    ("embedded", "embedded"),
+];
+
 /// Resolve a capture name to a color from the theme's syntax table.
-/// Tries the exact name ("string.special"), then the base scope before
-/// the first dot ("string"), matching how Zed themes group scopes.
+/// Tries the exact name ("string.special"), then ever shorter prefixes
+/// ("string"), matching how Zed themes group scopes; then the same for the
+/// name's alias, if it has one.
 fn color_for(syntax: &HashMap<String, Rgb>, capture: &str) -> Option<Rgb> {
-    if let Some(c) = syntax.get(capture) {
-        return Some(*c);
-    }
-    let base = capture.split('.').next()?;
-    syntax.get(base).copied()
+    let lookup = |name: &str| {
+        let mut name = name;
+        loop {
+            if let Some(color) = syntax.get(name) {
+                return Some(*color);
+            }
+            name = &name[..name.rfind('.')?];
+        }
+    };
+    lookup(capture).or_else(|| {
+        // The alias of the longest prefix that has one.
+        let mut name = capture;
+        loop {
+            if let Some((_, alias)) = SCOPE_ALIASES.iter().find(|(from, _)| *from == name) {
+                return lookup(alias);
+            }
+            name = &name[..name.rfind('.')?];
+        }
+    })
 }
 
 /// The text of a syntax node, as pieces of the document's lines (with a
@@ -327,22 +363,10 @@ impl<'a> Iterator for NodeText<'a> {
     }
 }
 
-/// Pick a grammar (and its query name) from the file extension.
-fn language_for_ext(ext: &str) -> Option<(&'static str, tree_sitter::Language)> {
-    match ext {
-        "rs" => Some(("rust", tree_sitter_rust::LANGUAGE.into())),
-        // Extension point: add grammars here, e.g.
-        //   "toml" => Some(("toml", tree_sitter_toml::language())),
-        _ => None,
-    }
-}
-
-/// Locate the highlighting query for `lang_name`:
-///
-/// 1. A Zed extension that ships `languages/<lang>/highlights.scm` (we reuse
-///    Zed's query assets verbatim — see README "Plugin strategy").
-/// 2. lighted's bundled query, embedded via `include_str!`.
-fn query_source(lang_name: &str) -> Option<String> {
+/// The highlighting query a Zed extension ships for `lang_name`
+/// (`languages/<lang>/highlights.scm`), if one is installed. We reuse Zed's
+/// query assets verbatim — see README "Plugin strategy".
+fn zed_query_source(lang_name: &str) -> Option<String> {
     for dir in crate::theme::zed_extension_dirs() {
         for sub in ["installed", "work"] {
             let Ok(exts) = std::fs::read_dir(dir.join(sub)) else {
@@ -360,10 +384,7 @@ fn query_source(lang_name: &str) -> Option<String> {
             }
         }
     }
-    match lang_name {
-        "rust" => Some(include_str!("../assets/queries/rust.scm").to_string()),
-        _ => None,
-    }
+    None
 }
 
 #[cfg(test)]
@@ -446,6 +467,68 @@ mod tests {
             }
         }
         assert!(colored > 1000);
+    }
+
+    #[test]
+    fn every_language_has_a_query_that_compiles_and_colors_something() {
+        let samples = [
+            ("a.py", "def f(x):\n    return \"s\"  # c\n"),
+            ("a.js", "function f(x) { return 'three'; } // c\n"),
+            ("a.jsx", "const a = <div className=\"x\">hi</div>;\n"),
+            (
+                "a.ts",
+                "interface A { x: number }\nconst a: A = { x: 1 };\n",
+            ),
+            ("a.tsx", "const a: JSX.Element = <div>hi</div>;\n"),
+            ("a.go", "package main\n\nfunc main() { println(\"hi\") }\n"),
+            ("a.c", "#include <stdio.h>\nint main(void) { return 0; }\n"),
+            ("a.cpp", "class A { public: int x; };\nnamespace n {}\n"),
+            ("a.sh", "#!/bin/sh\nif [ -f x ]; then echo \"hi\"; fi\n"),
+            ("a.json", "{\"a\": [1, true, null, \"s\"]}\n"),
+            ("a.toml", "[package]\nname = \"x\" # c\n"),
+            ("a.yaml", "a:\n  - b: 1\n  - \"s\"\n"),
+            ("a.html", "<!DOCTYPE html>\n<p class=\"x\">hi</p>\n"),
+            ("a.css", "p.x { color: red; } /* c */\n"),
+            ("a.md", "# Title\n\n- item\n\n```rust\nfn f() {}\n```\n"),
+        ];
+        let covered: Vec<&str> = samples
+            .iter()
+            .map(|(name, _)| language::for_path(name).unwrap().name)
+            .chain(["rust"])
+            .collect();
+        for language in language::LANGUAGES {
+            assert!(
+                covered.contains(&language.name),
+                "no sample for {}",
+                language.name
+            );
+            // The bundled query itself must compile (a Zed extension's
+            // query, if installed, is tried first but may not).
+            let grammar = (language.grammar)();
+            if let Err(err) = Query::new(&grammar, &language.highlights.concat()) {
+                panic!("{}: {err}", language.name);
+            }
+        }
+        for (name, source) in samples {
+            assert!(!spans_of(Some(name), source).is_empty(), "{name}: no spans");
+        }
+    }
+
+    #[test]
+    fn capture_names_resolve_through_prefixes_and_aliases() {
+        let mut syntax = HashMap::new();
+        syntax.insert("string".to_string(), (1, 1, 1));
+        syntax.insert("title".to_string(), (2, 2, 2));
+        syntax.insert("punctuation.delimiter".to_string(), (3, 3, 3));
+        syntax.insert("type".to_string(), (4, 4, 4));
+        let color = |name| color_for(&syntax, name);
+        assert_eq!(color("string.special.regex"), Some((1, 1, 1)));
+        assert_eq!(color("text.title"), Some((2, 2, 2)));
+        assert_eq!(color("text.literal"), Some((1, 1, 1)));
+        assert_eq!(color("delimiter"), Some((3, 3, 3)));
+        assert_eq!(color("module.builtin"), Some((4, 4, 4)));
+        assert_eq!(color("text.unknown"), None);
+        assert_eq!(color(""), None);
     }
 
     #[test]

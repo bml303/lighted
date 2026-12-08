@@ -81,6 +81,14 @@ impl Theme {
         syntax.insert("punctuation".into(), (0xAB, 0xB2, 0xAB)); // soft gray
         syntax.insert("attribute".into(), (0xC6, 0x78, 0xDD)); // purple
         syntax.insert("variable".into(), (0xE0, 0x6C, 0x75)); // red-ish
+        // Scopes that markup and data languages use.
+        syntax.insert("tag".into(), (0xE0, 0x6C, 0x75)); // red-ish
+        syntax.insert("constructor".into(), (0x61, 0xAF, 0xEF)); // blue
+        syntax.insert("boolean".into(), (0xD1, 0x9A, 0x66)); // orange
+        syntax.insert("label".into(), (0xC6, 0x78, 0xDD)); // purple
+        syntax.insert("title".into(), (0x61, 0xAF, 0xEF)); // blue
+        syntax.insert("link_uri".into(), (0x56, 0xB6, 0xC2)); // cyan
+        syntax.insert("link_text".into(), (0x98, 0xC3, 0x79)); // green
         Theme {
             name: "lighted-default".to_string(),
             background: (0x1C, 0x1C, 0x21),

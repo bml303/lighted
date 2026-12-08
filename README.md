@@ -12,7 +12,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 | GPU abstraction    | `wgpu`                         | Vulkan / Metal / DX12 |
 | Text → pixels      | `glyphon`                      | cosmic-text + wgpu middleware |
 | Shaping & layout   | `cosmic-text` (via glyphon)    | glyphs, runs, font fallback, cursor motion |
-| Syntax trees       | `tree-sitter` + `tree-sitter-rust` | parse the doc for highlighting |
+| Syntax trees       | `tree-sitter` + grammar crates | parse the doc for highlighting |
 | Rasterization      | `swash` (via glyphon)          | glyph bitmaps |
 | Glyph atlas        | `etagere` (via glyphon)        | packs glyphs into a texture |
 | Cursor + selection | batched wgpu vertex buffer     | solid rectangles (non-text geometry) |
@@ -48,7 +48,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Drag** to select text (dragging past the top/bottom edge scrolls)
 - **Double-click** selects a word, **triple-click** a line
 - **Click a tab** to switch; **click the ×** on a tab to close it
-- **Click a sidebar entry** to open a file or enter a directory
+- **Click a sidebar entry** to open a file, or to open/close a directory in the tree
 - **Scroll the mouse wheel** over the document to scroll it
 
 **Editing shortcuts:**
@@ -108,12 +108,13 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace / Find in Files…
-- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`)
+- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%.
 - **Esc** — close an open menu
 
 **File tree shortcuts:**
 - **Ctrl+B** — toggle the file-tree sidebar
-- **↑/↓** — move through the tree (while the sidebar is focused)
+- **↑/↓**, **PageUp/PageDown**, **Home/End** — move through the tree (while the sidebar is focused); **→** opens a directory, **←** closes it or moves to the enclosing directory
+- **Mouse wheel** over the tree scrolls it; **drag its right edge** to change its width
 - **Enter** — open the selected entry
 - **Esc** — return control to the editor (clicking in the document also works)
 
@@ -150,6 +151,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/project.rs` — the project's file list (`git ls-files`, or a directory walk), fuzzy ranking of paths for the file finder, and the project-wide text search.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing.
+- `src/language.rs` — the language registry: for each language its file extensions, tree-sitter grammar, highlighting query and language server.
 - `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
 
 ### Architecture
@@ -163,8 +165,26 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - Lines stay a plain `Vec<String>` rather than a rope: measured on a 20 000-line file, what a keystroke cost was re-parsing, re-highlighting and re-shaping everything, not storing the text.
 
 **Syntax highlighting** (`highlight.rs`, Phase 4a):
-- `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file extension, plus a compiled `tree_sitter::Query`.
-- The query comes from a **Zed extension asset** if one is installed (`languages/<lang>/highlights.scm` — query files are portable, so we reuse them verbatim), otherwise from lighted's bundled `assets/queries/<lang>.scm`.
+- `Highlighter` holds a tree-sitter `Parser` + grammar chosen by file name (see **Languages** below), plus a compiled `tree_sitter::Query`.
+- The query comes from a **Zed extension asset** if one is installed and compiles against our grammar (`languages/<lang>/highlights.scm` — query files are portable, so we reuse them verbatim), otherwise from the query bundled with lighted (Rust: `assets/queries/rust.scm`; the others: the one their grammar crate ships).
+- Capture names a theme doesn't define fall back to shorter prefixes (`string.special.regex` → `string.special` → `string`) and to a small alias table for names grammars use but Zed themes spell differently (`text.title` → `title`).
+
+**Languages** (`language.rs`):
+
+| Language | Files | Language server (used if on the `PATH`) |
+|---|---|---|
+| Rust | `.rs` | `rust-analyzer` |
+| Python | `.py`, `.pyi` | `pyright-langserver --stdio` |
+| JavaScript | `.js`, `.mjs`, `.cjs`, `.jsx` | `typescript-language-server --stdio` |
+| TypeScript, TSX | `.ts`, `.mts`, `.cts`, `.tsx` | `typescript-language-server --stdio` |
+| Go | `.go` | `gopls` |
+| C, C++ | `.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx` | `clangd` |
+| Bash | `.sh`, `.bash`, `.zsh`, `.bashrc`, … | — |
+| JSON, TOML, YAML | `.json`, `.jsonc`, `.toml`, `Cargo.lock`, `.yaml`, `.yml` | — |
+| HTML, CSS | `.html`, `.htm`, `.css` | — |
+| Markdown | `.md`, `.markdown` (block structure only: headings, lists, code fences) | — |
+
+Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded languages (a `<script>` in HTML, a code fence in Markdown, inline Markdown markup) are not highlighted yet: that needs layered parsing (tree-sitter injections).
 - Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
 - **Incremental:** the highlighter keeps the syntax tree and every line's spans. After an edit the old tree is told what moved (`Tree::edit`), the parser reuses everything the edit did not touch, and the query is re-run only over the edited lines plus the ranges tree-sitter reports as structurally changed (`changed_ranges`). An opening `/*` still re-colors the rest of the file, as it must. The parser and the query's text predicates read the editor's lines directly; the document is never joined into one string.
 - Spans are per line and become that line's cosmic-text `AttrsList` in `view/style.rs`.
@@ -174,14 +194,15 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
 **Rendering mirror** (`view/`):
+- Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
 - One `DocView` per tab, each with its own `text_buffer: glyphon::Buffer` — cosmic-text's shaping/layout buffer, with one `BufferLine` per editor line. After an edit only the lines that were edited or re-colored are replaced (`update_document_text` in `view/doc.rs`); every other line keeps its shaping and layout. On a 20 000-line Rust file that takes a keystroke from ~60 ms to ~0.5 ms (release build; `cargo test --release sync_timing -- --ignored --nocapture`). Switching tabs only changes which view is drawn, so every tab keeps its scroll position and nothing is re-parsed.
 - Cursor/selection rectangles computed each frame from `text_buffer.cursor_position()` and `LayoutRun::highlight()`.
 - Batched vertex buffer: tab bar + selection rects + scrollbar thumb (behind text) and cursor rect (in front), drawn as two ranges around the glyphon text draw, with alpha blending.
 - Tabs: `Application` owns `Vec<Editor>`; each tab gets its own small cosmic-text `Buffer` for its label, rendered as an extra glyphon `TextArea`. Tab widths are measured via `cursor_position` at end-of-text; clicks hit-test against per-frame tab rects.
-- File tree: `Ctrl+B` toggles a sidebar listing a directory (dirs first, `..` to go up). Entries render as one pre-shaped cosmic-text line-buffer; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
+- File tree: `Ctrl+B` toggles a sidebar showing the project folder as a tree (directories first; they open and close in place; `.git` is hidden). It starts at the first document's project root with the directories down to that document open. Only the rows in view are shaped, without wrapping, so row *n* is always *n* row-heights down — which is what clicks rely on — and long names are cut off at the sidebar's edge; the document text origin shifts right when it's open. Keyboard navigation (`↑/↓/Enter`, `Esc`) works while the sidebar is focused; clicking rows switches focus and opens files into tabs.
 
 **Language server** (`lsp.rs` + `app/language.rs`):
-- Opening a `.rs` file spawns `rust-analyzer` (if installed) and performs the `initialize` handshake; the file is `didOpen`'d in the server.
+- Opening a file whose language has a server (see **Languages**) spawns it, if installed, for the project root (the nearest ancestor with `Cargo.toml`, `package.json`, `go.mod`, …) and performs the `initialize` handshake; the file is `didOpen`'d in the server. Each kind of server is started once and kept running; one that is not installed is not tried again.
 - Edits are sent as incremental `didChange` notifications (just the changed ranges, in UTF-16 columns) when the server advertises `TextDocumentSyncKind.Incremental`, as rust-analyzer does; otherwise, or when the change log has been trimmed, the full text is sent. Switching tabs `didClose`s the old document and `didOpen`s the new one.
 - `LIGHTED_LSP_LOG=1` prints the start of every message exchanged with the server to stderr.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
@@ -275,8 +296,11 @@ Phase 3 is delivered in sub-phases:
   search in the same overlay, results as you type.
 - ~~**Phase 7c — file watching**~~ ✅ done: documents reload when their
   file changes on disk; the file tree follows its folder.
-- **Next:** Zed/VSCode features — more
-  languages, LSP completion / hover / go-to-definition, multiple cursors,
+- ~~**Phase 7d — more languages**~~ ✅ done: a language registry with 15
+  languages highlighted (Python, JavaScript/TypeScript, Go, C/C++, Bash,
+  JSON/TOML/YAML, HTML/CSS, Markdown) and a language server per language.
+- **Next:** Zed/VSCode features — LSP completion / hover /
+  go-to-definition, embedded languages (injections), multiple cursors,
   split panes, settings.
 - **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,
   and optionally real-time collaboration.

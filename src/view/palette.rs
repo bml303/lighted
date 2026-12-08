@@ -192,6 +192,7 @@ impl WindowState {
     /// Re-shape the palette's text: the input row, then the listed rows.
     /// Also scrolls the list so the selection is visible.
     pub(crate) fn palette_rebuild(&mut self) {
+        let window_width = self.width();
         let Some(palette) = self.palette.as_mut() else {
             return;
         };
@@ -206,9 +207,7 @@ impl WindowState {
             PaletteMode::Commands => PALETTE_WIDTH,
             PaletteMode::Files { .. } | PaletteMode::Search { .. } => FILE_PALETTE_WIDTH,
         };
-        let width = width
-            .min(self.surface_config.width as f32 - 40.0)
-            .max(100.0);
+        let width = width.min(window_width - 40.0).max(100.0);
         let char_width = self.char_width * MENU_FONT / self.font_size;
         let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).saturating_sub(3);
 
@@ -278,7 +277,7 @@ impl WindowState {
     /// `None` when the palette is closed.
     pub(crate) fn palette_geometry(&self) -> Option<(MenuRect, Vec<MenuRect>)> {
         let palette = self.palette.as_ref()?;
-        let window_w = self.surface_config.width as f32;
+        let window_w = self.width();
         let widest = match palette.mode {
             PaletteMode::Commands => PALETTE_WIDTH,
             PaletteMode::Files { .. } | PaletteMode::Search { .. } => FILE_PALETTE_WIDTH,

@@ -22,6 +22,8 @@ use winit::window::Window;
 
 use crate::command::Keymap;
 use crate::editor::Editor;
+use std::collections::{HashMap, HashSet};
+
 use crate::lsp;
 use crate::theme::Theme;
 use crate::view::WindowState;
@@ -61,11 +63,15 @@ pub(crate) struct Application {
     editors: Vec<Editor>,
     window_state: Option<WindowState>,
 
-    /// The language server for the active workspace (Phase 3d), if any.
-    /// One server process per app for the spike; documents are opened/closed
-    /// in it as tabs come and go.
-    lsp: Option<lsp::LspClient>,
-    /// The URI of the document currently open in the server.
+    /// The running language servers, by program name: one per kind of
+    /// server, started when a document first needs it (see
+    /// `app::language`).
+    lsp_clients: HashMap<&'static str, lsp::LspClient>,
+    /// Servers that could not be started (not installed); not tried again.
+    lsp_unavailable: HashSet<&'static str>,
+    /// The one document that is open in a server: which server, and the
+    /// document's URI.
+    lsp_server: Option<&'static str>,
     lsp_uri: Option<String>,
     /// Document version counter for didChange (must increase monotonically).
     doc_version: i64,
@@ -130,7 +136,9 @@ impl Application {
             theme,
             editors: vec![editor],
             window_state: None,
-            lsp: None,
+            lsp_clients: HashMap::new(),
+            lsp_unavailable: HashSet::new(),
+            lsp_server: None,
             lsp_uri: None,
             doc_version: 1,
             watcher,
@@ -227,7 +235,9 @@ impl winit::application::ApplicationHandler for Application {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                let (x, y) = (position.x as f32, position.y as f32);
+                // Everything works in logical pixels (see `ui_scale`).
+                let scale = self.window_state.as_ref().map_or(1.0, |s| s.ui_scale);
+                let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                 let dragging = self
                     .window_state
                     .as_ref()
@@ -242,6 +252,17 @@ impl winit::application::ApplicationHandler for Application {
                     if let Some(row) = state.palette_row_at(x, y) {
                         state.palette_select_row(row);
                     }
+                    // Dragging the sidebar's edge resizes it; hovering over
+                    // the edge shows that it can be dragged.
+                    if state.sidebar_resizing {
+                        state.set_sidebar_width(x);
+                    }
+                    let on_edge = state.sidebar_resizing || state.on_sidebar_edge(x, y);
+                    state.window.set_cursor(if on_edge {
+                        winit::window::CursorIcon::ColResize
+                    } else {
+                        winit::window::CursorIcon::Default
+                    });
                     if dragging {
                         let n_lines = self.editors[state.active].lines().len();
                         state.scrollbar_drag_to(y, n_lines);
@@ -305,6 +326,7 @@ impl winit::application::ApplicationHandler for Application {
                 {
                     state.scrollbar_drag = None;
                     state.selecting = false;
+                    state.sidebar_resizing = false;
                 }
             }
 
@@ -318,11 +340,24 @@ impl winit::application::ApplicationHandler for Application {
                         MouseScrollDelta::LineDelta(_, y) => -y,
                         MouseScrollDelta::PixelDelta(pos) => {
                             // Convert pixels to lines via the editor line height.
-                            let lh = state.line_height;
+                            let lh = state.line_height * state.ui_scale;
                             -(pos.y as f32) / lh
                         }
                     };
-                    state.scroll_by(d_lines);
+                    // Over the file tree the wheel scrolls the tree.
+                    let over_sidebar = state.sidebar_open
+                        && state
+                            .last_mouse
+                            .is_some_and(|(x, _)| x < state.sidebar_width);
+                    if over_sidebar {
+                        // Whole rows only; keep the fraction for later.
+                        state.sidebar_wheel += d_lines;
+                        let rows = state.sidebar_wheel.trunc();
+                        state.sidebar_wheel -= rows;
+                        state.sidebar_scroll_by(rows as i32);
+                    } else {
+                        state.scroll_by(d_lines);
+                    }
                     state.window.request_redraw();
                 }
             }
@@ -342,6 +377,9 @@ impl winit::application::ApplicationHandler for Application {
 
                 // Re-flow the text for the new physical size.
                 state.reflow_text();
+                // The file tree shows more or fewer rows now.
+                state.sidebar_scroll_by(0);
+                state.reshape_sidebar();
 
                 state.window.request_redraw();
             }
