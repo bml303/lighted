@@ -4,7 +4,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-**Current state: Phase 6c.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find and replace, Open / Save As dialogs, and an unsaved-changes guard.
+**Current state: 0.2, usable day to day on Linux.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions. It runs on Wayland and X11, on x86_64 and aarch64; [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for each, and [CHANGELOG.md](CHANGELOG.md) says what changed.
 
 ## The stack
 
