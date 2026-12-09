@@ -72,6 +72,9 @@ pub(crate) struct DocView {
     /// own text (see `view::preview`): for each line, whether it is part
     /// of a code block.
     pub(crate) preview_code: Option<Vec<bool>>,
+    /// Set if this view shows a file's changes (see `app::diff`): for each
+    /// line what it is, and its line number in the file.
+    pub(crate) diff: Option<Vec<(git::DiffKind, Option<usize>)>>,
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -85,14 +88,10 @@ pub(crate) fn changed_lines(editor: &Editor) -> Vec<usize> {
     let Some(source) = editor.source.as_deref() else {
         return Vec::new(); // untitled document: no git history
     };
-    let path = std::path::Path::new(source);
-    let Some(root) = git::repo_root(path) else {
+    let Some((root, rel)) = git::locate(std::path::Path::new(source)) else {
         return Vec::new(); // not in a repository
     };
-    let Ok(rel) = path.strip_prefix(&root) else {
-        return Vec::new();
-    };
-    git::changed_lines(&root, &rel.to_string_lossy())
+    git::changed_lines(&root, &rel)
 }
 
 /// One document line as a cosmic-text line.
@@ -202,7 +201,7 @@ impl WindowState {
         );
         line_number_buffer.set_size(None, None);
 
-        let mut highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);
+        let mut highlighter = Highlighter::new(editor.syntax_path(), &self.theme);
         set_document_text(&mut text_buffer, &mut highlighter, editor, &self.theme);
         text_buffer.shape_until_scroll(&mut self.font_system, false);
 
@@ -224,6 +223,7 @@ impl WindowState {
             line_number_key: (Vec::new(), usize::MAX),
             line_number_top: 0.0,
             preview_code: None,
+            diff: editor.diff.as_ref().map(|diff| diff.rows.clone()),
         }
     }
 
@@ -362,7 +362,7 @@ impl WindowState {
 
     pub(crate) fn rehighlight_doc(&mut self, doc: usize, editor: &Editor) {
         for idx in self.views_of(doc) {
-            self.views[idx].highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);
+            self.views[idx].highlighter = Highlighter::new(editor.syntax_path(), &self.theme);
             self.resync_view_text(idx, editor, true);
             self.views[idx].gutter_lines = changed_lines(editor);
         }
@@ -373,6 +373,40 @@ impl WindowState {
     /// are none.
     pub(crate) fn sync_view_text(&mut self, idx: usize, editor: &Editor) {
         self.resync_view_text(idx, editor, false);
+    }
+
+    /// The rows of the diff document `doc` changed: its views tint and
+    /// number their lines anew.
+    pub(crate) fn set_diff_rows(&mut self, doc: usize, editor: &Editor) {
+        for idx in self.views_of(doc) {
+            self.views[idx].diff = editor.diff.as_ref().map(|diff| diff.rows.clone());
+            self.views[idx].line_number_key.1 = usize::MAX; // number again
+        }
+        self.window.request_redraw();
+    }
+
+    /// The backgrounds of the added and removed lines visible in diff
+    /// view `idx`: one rectangle per row across the pane, and whether the
+    /// line was added.
+    pub(crate) fn diff_rects(&self, idx: usize) -> Vec<((f32, f32, f32, f32), bool)> {
+        let view = &self.views[idx];
+        let Some(rows) = view.diff.as_ref() else {
+            return Vec::new();
+        };
+        let (_, oy) = self.text_origin_of(idx);
+        let (pane_x, pane_w) = self.pane_rect(self.panes.of(idx));
+        view.text_buffer
+            .layout_runs()
+            .filter_map(|run| {
+                let added = match rows.get(run.line_i)?.0 {
+                    git::DiffKind::Added => true,
+                    git::DiffKind::Removed => false,
+                    git::DiffKind::Context => return None,
+                };
+                let rect = (pane_x, oy + run.line_top, pane_w, run.line_height);
+                Some((rect, added))
+            })
+            .collect()
     }
 
     /// `sync_view_text`, or with `from_scratch` a full rebuild. A rebuild

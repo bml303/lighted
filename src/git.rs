@@ -36,6 +36,23 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
     root.is_dir().then_some(root)
 }
 
+/// The repository `file` is in, and the file's path inside it.
+pub fn locate(file: &Path) -> Option<(PathBuf, String)> {
+    let file = std::path::absolute(file).ok()?;
+    let dir = file.parent()?;
+    let root = repo_root(dir)?;
+    // (git names the root by its real path: a link on the way to the
+    // file must be resolved to find the file under it.)
+    let rel = match file.strip_prefix(&root) {
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => {
+            let real = dir.canonicalize().ok()?.join(file.file_name()?);
+            real.strip_prefix(&root).ok()?.to_path_buf()
+        }
+    };
+    Some((root, rel.to_string_lossy().into_owned()))
+}
+
 /// The files of the repository at `root` that are tracked, or untracked
 /// but not ignored, as paths relative to `root`. `None` if `root` is not in
 /// a repository (or git is missing).
@@ -170,9 +187,187 @@ fn parse_hunks(diff: &str) -> Vec<usize> {
     lines
 }
 
+/// What a line of a diff is: in both versions, only in the new one, or
+/// only in the old one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One line of a file's diff against HEAD: its text, and its 0-based line
+/// number in the working file (`None` for a removed line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+    pub line: Option<usize>,
+}
+
+/// Is `rel_path` a file git keeps track of?
+pub fn is_tracked(root: &Path, rel_path: &str) -> bool {
+    git(root, &["ls-files", "--error-unmatch", "--", rel_path]).is_some()
+}
+
+/// The whole of `rel_path` as a diff against HEAD: every line of the
+/// working file, with the lines removed since HEAD in between. Empty if
+/// the file is unchanged (or binary); `None` if git could not say.
+pub fn diff_against_head(root: &Path, rel_path: &str) -> Option<Vec<DiffLine>> {
+    let diff = git(
+        root,
+        &[
+            "diff",
+            "HEAD",
+            "--no-color",
+            "--no-ext-diff",
+            // Enough context to show the whole file.
+            "--unified=10000000",
+            "--",
+            rel_path,
+        ],
+    )?;
+    Some(parse_diff(&diff))
+}
+
+/// The lines of a unified diff, hunk by hunk.
+fn parse_diff(diff: &str) -> Vec<DiffLine> {
+    let mut lines = Vec::new();
+    // The next line of the new file, once the first hunk has started.
+    let mut new_line: Option<usize> = None;
+    for text in diff.lines() {
+        if let Some(rest) = text.strip_prefix("@@ ") {
+            // @@ -12,7 +34,8 @@ optional context
+            new_line = rest
+                .split(' ')
+                .find_map(|token| token.strip_prefix('+'))
+                .and_then(|new| new.split(',').next()?.parse::<usize>().ok())
+                .map(|start| start.saturating_sub(1));
+            continue;
+        }
+        let Some(at) = new_line.as_mut() else {
+            continue; // the header before the first hunk
+        };
+        let (kind, body) = match text.as_bytes().first() {
+            Some(b'+') => (DiffKind::Added, &text[1..]),
+            Some(b'-') => (DiffKind::Removed, &text[1..]),
+            Some(b' ') => (DiffKind::Context, &text[1..]),
+            // An empty context line that lost its leading space.
+            None => (DiffKind::Context, ""),
+            // "\ No newline at end of file" and anything else.
+            _ => continue,
+        };
+        let line = (kind != DiffKind::Removed).then_some(*at);
+        if line.is_some() {
+            *at += 1;
+        }
+        lines.push(DiffLine {
+            kind,
+            text: body.to_string(),
+            line,
+        });
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository in a fresh temporary directory, with one commit of
+    /// `a.txt` ("one\ntwo\nthree\n").
+    pub(crate) fn scratch_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lighted-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "a.txt"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ],
+        ] {
+            assert!(git(&dir, args).is_some(), "git {args:?}");
+        }
+        dir
+    }
+
+    #[test]
+    fn a_changed_file_is_located_and_diffed() {
+        let dir = scratch_repo("diff");
+        let file = dir.join("a.txt");
+        let (root, rel) = locate(&file).expect("in the repository");
+        assert_eq!((root.as_path(), rel.as_str()), (dir.as_path(), "a.txt"));
+        assert!(is_tracked(&root, &rel));
+        assert!(!is_tracked(&root, "b.txt"));
+        assert_eq!(diff_against_head(&root, &rel), Some(Vec::new()));
+
+        std::fs::write(&file, "one\n2\nthree\nfour\n").unwrap();
+        let kinds: Vec<(DiffKind, Option<usize>)> = diff_against_head(&root, &rel)
+            .unwrap()
+            .iter()
+            .map(|l| (l.kind, l.line))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (DiffKind::Context, Some(0)),
+                (DiffKind::Removed, None),
+                (DiffKind::Added, Some(1)),
+                (DiffKind::Context, Some(2)),
+                (DiffKind::Added, Some(3)),
+            ]
+        );
+        assert_eq!(changed_lines(&root, &rel), [1, 3]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_diff_is_read_line_by_line() {
+        let diff = "\
+diff --git a/a.txt b/a.txt
+index 1..2 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1,4 +1,4 @@
+ one
+-two
++TWO
++two and a half
+
+ four
+\\ No newline at end of file
+";
+        let lines = parse_diff(diff);
+        let seen: Vec<(DiffKind, &str, Option<usize>)> = lines
+            .iter()
+            .map(|l| (l.kind, l.text.as_str(), l.line))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (DiffKind::Context, "one", Some(0)),
+                (DiffKind::Removed, "two", None),
+                (DiffKind::Added, "TWO", Some(1)),
+                (DiffKind::Added, "two and a half", Some(2)),
+                (DiffKind::Context, "", Some(3)),
+                (DiffKind::Context, "four", Some(4)),
+            ]
+        );
+        assert!(parse_diff("").is_empty());
+        assert!(parse_diff("Binary files a/x and b/x differ\n").is_empty());
+    }
 
     #[test]
     fn parses_porcelain_status_lines() {

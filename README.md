@@ -140,7 +140,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -170,6 +170,11 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Headings, bold and italic, links, inline code, lists and task lists, block quotes, rules, tables (aligned in columns) and code blocks, which are highlighted like files of their language.
 - The preview is read-only, but its text can be selected, copied and searched.
 - Not shown: images (their alt text stands in), and HTML, which appears as written.
+
+**Git:**
+- An amber bar in front of a line marks it as changed since the last commit (updated when a file is saved or its tab is shown).
+- **Ctrl+Shift+D** — show the changes in the active file: a read-only tab ("Changes: name") with every line of the file, the added lines tinted green, the removed ones — shown in between, with a `-` for a line number — tinted red. It opens at the first change and follows the file as it is saved or changed on disk; unsaved edits show once saved. A file git does not track yet is new as a whole.
+- **Enter** in that tab (or **Ctrl+Shift+D** again) goes to the file, at the line the cursor is on; **Alt+-** comes back.
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
@@ -208,6 +213,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
+  - `diff.rs` — diff tabs: a file's changes against the last commit, kept in step with the file.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
@@ -228,7 +234,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
 - `src/project.rs` — the project's file list (`git ls-files`, or a directory walk), fuzzy ranking of paths for the file finder, and the project-wide text search.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
-- `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing.
+- `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing for the gutter, and whole-file diffs for the diff tabs.
 - `src/language.rs` — the language registry: for each language its file extensions, tree-sitter grammar, highlighting query and language server.
 - `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
 
@@ -305,6 +311,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog.
 - **File tree**: entries are colored by git state — untracked = green, modified/added/renamed = amber, clean = gray (via `set_rich_text` spans).
 - **Change gutter**: an amber bar marks every line of the active file that differs from HEAD, recomputed on tab switch and after save.
+- **Diff tabs**: `git diff HEAD` with unlimited context is the whole file with the removed lines in between. That text becomes an ordinary read-only document, highlighted as the file is; its view tints the added and removed rows and numbers the lines as the file does.
 
 ### Per-frame render loop
 
@@ -416,6 +423,8 @@ Phase 3 is delivered in sub-phases:
   and positions come back at the next start.
 - ~~**Phase 8l — editing basics**~~ ✅ done: Save All, toggle line
   comment, bracket matching.
+- ~~**Phase 9a — diff view**~~ ✅ done: a file's changes against the
+  last commit in a tab.
 - **Next:** go to matching bracket, snippets, a debugger, or the plugin API.
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.

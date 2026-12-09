@@ -141,6 +141,10 @@ impl Application {
             .is_some_and(|s| self.editors[s.active_doc()].read_only);
         if read_only {
             use KeyCode::*;
+            // Enter in a diff goes to that line of the file.
+            if matches!(key_code, Enter | NumpadEnter) && self.diff_goto_file() {
+                return;
+            }
             let moves = matches!(
                 key_code,
                 ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | PageUp | PageDown
@@ -561,6 +565,7 @@ impl Application {
             Command::AddCursorAbove => self.add_cursor_vertically(Motion::Up),
             Command::AddCursorBelow => self.add_cursor_vertically(Motion::Down),
             Command::SelectNextOccurrence => self.select_next_occurrence(),
+            Command::ShowDiff => self.show_diff_of_active(),
         }
     }
 }

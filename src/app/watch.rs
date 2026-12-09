@@ -101,7 +101,15 @@ impl Application {
         let Some(files) = self.watcher.as_mut() else {
             return;
         };
-        let sources: Vec<Option<String>> = self.editors.iter().map(|e| e.source.clone()).collect();
+        // (A diff tab follows the file it is about.)
+        let sources: Vec<Option<String>> = self
+            .editors
+            .iter()
+            .map(|e| match &e.diff {
+                Some(diff) => diff.path.to_str().map(String::from),
+                None => e.source.clone(),
+            })
+            .collect();
         let tree_dirs = self
             .window_state
             .as_ref()
@@ -152,6 +160,12 @@ impl Application {
             }
         }
 
+        if self.editors.iter().any(|editor| {
+            let path = editor.diff.as_ref().map(|diff| &diff.path);
+            path.is_some_and(|path| changed.contains(path))
+        }) {
+            self.refresh_diffs();
+        }
         let Some(state) = self.window_state.as_mut() else {
             return;
         };

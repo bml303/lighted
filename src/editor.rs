@@ -172,6 +172,15 @@ pub struct PreviewOf {
     pub seen: Option<u64>,
 }
 
+/// What a diff tab shows: a file's changes against the last commit.
+pub struct DiffOf {
+    /// The file (absolute).
+    pub path: std::path::PathBuf,
+    /// For every line of the document: what it is, and its line in the
+    /// file (`None` for a removed line).
+    pub rows: Vec<(crate::git::DiffKind, Option<usize>)>,
+}
+
 pub struct Editor {
     /// The document, stored as a vector of lines (without newline separators).
     lines: Vec<String>,
@@ -230,6 +239,9 @@ pub struct Editor {
     /// Set if this is not a file's text but the preview of another
     /// document (see `app::preview`).
     pub preview: Option<PreviewOf>,
+    /// Set if this is a file's changes against the last commit (see
+    /// `app::diff`).
+    pub diff: Option<DiffOf>,
 }
 
 /// File content as document lines: one entry per line, without line
@@ -312,6 +324,7 @@ impl Editor {
             disk_hash,
             read_only: false,
             preview: None,
+            diff: None,
         }
     }
 
@@ -333,6 +346,7 @@ impl Editor {
             disk_hash: None,
             read_only: false,
             preview: None,
+            diff: None,
         }
     }
 
@@ -346,12 +360,25 @@ impl Editor {
         if let Some(preview) = &self.preview {
             return format!("Preview: {}", preview.title);
         }
+        if let Some(diff) = &self.diff {
+            let name = diff.path.file_name().unwrap_or(diff.path.as_os_str());
+            return format!("Changes: {}", name.to_string_lossy());
+        }
         match &self.source {
             Some(p) => std::path::Path::new(p)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| p.clone()),
             None => "untitled".to_string(),
+        }
+    }
+
+    /// The file name that decides how the text is highlighted: the
+    /// document's own, or for a diff that of the file it is about.
+    pub fn syntax_path(&self) -> Option<&str> {
+        match &self.diff {
+            Some(diff) => diff.path.to_str(),
+            None => self.source.as_deref(),
         }
     }
 

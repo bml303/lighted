@@ -3,6 +3,7 @@
 //! concern; this file holds the struct and the winit event-loop glue.
 
 mod completion;
+mod diff;
 mod edit;
 mod files;
 mod format;

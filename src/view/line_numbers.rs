@@ -49,12 +49,19 @@ impl WindowState {
 
         // Right-aligned numbers; the cursor's line is drawn in the full
         // foreground color, the rest dimmed toward the background.
+        // (A diff numbers its lines as the file does; removed lines get a
+        // minus sign.)
         let digits = view.line_number_digits;
+        let diff = view.diff.as_ref();
         let labels: Vec<String> = rows
             .iter()
-            .map(|row| match row {
-                Some(line) => format!("{:>digits$}\n", line + 1),
-                None => "\n".to_string(),
+            .map(|row| match (row, diff) {
+                (Some(line), Some(diff)) => match diff.get(*line) {
+                    Some((_, Some(number))) => format!("{:>digits$}\n", number + 1),
+                    _ => format!("{:>digits$}\n", "-"),
+                },
+                (Some(line), None) => format!("{:>digits$}\n", line + 1),
+                (None, _) => "\n".to_string(),
             })
             .collect();
         let base = base_attrs(&self.theme);

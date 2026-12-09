@@ -421,6 +421,16 @@ impl WindowState {
             }
         }
 
+        // A diff's added and removed lines: tinted green and red.
+        for &(_, v) in &shown {
+            for ((rx, ry, rw, rh), added) in self.diff_rects(v) {
+                let theme = &self.theme;
+                let mut color = rgba(if added { theme.created } else { theme.deleted });
+                color[3] = 0.2;
+                push_rect(&mut vertices, rx, ry, rw, rh, color);
+            }
+        }
+
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
