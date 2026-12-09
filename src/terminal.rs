@@ -29,6 +29,70 @@ pub(crate) struct Terminal {
     output: Receiver<Option<Vec<u8>>>,
     /// The shell has exited.
     pub(crate) exited: bool,
+    /// The start of an escape sequence the output so far ended in the
+    /// middle of (see `questions`).
+    unfinished: Vec<u8>,
+}
+
+/// Something a program asks the terminal, and waits to hear back about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Question {
+    /// What kind of terminal are you? (`CSI c`, "primary device
+    /// attributes". Shells ask it last of all they ask, to know when to
+    /// stop waiting for the other answers — fish warns if none comes.)
+    Kind,
+    /// And which version? (`CSI > c`)
+    Version,
+    /// Are you well? (`CSI 5 n`)
+    Status,
+    /// Where is the cursor? (`CSI 6 n`)
+    Cursor,
+}
+
+/// The questions in `bytes`, output of the program, in order. A sequence
+/// cut off at the end is kept in `unfinished` and looked at again with
+/// what comes next.
+fn questions(unfinished: &mut Vec<u8>, bytes: &[u8]) -> Vec<Question> {
+    let mut found = Vec::new();
+    // (Few chunks hold an escape at all.)
+    if unfinished.is_empty() && !bytes.contains(&0x1b) {
+        return found;
+    }
+    let mut all = std::mem::take(unfinished);
+    all.extend_from_slice(bytes);
+    let mut at = 0;
+    while let Some(start) = all[at..].iter().position(|b| *b == 0x1b).map(|i| at + i) {
+        // ESC [ parameters final-byte
+        let body = &all[start + 1..];
+        let end = match body.first() {
+            None => None,
+            Some(b'[') => body[1..]
+                .iter()
+                .position(|b| !(0x20..=0x3f).contains(b))
+                .map(|i| i + 1),
+            Some(_) => {
+                at = start + 1;
+                continue;
+            }
+        };
+        let Some(end) = end else {
+            // Cut off: wait for the rest (unless it is no sequence of
+            // any sensible length).
+            if body.len() <= 16 {
+                *unfinished = all[start..].to_vec();
+            }
+            break;
+        };
+        match (&body[1..end], body[end]) {
+            (b"" | b"0", b'c') => found.push(Question::Kind),
+            (b">" | b">0", b'c') => found.push(Question::Version),
+            (b"5", b'n') => found.push(Question::Status),
+            (b"6", b'n') => found.push(Question::Cursor),
+            _ => {}
+        }
+        at = start + 1 + end;
+    }
+    found
 }
 
 /// The shell field of the `/etc/passwd` line (the text `passwd`) for the
@@ -125,6 +189,7 @@ impl Terminal {
             child,
             output,
             exited: false,
+            unfinished: Vec::new(),
         })
     }
 
@@ -135,11 +200,32 @@ impl Terminal {
         while let Ok(message) = self.output.try_recv() {
             any = true;
             match message {
-                Some(bytes) => self.parser.process(&bytes),
+                Some(bytes) => {
+                    self.parser.process(&bytes);
+                    for question in questions(&mut self.unfinished, &bytes) {
+                        self.answer(question);
+                    }
+                }
                 None => self.exited = true,
             }
         }
         any
+    }
+
+    /// Tell the program what it asked.
+    fn answer(&mut self, question: Question) {
+        let answer = match question {
+            // A VT220 that knows colors.
+            Question::Kind => "\x1b[?62;22c".to_string(),
+            Question::Version => "\x1b[>1;10;0c".to_string(),
+            Question::Status => "\x1b[0n".to_string(),
+            Question::Cursor => {
+                let (row, column) = self.parser.screen().cursor_position();
+                format!("\x1b[{};{}R", row + 1, column + 1)
+            }
+        };
+        let _ = self.writer.write_all(answer.as_bytes());
+        let _ = self.writer.flush();
     }
 
     pub(crate) fn screen(&self) -> &vt100::Screen {
@@ -399,6 +485,73 @@ mod tests {
         assert_eq!(ansi_rgb(231), (255, 255, 255));
         assert_eq!(ansi_rgb(232), (8, 8, 8));
         assert_eq!(ansi_rgb(255), (238, 238, 238));
+    }
+
+    #[test]
+    fn questions_of_the_program_are_found() {
+        let mut rest = Vec::new();
+        let ask = |rest: &mut Vec<u8>, bytes: &[u8]| questions(rest, bytes);
+        assert_eq!(ask(&mut rest, b"plain text"), []);
+        assert_eq!(
+            ask(&mut rest, b"\x1b[?u\x1b[6n\x1b[31mred\x1b[0m\x1b[>0c\x1b[c"),
+            [Question::Cursor, Question::Version, Question::Kind]
+        );
+        assert_eq!(
+            ask(&mut rest, b"\x1b[5n\x1b[0c\x1b]0;title\x07"),
+            [Question::Status, Question::Kind]
+        );
+        // Cut in two anywhere, a question is still one.
+        assert_eq!(ask(&mut rest, b"abc\x1b"), []);
+        assert_eq!(ask(&mut rest, b"[c"), [Question::Kind]);
+        assert_eq!(ask(&mut rest, b"\x1b[6"), []);
+        assert_eq!(ask(&mut rest, b"n."), [Question::Cursor]);
+        assert!(rest.is_empty());
+        // (`ESC [ 1 c` and the like are not questions.)
+        assert_eq!(ask(&mut rest, b"\x1b[1c\x1b[2J\x1b[H"), []);
+    }
+
+    /// A program that asks where the cursor is gets told.
+    #[test]
+    fn the_shell_is_answered() {
+        let mut terminal =
+            Terminal::spawn(Some("/bin/sh"), Path::new("/"), 24, 80, || {}).expect("spawn");
+        // Ask what kind of terminal this is, and print the answer's
+        // length once it has come (raw mode, so that it is not echoed
+        // and needs no Enter).
+        terminal.send(
+            b"stty raw -echo; printf '\\033[c'; a=$(dd bs=1 count=9 2>/dev/null); stty sane; echo \"got ${#a}\"\r",
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !terminal.screen().contents().contains("got 9")
+            && std::time::Instant::now() < deadline
+        {
+            terminal.drain();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            terminal.screen().contents().contains("got 9"),
+            "{}",
+            terminal.screen().contents()
+        );
+    }
+
+    /// fish asks what kind of terminal this is when it starts, and warns
+    /// after two seconds without an answer. (Needs fish: run with
+    /// `--ignored`.)
+    #[test]
+    #[ignore]
+    fn fish_starts_without_a_warning() {
+        let mut terminal =
+            Terminal::spawn(Some("fish"), Path::new("/"), 24, 100, || {}).expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while std::time::Instant::now() < deadline {
+            terminal.drain();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let screen = terminal.screen().contents();
+        eprintln!("{screen}");
+        assert!(!screen.contains("warning"), "{screen}");
+        assert!(!terminal.exited);
     }
 
     /// A real shell on a real pseudo-terminal: what it prints arrives on
