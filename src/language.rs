@@ -31,6 +31,14 @@ pub(crate) struct Language {
     /// The highlighting query, in parts that are concatenated: a grammar
     /// that extends another (TypeScript, C++) reuses the other's query.
     pub(crate) highlights: &'static [&'static str],
+    /// A query finding the parts of a document that are written in
+    /// another language (a `<script>` in HTML, a code block in Markdown):
+    /// `@injection.content` captures such a part, and its language is
+    /// either captured as `@injection.language` or set as the property
+    /// `injection.language`. Empty if the language embeds no other.
+    /// Setting `injection.overlay` keeps the host's colors where the
+    /// embedded language has none of its own.
+    pub(crate) injections: &'static str,
     pub(crate) server: Option<Server>,
 }
 
@@ -43,6 +51,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_rust::LANGUAGE.into(),
         highlights: &[include_str!("../assets/queries/rust.scm")],
+        injections: "",
         server: Some(Server {
             program: "rust-analyzer",
             args: &[],
@@ -56,6 +65,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_python::LANGUAGE.into(),
         highlights: &[tree_sitter_python::HIGHLIGHTS_QUERY],
+        injections: "",
         server: Some(Server {
             program: "pyright-langserver",
             args: &["--stdio"],
@@ -72,6 +82,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
+        injections: "",
         server: Some(Server {
             program: "typescript-language-server",
             args: &["--stdio"],
@@ -88,6 +99,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
+        injections: "",
         server: Some(Server {
             program: "typescript-language-server",
             args: &["--stdio"],
@@ -105,6 +117,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
         ],
+        injections: "",
         server: Some(Server {
             program: "typescript-language-server",
             args: &["--stdio"],
@@ -118,6 +131,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_go::LANGUAGE.into(),
         highlights: &[tree_sitter_go::HIGHLIGHTS_QUERY],
+        injections: "",
         server: Some(Server {
             program: "gopls",
             args: &[],
@@ -131,6 +145,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_c::LANGUAGE.into(),
         highlights: &[tree_sitter_c::HIGHLIGHT_QUERY],
+        injections: "",
         server: Some(Server {
             program: "clangd",
             args: &[],
@@ -147,6 +162,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
             tree_sitter_cpp::HIGHLIGHT_QUERY,
             tree_sitter_c::HIGHLIGHT_QUERY,
         ],
+        injections: "",
         server: Some(Server {
             program: "clangd",
             args: &[],
@@ -160,6 +176,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[".bashrc", ".bash_profile", ".profile", ".zshrc"],
         grammar: || tree_sitter_bash::LANGUAGE.into(),
         highlights: &[tree_sitter_bash::HIGHLIGHT_QUERY],
+        injections: "",
         server: None,
     },
     Language {
@@ -168,6 +185,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_json::LANGUAGE.into(),
         highlights: &[tree_sitter_json::HIGHLIGHTS_QUERY],
+        injections: "",
         server: None,
     },
     Language {
@@ -176,6 +194,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &["Cargo.lock"],
         grammar: || tree_sitter_toml_ng::LANGUAGE.into(),
         highlights: &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY],
+        injections: "",
         server: None,
     },
     Language {
@@ -184,6 +203,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_yaml::LANGUAGE.into(),
         highlights: &[tree_sitter_yaml::HIGHLIGHTS_QUERY],
+        injections: "",
         server: None,
     },
     Language {
@@ -192,6 +212,12 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_html::LANGUAGE.into(),
         highlights: &[tree_sitter_html::HIGHLIGHTS_QUERY],
+        injections: r#"
+            ((script_element (raw_text) @injection.content)
+             (#set! injection.language "javascript"))
+            ((style_element (raw_text) @injection.content)
+             (#set! injection.language "css"))
+        "#,
         server: None,
     },
     Language {
@@ -200,35 +226,51 @@ pub(crate) static LANGUAGES: &[Language] = &[
         file_names: &[],
         grammar: || tree_sitter_css::LANGUAGE.into(),
         highlights: &[tree_sitter_css::HIGHLIGHTS_QUERY],
+        injections: "",
         server: None,
     },
     Language {
         // The block structure only (headings, lists, code fences, quotes);
-        // inline markup needs a second grammar layered on top.
+        // what is inside a block — emphasis, links, code spans — is the
+        // inline grammar's, embedded like any other language.
         name: "markdown",
         extensions: &["md", "markdown"],
         file_names: &[],
         grammar: || tree_sitter_md::LANGUAGE.into(),
         highlights: &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
+        injections: r#"
+            (fenced_code_block
+              (info_string (language) @injection.language)
+              (code_fence_content) @injection.content)
+            ((html_block) @injection.content
+             (#set! injection.language "html"))
+            ((minus_metadata) @injection.content
+             (#set! injection.language "yaml"))
+            ((plus_metadata) @injection.content
+             (#set! injection.language "toml"))
+            ((inline) @injection.content
+             (#set! injection.language "markdown_inline")
+             (#set! injection.overlay))
+        "#,
+        server: None,
+    },
+    Language {
+        // Never a file of its own: only embedded in Markdown's blocks.
+        name: "markdown_inline",
+        extensions: &[],
+        file_names: &[],
+        grammar: || tree_sitter_md::INLINE_LANGUAGE.into(),
+        highlights: &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE],
+        injections: "",
         server: None,
     },
 ];
 
-/// The language of the file at `path`, judged by its name alone.
 /// A file name of the language a Markdown code block names after its
 /// opening fence (`rust`, `py`, `sh` …): a language's name or one of its
 /// extensions.
 pub(crate) fn path_for_tag(tag: &str) -> Option<String> {
-    let tag = match tag {
-        "shell" | "console" | "zsh" => "bash",
-        "c++" => "cpp",
-        "golang" => "go",
-        "yml" => "yaml",
-        tag => tag,
-    };
-    let language = LANGUAGES
-        .iter()
-        .find(|l| l.name == tag || l.extensions.contains(&tag))?;
+    let language = for_tag(tag)?;
     match (language.extensions.first(), language.file_names.first()) {
         (Some(extension), _) => Some(format!("code.{extension}")),
         (None, Some(name)) => Some(name.to_string()),
@@ -236,6 +278,24 @@ pub(crate) fn path_for_tag(tag: &str) -> Option<String> {
     }
 }
 
+/// The language a tag names — what follows a Markdown code block's
+/// opening fence, or what an injection query says: a language's name, one
+/// of its extensions, or a common other name for it.
+pub(crate) fn for_tag(tag: &str) -> Option<&'static Language> {
+    let tag = tag.trim().to_lowercase();
+    let tag = match tag.as_str() {
+        "shell" | "console" | "zsh" => "bash",
+        "c++" => "cpp",
+        "golang" => "go",
+        "yml" => "yaml",
+        tag => tag,
+    };
+    LANGUAGES
+        .iter()
+        .find(|l| l.name == tag || l.extensions.contains(&tag))
+}
+
+/// The language of the file at `path`, judged by its name alone.
 pub(crate) fn for_path(path: &str) -> Option<&'static Language> {
     let name = Path::new(path).file_name()?.to_str()?;
     let extension = Path::new(name)
