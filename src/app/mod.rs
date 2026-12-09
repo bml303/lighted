@@ -2,6 +2,7 @@
 //! events. `Application`'s behavior is split across this module's files by
 //! concern; this file holds the struct and the winit event-loop glue.
 
+mod changes;
 mod completion;
 mod diff;
 mod edit;

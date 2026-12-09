@@ -640,6 +640,10 @@ impl Application {
             Command::Unfold => self.fold(false, false),
             Command::FoldAll => self.fold(true, true),
             Command::UnfoldAll => self.fold(false, true),
+            Command::NextChange => self.step_change(true),
+            Command::PrevChange => self.step_change(false),
+            Command::RevertChange => self.revert_change(),
+            Command::BlameLine => self.blame_line(),
         }
     }
 }
