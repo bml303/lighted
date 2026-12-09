@@ -39,7 +39,7 @@ impl Application {
 
     /// Show the document just pushed onto `editors` in a new tab of the
     /// focused pane, and give it the keyboard.
-    fn show_new_document(&mut self) {
+    pub(crate) fn show_new_document(&mut self) {
         let doc = self.editors.len() - 1;
         if let Some(state) = self.window_state.as_mut() {
             state.active = state.add_view(&self.editors[doc], doc);

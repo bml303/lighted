@@ -76,6 +76,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::ToggleTerminal,
             Command::ToggleWordWrap,
             Command::TogglePreview,
+            Command::ShowDiff,
             Command::SplitRight,
             Command::FocusNextPane,
             Command::MoveTabRight,

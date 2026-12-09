@@ -77,6 +77,7 @@ pub(crate) enum Command {
     AddCursorAbove,
     AddCursorBelow,
     SelectNextOccurrence,
+    ShowDiff,
 }
 
 impl Command {
@@ -142,6 +143,7 @@ impl Command {
         Command::AddCursorAbove,
         Command::AddCursorBelow,
         Command::SelectNextOccurrence,
+        Command::ShowDiff,
     ];
 
     /// The command's identifier in a keymap file: its variant name in
@@ -226,6 +228,7 @@ impl Command {
             Command::AddCursorAbove => "Add Cursor Above",
             Command::AddCursorBelow => "Add Cursor Below",
             Command::SelectNextOccurrence => "Select Next Occurrence",
+            Command::ShowDiff => "Show Changes in File",
         }
     }
 }
@@ -468,6 +471,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("alt-shift-up", Command::AddCursorAbove),
     ("alt-shift-down", Command::AddCursorBelow),
     ("ctrl-d", Command::SelectNextOccurrence),
+    ("ctrl-shift-d", Command::ShowDiff),
 ];
 
 /// Maps chords to commands.
