@@ -190,6 +190,25 @@ mod tests {
         assert_eq!(files(&["a:b:9"]), [file("a:b", Some(9), None)]);
     }
 
+    /// Every version is in the changelog (a release takes its notes from
+    /// there) and in the description for software centres.
+    #[test]
+    fn the_version_is_written_down() {
+        let version = env!("CARGO_PKG_VERSION");
+        let changelog = include_str!("../CHANGELOG.md");
+        assert!(
+            changelog
+                .lines()
+                .any(|line| line == format!("## {version}")),
+            "CHANGELOG.md has no section for {version}"
+        );
+        let metainfo = include_str!("../assets/desktop/io.github.bml303.lighted.metainfo.xml");
+        assert!(
+            metainfo.contains(&format!("<release version=\"{version}\"")),
+            "the metainfo has no release {version}"
+        );
+    }
+
     #[test]
     fn options_are_read() {
         assert_eq!(read(&["--help"]), Invocation::Help);

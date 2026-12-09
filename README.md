@@ -44,6 +44,18 @@ lighted --help             # the options, the config files, the environment
 lighted --version
 ```
 
+**From a release.** The [releases page](https://github.com/bml303/lighted/releases) has an archive for x86_64 and one for aarch64, each with a `.sha256` beside it. It is laid out like an install prefix, so copying its contents installs the program, its launcher and its icon:
+
+```sh
+sha256sum -c lighted-*-linux.tar.gz.sha256
+tar -xzf lighted-*-linux.tar.gz
+cp -r lighted-*-linux/bin lighted-*-linux/share ~/.local/
+```
+
+(They are built on Ubuntu 22.04 and so need its C library or a newer one: glibc 2.35.)
+
+**Making a release.** Every pull request has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both architectures, packs them with `scripts/package.sh` and publishes them with that section as the notes.
+
 **In the desktop's menus.** `assets/desktop/` has what a desktop needs to list the app, show its icon and offer it for text files and folders ("Open With"): a launcher, an icon and a description for software centres. For one user, with the binary somewhere on the `PATH`:
 
 ```sh

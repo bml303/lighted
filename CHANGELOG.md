@@ -1,0 +1,24 @@
+# Changelog
+
+What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
+
+## 0.2.2
+
+- Releases: a tag makes one, with an archive for x86_64 and for aarch64 that holds the binary, the launcher, the icon and the licences, and a checksum beside each.
+- This changelog.
+
+## 0.2.1
+
+- A launcher, an icon and a description for the desktop: the app shows in the menus and is offered for text files and folders.
+
+## 0.2.0
+
+- Fira Code comes with the app and is the default font, so it looks the same on every system and needs no font installed. `font_family` names another; `font_ligatures` turns ligatures on.
+- The command line: `--help`, `--version`, several files, a folder, and `file:line:column`.
+- Starting without a graphical session or a GPU driver is said in a line, with exit status 1.
+- A file that cannot be read as text opens as a read-only note, not as a document that could be saved over it; a path that does not exist opens as a new file.
+- The window has an app id, `io.github.bml303.lighted`.
+
+## 0.1.0
+
+The editor as it grew before releases were counted: GPU-drawn text, tree-sitter highlighting with Zed themes, language servers, split panes and tabs, a file tree, project-wide search, a command palette, git (markers, diffs, staging, commits, branches, blame), an integrated terminal, a Markdown preview, folding, snippets, sessions.
