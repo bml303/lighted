@@ -151,6 +151,15 @@ impl Application {
             }
             PaletteChoice::Rename(name) => self.rename_to(name),
             PaletteChoice::Action(index) => self.run_code_action(index),
+            PaletteChoice::Symbol {
+                path,
+                line,
+                start,
+                end,
+            } if path.is_file() => self.goto_symbol(path, line, start, end),
+            PaletteChoice::Symbol { path, .. } => {
+                self.notify(format!("{} no longer exists", path.display()));
+            }
             PaletteChoice::File(path) | PaletteChoice::Location { path, .. } => {
                 self.notify(format!("{} no longer exists", path.display()));
             }
@@ -233,6 +242,8 @@ impl Application {
                 }
             }
         }
+        // A search for symbols in the project is the server's to do.
+        self.ask_project_symbols();
         true
     }
 

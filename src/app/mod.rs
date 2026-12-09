@@ -11,6 +11,7 @@ pub(crate) mod input;
 mod keymap;
 mod language;
 mod navigate;
+mod outline;
 mod palette;
 mod preview;
 mod search;
@@ -109,6 +110,9 @@ pub(crate) struct Application {
     /// user picks one.
     actions_pending: Option<navigate::Pending>,
     actions: Option<(u64, Vec<lsp::CodeAction>)>,
+    /// The request for a file's or the project's symbols that is waiting
+    /// for its answer (see `app::outline`).
+    symbols_pending: Option<outline::PendingSymbols>,
     signature_pending: Option<navigate::Pending>,
     rename_at: Option<(u64, u64, glyphon::Cursor)>,
     signature_asked: bool,
@@ -188,6 +192,7 @@ impl Application {
             rename_pending: None,
             actions_pending: None,
             actions: None,
+            symbols_pending: None,
             signature_pending: None,
             rename_at: None,
             signature_asked: false,

@@ -534,6 +534,8 @@ impl Application {
             Command::ShowHover => self.hover_at_cursor(),
             Command::GotoDefinition => self.goto_definition(),
             Command::GoBack => self.go_back(),
+            Command::GotoSymbol => self.toggle_symbols(false),
+            Command::GotoProjectSymbol => self.toggle_symbols(true),
             Command::FindReferences => self.find_references(),
             Command::RenameSymbol => self.rename_symbol(),
             Command::FormatDocument => self.format_active(true),
