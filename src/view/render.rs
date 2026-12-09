@@ -257,6 +257,19 @@ impl WindowState {
             let view = &self.views[v];
             selection_rects.extend(self.selection_rects(v, view.anchor, view.cursor));
         }
+        // The additional cursors (of the document being typed into) and
+        // their selections.
+        let extras = &editors[self.active_doc()].extras;
+        let mut extra_cursors = Vec::new();
+        for (cursor, anchor) in extras {
+            selection_rects.extend(self.selection_rects(self.active, *anchor, *cursor));
+            let at = self.views[self.active]
+                .text_buffer
+                .cursor_position(&Cursor::new(cursor.line, cursor.index));
+            if let Some((x, y)) = at {
+                extra_cursors.push((origin_x + x, origin_y + y));
+            }
+        }
 
         // Build the vertex buffer. Draw order matters:
         //   [tab bar + selections]  -> behind the text
@@ -535,9 +548,18 @@ impl WindowState {
         let in_view =
             cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
         let typing_here = !self.terminal.focused;
+        let right = pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
         if self.views[self.active].preview_code.is_none() && in_view && typing_here {
             let (x, y, w, h) = cursor_rect;
             push_rect(&mut vertices, x, y, w, h, rgba(self.theme.foreground));
+        }
+        if typing_here {
+            for (x, y) in extra_cursors {
+                if x >= text_left - 1.0 && x <= right && y < self.doc_bottom() {
+                    let color = rgba(self.theme.foreground);
+                    push_rect(&mut vertices, x, y, CURSOR_WIDTH, self.line_height, color);
+                }
+            }
         }
 
         // Dropdown menu (when open): background box + border + hover highlight,

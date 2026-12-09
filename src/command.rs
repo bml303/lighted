@@ -64,6 +64,9 @@ pub(crate) enum Command {
     DocumentEnd,
     MoveLineUp,
     MoveLineDown,
+    AddCursorAbove,
+    AddCursorBelow,
+    SelectNextOccurrence,
 }
 
 impl Command {
@@ -116,6 +119,9 @@ impl Command {
         Command::DocumentEnd,
         Command::MoveLineUp,
         Command::MoveLineDown,
+        Command::AddCursorAbove,
+        Command::AddCursorBelow,
+        Command::SelectNextOccurrence,
     ];
 
     /// The command's identifier in a keymap file: its variant name in
@@ -187,6 +193,9 @@ impl Command {
             Command::DocumentEnd => "Go to Document End",
             Command::MoveLineUp => "Move Line Up",
             Command::MoveLineDown => "Move Line Down",
+            Command::AddCursorAbove => "Add Cursor Above",
+            Command::AddCursorBelow => "Add Cursor Below",
+            Command::SelectNextOccurrence => "Select Next Occurrence",
         }
     }
 }
@@ -416,6 +425,9 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-end", Command::DocumentEnd),
     ("alt-up", Command::MoveLineUp),
     ("alt-down", Command::MoveLineDown),
+    ("alt-shift-up", Command::AddCursorAbove),
+    ("alt-shift-down", Command::AddCursorBelow),
+    ("ctrl-d", Command::SelectNextOccurrence),
 ];
 
 /// Maps chords to commands.

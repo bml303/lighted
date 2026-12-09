@@ -143,6 +143,9 @@ struct UndoStep {
     /// Cursor and anchor after the step — restored by redo. Recorded when
     /// the step is undone.
     after: (Cursor, Cursor),
+    /// The additional cursors (see `Editor::extras`) before and after.
+    extras_before: Vec<(Cursor, Cursor)>,
+    extras_after: Vec<(Cursor, Cursor)>,
     /// `Some(label)` for steps that coalesce: consecutive changes with the
     /// same label (typing, backspacing) extend one step, so a typed word
     /// is a single Ctrl+Z (VSCode behavior).
@@ -170,6 +173,13 @@ pub struct Editor {
     /// The selection anchor: where the selection started. If this differs from
     /// `cursor`, there is an active selection.
     pub anchor: Cursor,
+
+    /// Additional cursors, each with its selection anchor: (cursor,
+    /// anchor). Usually none. They follow every change to the text (see
+    /// `apply`), so they are always positions in it; the editing methods
+    /// act on the main cursor alone, and `for_each_cursor` runs one for
+    /// every cursor in turn.
+    pub extras: Vec<(Cursor, Cursor)>,
 
     /// Unique for the lifetime of the process. Lets asynchronous results (a
     /// Save As dialog) find their document again even if tabs were opened,
@@ -281,6 +291,7 @@ impl Editor {
             lines,
             cursor: Cursor::new(0, 0),
             anchor: Cursor::new(0, 0),
+            extras: Vec::new(),
             id: next_id(),
             source,
             dirty: false,
@@ -301,6 +312,7 @@ impl Editor {
             lines: vec![String::new()],
             cursor: Cursor::new(0, 0),
             anchor: Cursor::new(0, 0),
+            extras: Vec::new(),
             id: next_id(),
             source: None,
             dirty: false,
@@ -472,6 +484,8 @@ impl Editor {
             edits: Vec::new(),
             before: (self.cursor, self.anchor),
             after: (self.cursor, self.anchor),
+            extras_before: self.extras.clone(),
+            extras_after: Vec::new(),
             label,
         });
         if self.undo_stack.len() > UNDO_LIMIT {
@@ -489,12 +503,14 @@ impl Editor {
             return false;
         };
         step.after = (self.cursor, self.anchor);
+        step.extras_after = std::mem::take(&mut self.extras);
         // Revert the edits, last one first: each `inserted` goes back to
         // being its `removed`.
         for edit in step.edits.iter().rev() {
             self.apply(edit.start, edit.new_end, &edit.removed);
         }
         (self.cursor, self.anchor) = step.before;
+        self.extras = step.extras_before.clone();
         self.redo_stack.push(step);
         self.dirty = true;
         true
@@ -506,13 +522,221 @@ impl Editor {
         let Some(step) = self.redo_stack.pop() else {
             return false;
         };
+        self.extras.clear();
         for edit in &step.edits {
             self.apply(edit.start, edit.old_end, &edit.inserted);
         }
         (self.cursor, self.anchor) = step.after;
+        self.extras = step.extras_after.clone();
         self.undo_stack.push(step);
         self.dirty = true;
         true
+    }
+
+    // --- several cursors ------------------------------------------------------
+
+    /// Run `op` — something that acts on the main cursor: an edit, a
+    /// motion — once for every cursor, each taking its turn as the main
+    /// one. Whatever that changes is a single undo step. Cursors that end
+    /// up in the same place or in each other's selections become one.
+    pub fn for_each_cursor(&mut self, mut op: impl FnMut(&mut Editor)) {
+        if self.extras.is_empty() {
+            op(self);
+            return;
+        }
+        let steps = self.undo_stack.len();
+        for _ in 0..=self.extras.len() {
+            op(self);
+            // Next: the main cursor goes to the back of the line, the
+            // first of the others steps up. (Meanwhile the others follow
+            // the edits, like extras always do.) Once around, everything
+            // is back in its place.
+            self.extras.push((self.cursor, self.anchor));
+            (self.cursor, self.anchor) = self.extras.remove(0);
+        }
+        // What each turn recorded as a step of its own is one step.
+        if self.undo_stack.len() > steps + 1 {
+            let rest: Vec<UndoStep> = self.undo_stack.drain(steps + 1..).collect();
+            let first = &mut self.undo_stack[steps];
+            first.label = None;
+            first
+                .edits
+                .extend(rest.into_iter().flat_map(|step| step.edits));
+        }
+        self.merge_cursors();
+    }
+
+    /// Add a cursor (with its selection anchor); it becomes the main one.
+    pub fn add_cursor(&mut self, cursor: Cursor, anchor: Cursor) {
+        self.extras.push((self.cursor, self.anchor));
+        (self.cursor, self.anchor) = (self.clamp_cursor(cursor), self.clamp_cursor(anchor));
+        self.merge_cursors();
+    }
+
+    /// Back to one cursor: the main one.
+    pub fn clear_extras(&mut self) -> bool {
+        let had = !self.extras.is_empty();
+        self.extras.clear();
+        had
+    }
+
+    /// Every cursor with its anchor, the main one first.
+    pub fn cursors(&self) -> impl Iterator<Item = (Cursor, Cursor)> + '_ {
+        std::iter::once((self.cursor, self.anchor)).chain(self.extras.iter().copied())
+    }
+
+    /// Make cursors that coincide, or whose selections overlap, one. The
+    /// main cursor stays the main one; the others end up in document order.
+    fn merge_cursors(&mut self) {
+        if self.extras.is_empty() {
+            return;
+        }
+        // (start, end, cursor is at the end, is the main one)
+        let mut all: Vec<(Pos, Pos, bool, bool)> = self
+            .cursors()
+            .enumerate()
+            .map(|(i, (cursor, anchor))| {
+                let (c, a) = (Pos::from(cursor), Pos::from(anchor));
+                (c.min(a), c.max(a), c >= a, i == 0)
+            })
+            .collect();
+        all.sort_by_key(|sel| (sel.0, sel.1));
+        let mut merged: Vec<(Pos, Pos, bool, bool)> = Vec::new();
+        for sel in all {
+            match merged.last_mut() {
+                // Overlapping, or a bare cursor on the other's edge.
+                Some(last)
+                    if sel.0 < last.1 || sel.0 == last.0 || (sel.0 == last.1 && sel.0 == sel.1) =>
+                {
+                    last.1 = last.1.max(sel.1);
+                    last.3 |= sel.3;
+                }
+                _ => merged.push(sel),
+            }
+        }
+        let cursor = |pos: Pos| Cursor::new(pos.line, pos.index);
+        self.extras.clear();
+        for (start, end, forward, main) in merged {
+            let pair = if forward {
+                (cursor(end), cursor(start))
+            } else {
+                (cursor(start), cursor(end))
+            };
+            if main {
+                (self.cursor, self.anchor) = pair;
+            } else {
+                self.extras.push(pair);
+            }
+        }
+    }
+
+    /// The selected text of every cursor that has a selection, in document
+    /// order, one per line — what Copy puts on the clipboard when there
+    /// are several cursors.
+    pub fn selected_texts(&mut self) -> Option<String> {
+        let mut texts: Vec<(Pos, String)> = Vec::new();
+        for _ in 0..=self.extras.len() {
+            if let Some(text) = self.selected_text() {
+                texts.push((Pos::from(self.cursor.min(self.anchor)), text));
+            }
+            self.extras.push((self.cursor, self.anchor));
+            (self.cursor, self.anchor) = self.extras.remove(0);
+        }
+        texts.sort_by_key(|(pos, _)| *pos);
+        let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
+    }
+
+    /// Ctrl+D. With a bare cursor: select the word it is on. With a
+    /// selection (within one line): also select the next place the same
+    /// text occurs, searching on from the main selection and around the
+    /// end of the document; that one becomes the main selection. Returns
+    /// false if there was nothing (more) to select.
+    pub fn select_next_occurrence(&mut self) -> bool {
+        let (start, end) = (self.cursor.min(self.anchor), self.cursor.max(self.anchor));
+        if !self.has_selection() {
+            let line = &self.lines[start.line];
+            let index = start.index.min(line.len());
+            let is_word = |c: char| c.is_alphanumeric() || c == '_';
+            let before: usize = line[..index]
+                .chars()
+                .rev()
+                .take_while(|c| is_word(*c))
+                .map(char::len_utf8)
+                .sum();
+            let after: usize = line[index..]
+                .chars()
+                .take_while(|c| is_word(*c))
+                .map(char::len_utf8)
+                .sum();
+            self.anchor = Cursor::new(start.line, index - before);
+            self.cursor = Cursor::new(start.line, index + after);
+            return before + after > 0;
+        }
+        if start.line != end.line {
+            return false;
+        }
+        let Some(needle) = self.selected_text() else {
+            return false;
+        };
+        let taken: Vec<Pos> = self
+            .cursors()
+            .map(|(cursor, anchor)| Pos::from(cursor.min(anchor)))
+            .collect();
+        // Line by line from the selection's end, around, and back to the
+        // part of its own line before it.
+        let n = self.lines.len();
+        for step in 0..=n {
+            let row = (end.line + step) % n;
+            let line = &self.lines[row];
+            let (from, until) = match step {
+                0 => (end.index.min(line.len()), line.len()),
+                step if step == n => (0, start.index.min(line.len())),
+                _ => (0, line.len()),
+            };
+            let mut at = from;
+            while let Some(found) = line.get(at..until).and_then(|rest| rest.find(&needle)) {
+                let index = at + found;
+                if !taken.contains(&Pos::new(row, index)) {
+                    self.add_cursor(
+                        Cursor::new(row, index + needle.len()),
+                        Cursor::new(row, index),
+                    );
+                    return true;
+                }
+                at = index + needle.len();
+            }
+        }
+        false
+    }
+
+    /// Paste with several cursors: text with as many lines as there are
+    /// cursors gives each cursor its line (in document order — what
+    /// copying from the same cursors produced); any other text is pasted
+    /// whole at every cursor.
+    pub fn paste_each(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+        if self.extras.is_empty() || lines.len() != self.extras.len() + 1 {
+            self.for_each_cursor(|editor| editor.paste(&text));
+            return;
+        }
+        // Which line each cursor gets: its rank in document order.
+        let mut order: Vec<(Pos, usize)> = self
+            .cursors()
+            .enumerate()
+            .map(|(turn, (cursor, anchor))| (Pos::from(cursor.min(anchor)), turn))
+            .collect();
+        order.sort();
+        let mut line_of = vec![0; order.len()];
+        for (rank, (_, turn)) in order.into_iter().enumerate() {
+            line_of[turn] = rank;
+        }
+        let mut turn = 0;
+        self.for_each_cursor(|editor| {
+            editor.paste(lines[line_of[turn]]);
+            turn += 1;
+        });
     }
 
     // --- the edit primitive ---------------------------------------------------
@@ -602,6 +826,23 @@ impl Editor {
         };
         self.dirty = true;
         self.revision += 1;
+        // The other cursors stay with their text.
+        let follow = |cursor: Cursor| {
+            let pos = Pos::from(cursor);
+            let pos = if pos <= start {
+                pos
+            } else if pos < end {
+                new_end
+            } else if pos.line == end.line {
+                Pos::new(new_end.line, new_end.index + (pos.index - end.index))
+            } else {
+                Pos::new(pos.line + new_end.line - end.line, pos.index)
+            };
+            Cursor::new(pos.line, pos.index)
+        };
+        for (cursor, anchor) in &mut self.extras {
+            (*cursor, *anchor) = (follow(*cursor), follow(*anchor));
+        }
         if text.len() > CHANGE_LOG_MAX_INSERT {
             self.changes.clear();
         } else {
@@ -911,6 +1152,7 @@ impl Editor {
 
     /// Select the whole document (Ctrl+A).
     pub fn select_all(&mut self) {
+        self.extras.clear();
         let last = self.lines.len() - 1;
         self.anchor = Cursor::new(0, 0);
         self.cursor = Cursor::new(last, self.lines[last].len());
@@ -1772,6 +2014,144 @@ mod tests {
         // Someone else's content is — once.
         assert!(e.disk_changed("two\n"));
         assert!(!e.disk_changed("two\n"));
+    }
+
+    /// An editor holding `text`, with a cursor at every `|` in it (the
+    /// first is the main one).
+    fn with_cursors(text: &str) -> Editor {
+        let mut e = Editor::new_empty();
+        e.paste(&text.replace('|', ""));
+        let mut cursors = Vec::new();
+        for (row, line) in text.split('\n').enumerate() {
+            for (seen, (index, _)) in line.match_indices('|').enumerate() {
+                cursors.push(Cursor::new(row, index - seen));
+            }
+        }
+        e.set_cursor(cursors[0].line, cursors[0].index, false);
+        e.extras = cursors[1..].iter().map(|c| (*c, *c)).collect();
+        e
+    }
+
+    /// The text with a `|` at every cursor.
+    fn shown(e: &Editor) -> String {
+        let mut lines: Vec<String> = e.lines().to_vec();
+        let mut cursors: Vec<Cursor> = e.cursors().map(|(cursor, _)| cursor).collect();
+        cursors.sort();
+        for cursor in cursors.iter().rev() {
+            lines[cursor.line].insert(cursor.index, '|');
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn every_cursor_types_and_deletes() {
+        let mut e = with_cursors("a| = 1;\nb| = 2;\nc| = 3;");
+        e.for_each_cursor(|e| e.type_text("x"));
+        e.for_each_cursor(|e| e.type_text("y"));
+        assert_eq!(shown(&e), "axy| = 1;\nbxy| = 2;\ncxy| = 3;");
+        e.for_each_cursor(Editor::backspace);
+        assert_eq!(shown(&e), "ax| = 1;\nbx| = 2;\ncx| = 3;");
+        e.for_each_cursor(Editor::insert_newline);
+        assert_eq!(shown(&e), "ax\n| = 1;\nbx\n| = 2;\ncx\n| = 3;");
+        // All of the typing is one step back, like with one cursor.
+        e.undo(); // the line breaks
+        e.undo(); // the backspace
+        assert_eq!(shown(&e), "axy| = 1;\nbxy| = 2;\ncxy| = 3;");
+        e.undo();
+        assert_eq!(shown(&e), "a| = 1;\nb| = 2;\nc| = 3;");
+        e.redo();
+        assert_eq!(shown(&e), "axy| = 1;\nbxy| = 2;\ncxy| = 3;");
+    }
+
+    #[test]
+    fn cursors_on_one_line_keep_their_places() {
+        let mut e = with_cursors("(|, |, |)");
+        e.for_each_cursor(|e| e.type_text("ab"));
+        assert_eq!(shown(&e), "(ab|, ab|, ab|)");
+        // Auto-pairs work at each.
+        e.for_each_cursor(|e| e.type_text("["));
+        assert_eq!(shown(&e), "(ab[|], ab[|], ab[|])");
+    }
+
+    #[test]
+    fn cursors_that_meet_become_one() {
+        let mut e = with_cursors("a|b|c");
+        e.for_each_cursor(Editor::backspace);
+        assert_eq!(shown(&e), "||c".replace("||", "|"));
+        assert!(e.extras.is_empty());
+        e.for_each_cursor(|e| e.type_text("x"));
+        assert_eq!(shown(&e), "x|c");
+    }
+
+    #[test]
+    fn several_selections_are_copied_cut_and_pasted_line_by_line() {
+        let mut e = Editor::new_empty();
+        e.paste("one two\nthree four");
+        e.set_cursor(1, 0, false);
+        e.set_cursor(1, 5, true); // "three", the main selection
+        e.extras = vec![(Cursor::new(0, 3), Cursor::new(0, 0))]; // "one"
+        assert_eq!(e.selected_texts().as_deref(), Some("one\nthree"));
+        assert_eq!(e.extras.len(), 1); // and nothing moved
+        assert_eq!(e.cursor, Cursor::new(1, 5));
+
+        e.for_each_cursor(|e| {
+            e.cut();
+        });
+        assert_eq!(shown(&e), "| two\n| four");
+        // As many lines as cursors: one each, in document order.
+        e.paste_each("1\n3\n");
+        assert_eq!(shown(&e), "1| two\n3| four");
+        // Otherwise the whole text at each.
+        e.paste_each("-x");
+        assert_eq!(shown(&e), "1-x| two\n3-x| four");
+        e.undo();
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "one two\nthree four\n".trim_end_matches('\n'));
+    }
+
+    #[test]
+    fn next_occurrences_are_selected_one_by_one() {
+        let mut e = Editor::new_empty();
+        e.paste("foo bar\nfoobar foo\nbar");
+        e.set_cursor(1, 8, false);
+        // First the word at the cursor …
+        assert!(e.select_next_occurrence());
+        assert_eq!(
+            (e.anchor, e.cursor),
+            (Cursor::new(1, 7), Cursor::new(1, 10))
+        );
+        assert!(e.extras.is_empty());
+        // … then on around the end of the document, the newest being the
+        // main selection.
+        assert!(e.select_next_occurrence());
+        assert_eq!((e.anchor, e.cursor), (Cursor::new(0, 0), Cursor::new(0, 3)));
+        assert!(e.select_next_occurrence());
+        assert_eq!((e.anchor, e.cursor), (Cursor::new(1, 0), Cursor::new(1, 3)));
+        assert_eq!(e.extras.len(), 2);
+        assert!(!e.select_next_occurrence()); // all three are taken
+        e.for_each_cursor(|e| e.type_text("x"));
+        assert_eq!(e.text().trim_end(), "x bar\nxbar x\nbar");
+        // Nothing to select between words.
+        let mut e = Editor::new_empty();
+        e.paste("a  b");
+        e.set_cursor(0, 2, false);
+        assert!(!e.select_next_occurrence());
+    }
+
+    #[test]
+    fn other_cursors_follow_an_edit_at_the_main_one() {
+        let mut e = with_cursors("ab|cd\nef|gh|");
+        e.insert_newline(); // the main cursor only
+        assert_eq!(shown(&e), "ab\n|cd\nef|gh|");
+        e.backspace();
+        e.type_text("XY");
+        assert_eq!(shown(&e), "abXY|cd\nef|gh|");
+        // Undo brings the cursors back with the text.
+        e.undo();
+        e.undo();
+        e.undo();
+        assert_eq!(shown(&e), "ab|cd\nef|gh|");
     }
 
     #[test]

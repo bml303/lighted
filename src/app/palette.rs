@@ -117,6 +117,7 @@ impl Application {
             index
         };
         let (start, end) = (clamp(start), clamp(end));
+        editor.clear_extras();
         editor.anchor = Cursor::new(line, start);
         editor.cursor = Cursor::new(line, end);
         let visible = visible_rows(state.text_viewport_height(), state.line_height);
