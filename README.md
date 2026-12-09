@@ -96,6 +96,14 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Hover and go to definition** (same condition):
 - Rest the mouse on a name for half a second and a popup shows what the language server knows about it: its type or signature and its documentation. **Ctrl+I** shows it for the name at the cursor. The popup stays while the mouse is on the name or on the popup; the wheel scrolls it when the text is long. Moving away, typing or clicking closes it.
 - **F12** or **Ctrl+click** goes to where the name at the cursor is defined, opening the file if need be (also files outside the project, such as the standard library). **Alt+-** goes back to where the jump started; up to 50 jumps are remembered.
+
+**References, rename and signatures** (same condition):
+- **Shift+F12** lists every place the name at the cursor is used, its definition included, as `file:line: text`. Typing narrows the list (by file name or text), Enter goes to the highlighted place, **Alt+-** comes back. Jumps from *Find in Files* are remembered the same way.
+- **F2** renames the name at the cursor wherever it is used: type the new name and press Enter (Esc cancels).
+  - Open documents are changed in their tabs, as one undo step each. A document that had no unsaved changes is saved again right away, so the project's files agree with each other; one that had unsaved changes stays unsaved.
+  - Files that are not open are changed on disk.
+  - If another open document that would change has unsaved changes, nothing is renamed and the status bar asks to save it first: the language server only knows that file as it is on disk.
+- Typing `(` or `,` in a call shows the function's signature above the cursor, the parameter being typed in bold, with the first paragraph of its documentation. It follows the cursor from parameter to parameter and closes when the cursor leaves the call, on Escape or on a click. **Ctrl+Shift+Space** shows it at any time.
 - Only the active document is open in the language server, so both work in the focused pane only. Where a name has several definitions, the first one is taken.
 
 **Go to file:**
@@ -122,7 +130,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `find-references`, `rename-symbol`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -155,8 +163,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Find / Replace / Find in Files…
-- **Go** — Go to File… / Go to Definition / Go Back / Show Hover / Next Tab / Previous Tab
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Rename Symbol… / Find / Replace / Find in Files…
+- **Go** — Go to File… / Go to Definition / Go Back / Find References / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
 
@@ -184,6 +192,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
+  - `symbols.rs` — find references, rename, and the signature of the call being typed.
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
@@ -272,6 +281,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
 - Hover and go to definition are two more questions of the same kind (`textDocument/hover`, `textDocument/definition`). The event loop normally sleeps until something happens; while the mouse rests on text it is told to wake up half a second later (`ControlFlow::WaitUntil`), and asks then. The hover text is Markdown and goes through the preview's renderer, so its code blocks are highlighted.
+- Find references (`textDocument/references`) fills the palette with places instead of commands. Rename (`textDocument/rename`) answers with a `WorkspaceEdit`: lists of text edits per file, which go through `Editor::apply_edits` for open documents (back to front, one undo step) and through plain string surgery for files on disk. Signature help (`textDocument/signatureHelp`) reuses the hover popup, flagged so that typing re-asks instead of closing it.
 
 **Git integration** (`git.rs` + `view/`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
@@ -379,7 +389,10 @@ Phase 3 is delivered in sub-phases:
   above/below, select next occurrence.
 - ~~**Phase 8h — settings**~~ ✅ done: a settings file for theme,
   font, indentation and more, applied on save.
-- **Next:** more from the language server (find references, rename, signature help).
+- ~~**Phase 8i — references, rename, signatures**~~ ✅ done: where a
+  name is used, renaming it everywhere, and the signature of the call
+  being typed.
+- **Next:** more from the language server (code actions, formatting, document symbols).
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 

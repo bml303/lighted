@@ -29,20 +29,23 @@ pub(crate) struct Pending {
     /// The document, the revision of its text and the position in it the
     /// question was about.
     editor_id: u64,
-    revision: u64,
-    at: Cursor,
+    pub(super) revision: u64,
+    pub(super) at: Cursor,
 }
 
 /// What can be asked about a position.
-#[derive(Copy, Clone)]
-enum Question {
+pub(super) enum Question {
     Hover,
     Definition,
+    References,
+    /// What to change to give the symbol this name.
+    Rename(String),
+    Signature,
 }
 
 /// The word around `index` of `line`, as a byte range (empty if there is
 /// none).
-fn word_around(line: &str, index: usize) -> (usize, usize) {
+pub(super) fn word_around(line: &str, index: usize) -> (usize, usize) {
     let mut index = index.min(line.len());
     while !line.is_char_boundary(index) {
         index -= 1;
@@ -58,7 +61,7 @@ fn word_around(line: &str, index: usize) -> (usize, usize) {
 impl Application {
     /// Ask the server about `at` in the active document. `None` if that
     /// document is not open in a server.
-    fn ask_server(&mut self, question: Question, at: Cursor) -> Option<Pending> {
+    pub(super) fn ask_server(&mut self, question: Question, at: Cursor) -> Option<Pending> {
         let editor = self
             .window_state
             .as_ref()
@@ -74,6 +77,9 @@ impl Application {
         let id = match question {
             Question::Hover => client.hover(uri, at.line, character),
             Question::Definition => client.definition(uri, at.line, character),
+            Question::References => client.references(uri, at.line, character),
+            Question::Rename(name) => client.rename(uri, at.line, character, &name),
+            Question::Signature => client.signature_help(uri, at.line, character),
         }?;
         Some(Pending {
             server: server.clone(),
@@ -87,7 +93,7 @@ impl Application {
     /// If `message` from `server` answers `pending`, take it: returns the
     /// question, unless the active document is no longer the one asked
     /// about. The outer `None` means the message is something else.
-    fn answered(
+    pub(super) fn answered(
         &self,
         pending: &mut Option<Pending>,
         server: &str,
@@ -126,6 +132,11 @@ impl Application {
             return;
         };
         let target = state.text_position_at(x, y);
+        // A signature belongs to what is being typed, not to the mouse.
+        if state.hover.as_ref().is_some_and(|hover| hover.signature) {
+            self.hover_due = None;
+            return;
+        }
         if let Some(hover) = state.hover.as_ref() {
             let key = |c: Cursor| (c.line, c.index);
             let on_subject = target
@@ -298,7 +309,7 @@ impl Application {
     }
 
     /// Note where the cursor is, for `go_back`.
-    fn remember_place(&mut self) {
+    pub(crate) fn remember_place(&mut self) {
         let Some(editor) = self
             .window_state
             .as_ref()

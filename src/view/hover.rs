@@ -27,6 +27,9 @@ pub(crate) struct Hover {
     /// The stretch of the active document the text is about: the popup
     /// sits at its start, and stays while the mouse is over it.
     pub(crate) range: (Cursor, Cursor),
+    /// It shows the signature of the call being typed (see
+    /// `app::symbols`) rather than what is under the mouse.
+    pub(crate) signature: bool,
     /// The text, shaped, and how much room it takes.
     pub(crate) buffer: Buffer,
     width: f32,
@@ -63,12 +66,34 @@ impl WindowState {
         });
         self.hover = Some(Hover {
             range,
+            signature: false,
             buffer,
             width: width.ceil(),
             height: height.ceil(),
             scroll: 0.0,
         });
         self.window.request_redraw();
+    }
+
+    /// Show `lines` as the signature of the call being typed at `at`. A
+    /// signature already showing for that line stays where it is.
+    pub(crate) fn show_signature(&mut self, lines: &[Line], at: Cursor) {
+        let anchor = self
+            .hover
+            .as_ref()
+            .filter(|hover| hover.signature)
+            .map(|hover| hover.range.0)
+            .filter(|start| start.line == at.line && start.index <= at.index)
+            .unwrap_or(at);
+        self.show_hover(lines, (anchor, at));
+        if let Some(hover) = self.hover.as_mut() {
+            hover.signature = true;
+        }
+    }
+
+    /// Whether the popup is open and shows a signature.
+    pub(crate) fn signature_open(&self) -> bool {
+        self.hover.as_ref().is_some_and(|hover| hover.signature)
     }
 
     pub(crate) fn close_hover(&mut self) {

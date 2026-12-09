@@ -14,6 +14,7 @@ mod palette;
 mod preview;
 mod search;
 mod settings;
+mod symbols;
 mod tabs;
 mod terminal;
 mod watch;
@@ -93,6 +94,16 @@ pub(crate) struct Application {
     /// places "go back" returns to (see `app::navigate`).
     hover_pending: Option<navigate::Pending>,
     definition_pending: Option<navigate::Pending>,
+    /// The same for where a symbol is used, renaming it and the signature
+    /// of the call being typed (see `app::symbols`); what a rename that
+    /// is waiting for its new name is about (a document, the revision of
+    /// its text and the position); and whether the key being handled
+    /// asked for a signature.
+    references_pending: Option<navigate::Pending>,
+    rename_pending: Option<navigate::Pending>,
+    signature_pending: Option<navigate::Pending>,
+    rename_at: Option<(u64, u64, glyphon::Cursor)>,
+    signature_asked: bool,
     hover_due: Option<std::time::Instant>,
     places: Vec<(std::path::PathBuf, glyphon::Cursor)>,
     /// Document version counter for didChange (must increase monotonically).
@@ -169,6 +180,11 @@ impl Application {
             completion_pending: None,
             hover_pending: None,
             definition_pending: None,
+            references_pending: None,
+            rename_pending: None,
+            signature_pending: None,
+            rename_at: None,
+            signature_asked: false,
             hover_due: None,
             places: Vec::new(),
             terminal: None,
