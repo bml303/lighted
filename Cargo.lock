@@ -680,7 +680,7 @@ dependencies = [
 [[package]]
 name = "glyphon"
 version = "0.12.0"
-source = "git+https://github.com/grovesNL/glyphon.git#8c1c2abdac42b08a4d835022809cd0be13d7fe06"
+source = "git+https://github.com/grovesNL/glyphon.git?rev=8c1c2abdac42b08a4d835022809cd0be13d7fe06#8c1c2abdac42b08a4d835022809cd0be13d7fe06"
 dependencies = [
  "cosmic-text",
  "etagere",

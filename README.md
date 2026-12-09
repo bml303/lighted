@@ -34,6 +34,10 @@ cargo run -- path/to/file  # opens a file
 cargo run -- path/to/dir   # opens a folder in the file tree
 ```
 
+For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
+
+Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux: `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
+
 **Keyboard controls:**
 - **Type** to insert text
 - **Arrow keys** to move the cursor
