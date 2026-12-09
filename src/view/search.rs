@@ -66,6 +66,7 @@ impl WindowState {
         let Some(m) = idx.map(|i| find.matches[i]) else {
             return;
         };
+        editor.clear_extras();
         editor.anchor = Cursor::new(m.line, m.start);
         editor.cursor = Cursor::new(m.line, m.end);
         self.sync_cursor(editor);

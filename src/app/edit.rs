@@ -50,7 +50,7 @@ impl Application {
         let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        if let Some(text) = self.editors[doc].selected_text() {
+        if let Some(text) = self.editors[doc].selected_texts() {
             self.set_clipboard(text);
         }
     }
@@ -61,13 +61,15 @@ impl Application {
         let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
-        let Some(text) = self.editors[doc].selected_text() else {
+        let Some(text) = self.editors[doc].selected_texts() else {
             return;
         };
         if !self.set_clipboard(text) {
             return;
         }
-        self.editors[doc].cut();
+        self.editors[doc].for_each_cursor(|editor| {
+            editor.cut();
+        });
         self.sync_active_after_edit();
     }
 
@@ -84,7 +86,7 @@ impl Application {
         if text.is_empty() {
             return;
         }
-        self.editors[doc].paste(&text);
+        self.editors[doc].paste_each(&text);
         self.sync_active_after_edit();
     }
 
@@ -133,6 +135,7 @@ impl Application {
         let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
+        self.editors[doc].clear_extras(); // one line moves: the main cursor's
         if self.editors[doc].move_line(delta) {
             self.sync_active_after_edit();
         }
@@ -143,23 +146,60 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        let extend = state.modifiers.shift_key();
         let doc = state.active_doc();
-        let cursor = self.editors[doc].cursor;
-        let (new_cursor, _) = match state.views[state.active].text_buffer.cursor_motion(
-            &mut state.font_system,
-            cursor,
-            None,
-            glyphon::cosmic_text::Motion::LeftWord,
-        ) {
-            Some(pair) => pair,
-            None => return,
-        };
-        let editor = &mut self.editors[doc];
-        editor.delete_between(new_cursor, editor.cursor);
-        editor.anchor = editor.cursor;
+        // The text changes under the shaped buffer from one cursor's turn
+        // to the next, so each turn re-syncs it first.
+        self.editors[doc].for_each_cursor(|editor| {
+            state.sync_text_buffer(editor);
+            let found = state.views[state.active].text_buffer.cursor_motion(
+                &mut state.font_system,
+                editor.cursor,
+                None,
+                glyphon::cosmic_text::Motion::LeftWord,
+            );
+            if let Some((new_cursor, _)) = found {
+                editor.delete_between(new_cursor, editor.cursor);
+                editor.anchor = editor.cursor;
+            }
+        });
         self.sync_active_after_edit();
-        let _ = extend; // extend unused: the deletion collapses anyway
+    }
+
+    /// Alt+Shift+Up / Alt+Shift+Down: one more cursor, on the line above
+    /// or below the main one, which it then becomes — so repeating the
+    /// key keeps going.
+    pub(crate) fn add_cursor_vertically(&mut self, motion: glyphon::cosmic_text::Motion) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let doc = state.active_doc();
+        let editor = &mut self.editors[doc];
+        let found = state.views[state.active].text_buffer.cursor_motion(
+            &mut state.font_system,
+            editor.cursor,
+            None,
+            motion,
+        );
+        let Some((new_cursor, _)) = found else {
+            return;
+        };
+        let cursor = Cursor::new(new_cursor.line, new_cursor.index);
+        if cursor.line != editor.cursor.line {
+            editor.add_cursor(cursor, cursor);
+        }
+        self.sync_active_after_edit();
+    }
+
+    /// Ctrl+D: select the word at the cursor, then its next occurrence
+    /// with every further press (see `Editor::select_next_occurrence`).
+    pub(crate) fn select_next_occurrence(&mut self) {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
+            return;
+        };
+        if !self.editors[doc].select_next_occurrence() {
+            self.notify("No further occurrence".to_string());
+        }
+        self.sync_active_after_edit();
     }
 
     /// Ctrl+Left / Ctrl+Right / Ctrl+Home / Ctrl+End: word and document
@@ -172,25 +212,10 @@ impl Application {
         };
         let extend = state.modifiers.shift_key();
         let doc = state.active_doc();
-        let cursor = self.editors[doc].cursor;
-        let (new_cursor, _) = match state.views[state.active].text_buffer.cursor_motion(
-            &mut state.font_system,
-            cursor,
-            None,
-            motion,
-        ) {
-            Some(pair) => pair,
-            None => return,
-        };
-        let editor = &mut self.editors[doc];
-        // Normalize affinity: cosmic-text's motions can return cursors with
-        // Affinity::After at glyph boundaries; the editor state only cares
-        // about (line, index), and mixing affinities would make the anchor
-        // and cursor compare unequal at identical positions.
-        editor.cursor = Cursor::new(new_cursor.line, new_cursor.index);
-        if !extend {
-            editor.anchor = editor.cursor;
-        }
+        // (Affinity is normalized there: cosmic-text's motions can return
+        // cursors with Affinity::After at glyph boundaries; the editor
+        // state only cares about (line, index).)
+        state.motion(&mut self.editors[doc], motion, extend);
         self.sync_active_after_edit();
     }
 

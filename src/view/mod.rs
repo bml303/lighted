@@ -564,25 +564,28 @@ impl WindowState {
         // Backspace/Delete (raw keysym -> utf8 can yield a space or similar),
         // so the generic text arm must not shadow these.
         match key {
+            // (Every cursor does the same: see `Editor::for_each_cursor`.)
             KeyCode::Enter => {
-                editor.insert_newline();
+                editor.for_each_cursor(Editor::insert_newline);
                 return true;
             }
             KeyCode::Backspace => {
-                editor.backspace();
+                editor.for_each_cursor(Editor::backspace);
                 return true;
             }
             KeyCode::Delete => {
-                editor.delete_forward();
+                editor.for_each_cursor(Editor::delete_forward);
                 return true;
             }
             // Tab indents (or inserts whitespace to the next indent stop);
             // Shift+Tab outdents.
             KeyCode::Tab => {
                 if extend {
-                    return editor.outdent();
+                    let mut changed = false;
+                    editor.for_each_cursor(|editor| changed |= editor.outdent());
+                    return changed;
                 }
-                editor.indent();
+                editor.for_each_cursor(Editor::indent);
                 return true;
             }
             _ => {}
@@ -590,7 +593,7 @@ impl WindowState {
 
         // Printable text -> insert it (replaces any selection, VSCode-style).
         if let Some(s) = text {
-            editor.type_text(&s);
+            editor.for_each_cursor(|editor| editor.type_text(&s));
             return true;
         }
 
@@ -610,9 +613,21 @@ impl WindowState {
         }
     }
 
-    /// Move the cursor by a cosmic-text motion. If `extend` is false, any
-    /// selection is collapsed (anchor follows the cursor).
+    /// Move every cursor by a cosmic-text motion. If `extend` is false,
+    /// any selection is collapsed (anchor follows the cursor).
     pub(crate) fn motion(
+        &mut self,
+        editor: &mut Editor,
+        motion: glyphon::cosmic_text::Motion,
+        extend: bool,
+    ) -> bool {
+        let mut moved = false;
+        editor.for_each_cursor(|editor| moved |= self.move_cursor(editor, motion, extend));
+        moved
+    }
+
+    /// The same for the main cursor alone.
+    fn move_cursor(
         &mut self,
         editor: &mut Editor,
         motion: glyphon::cosmic_text::Motion,

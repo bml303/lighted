@@ -102,6 +102,14 @@ impl Application {
         if self.completion_key(key_code) {
             return;
         }
+        // Escape goes back to a single cursor.
+        if key_code == KeyCode::Escape
+            && let Some(state) = self.window_state.as_mut()
+            && self.editors[state.active_doc()].clear_extras()
+        {
+            state.window.request_redraw();
+            return;
+        }
 
         let text = key_event.text.map(|s| s.to_string());
         // In a read-only document (a preview) keys only move the cursor.
@@ -325,6 +333,11 @@ impl Application {
             find.focused = false;
         }
         let shift = state.modifiers.shift_key();
+        // Alt+click adds a cursor; any other click leaves just one.
+        let add = clicks == 1 && state.modifiers.alt_key() && !shift;
+        if !add {
+            self.editors[state.active_doc()].clear_extras();
+        }
         // Ctrl+click goes to the definition of what was clicked.
         let follow = clicks == 1 && state.modifiers.control_key() && !shift;
         // A single press starts a drag selection; it ends on button release.
@@ -348,6 +361,7 @@ impl Application {
                     let line_len = editor.lines()[cursor.line].len();
                     editor.cursor = Cursor::new(cursor.line, line_len);
                 }
+                _ if add => editor.add_cursor(cursor, cursor),
                 _ => {
                     // Single click: position the cursor. Shift+click keeps
                     // the anchor, extending the selection to the click.
@@ -506,6 +520,9 @@ impl Application {
             Command::DocumentEnd => self.layout_motion(Motion::BufferEnd),
             Command::MoveLineUp => self.move_line(-1),
             Command::MoveLineDown => self.move_line(1),
+            Command::AddCursorAbove => self.add_cursor_vertically(Motion::Up),
+            Command::AddCursorBelow => self.add_cursor_vertically(Motion::Down),
+            Command::SelectNextOccurrence => self.select_next_occurrence(),
         }
     }
 }

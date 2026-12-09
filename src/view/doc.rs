@@ -317,6 +317,8 @@ impl WindowState {
                 view.holds_cursor = false;
             }
         }
+        // (The additional cursors were the other view's.)
+        editor.clear_extras();
         let view = &mut self.views[idx];
         editor.cursor = editor.clamp_cursor(view.cursor);
         editor.anchor = editor.clamp_cursor(view.anchor);

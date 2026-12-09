@@ -69,6 +69,11 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+H** — find bar with a replace field; **Tab** switches between the two fields
 - **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
+**Multiple cursors:**
+- **Alt+click** adds a cursor. **Alt+Shift+↑/↓** adds one on the line above or below. **Ctrl+D** selects the word at the cursor, and with every further press the next place it occurs (around the end of the document), each with a cursor of its own.
+- Everything then happens at every cursor: typing, Backspace/Delete, Enter, Tab, the arrow keys and word motions (with Shift: selecting), cut and paste. Copy takes every selection, one per line; pasting text with as many lines as there are cursors gives each cursor its line. All of it is one undo step. Cursors that meet become one.
+- **Esc** or a plain click goes back to a single cursor.
+
 **File shortcuts:**
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree. Moving on from another folder closes all tabs first (they belong to the project being left), after asking about unsaved changes.
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
@@ -105,7 +110,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -138,7 +143,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace / Find in Files…
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Definition / Go Back / Show Hover / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions, together with word wrap, in `~/.config/lighted/settings.json` (or the path in `$LIGHTED_SETTINGS`).
 - **Esc** — close an open menu
@@ -200,6 +205,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - Cursor/anchor: cosmic-text `Cursor { line, index }` where `index` is a byte offset within the line.
 - Every mutation goes through one primitive, `splice(from, to, text)`, which replaces a range and records an `Edit` (the range, what it held, what replaced it). Typing, Enter, Backspace, paste, indent, move line, replace all — all are one or more splices.
 - Undo/redo: each step is the list of its edits (capped at 500 steps), undone by applying them in reverse; memory is proportional to what changed, not to the document. Consecutive same-label operations (typing, backspacing) coalesce into one `Ctrl+Z` step, VSCode-style.
+- Multiple cursors: the editor has one main cursor, which every editing method acts on, and a list of additional ones that follow each change to the text. `for_each_cursor` runs an operation once per cursor, each taking its turn as the main one, and merges what that recorded into one undo step — so no editing method had to learn about several cursors.
 - Change log: each edit is also kept as a `Change` (its position in lines, bytes and UTF-16 columns, plus the new text) and bumps the document's `revision`. Whatever mirrors the text — the shaped buffer, the syntax tree, the language server — remembers the revision it last saw and asks for `changes_since` it; if the log no longer reaches back that far (more than 256 edits, or a very large paste) it starts over from the full text. Correctness never depends on the log.
 - Lines stay a plain `Vec<String>` rather than a rope: measured on a 20 000-line file, what a keystroke cost was re-parsing, re-highlighting and re-shaping everything, not storing the text.
 
@@ -357,7 +363,9 @@ Phase 3 is delivered in sub-phases:
   is, where it is defined, and back.
 - ~~**Phase 8f — embedded languages**~~ ✅ done: scripts and styles in
   HTML, code blocks and inline markup in Markdown.
-- **Next:** multiple cursors, settings;
+- ~~**Phase 8g — multiple cursors**~~ ✅ done: Alt+click, a cursor
+  above/below, select next occurrence.
+- **Next:** settings;
   more from the language server (find references, rename, signature help).
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
