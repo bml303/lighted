@@ -20,6 +20,7 @@ use crate::git;
 use crate::highlight::Highlighter;
 use crate::theme::Theme;
 use crate::view::WindowState;
+use crate::view::hints::Hints;
 use crate::view::layout::{LINE_NUMBER_GAP, LINE_NUMBER_MIN_DIGITS};
 use crate::view::style::line_attrs;
 
@@ -75,6 +76,13 @@ pub(crate) struct DocView {
     /// Set if this view shows a file's changes (see `app::diff`): for each
     /// line what it is, and its line number in the file.
     pub(crate) diff: Option<Vec<(git::DiffKind, Option<usize>)>>,
+    /// The inlay hints (see `view::hints`), the text that shows them over
+    /// the document's — one row per visible row — what that text is, and
+    /// where its first row goes.
+    pub(crate) hints: Hints,
+    pub(crate) hint_buffer: Buffer,
+    pub(crate) hint_key: String,
+    pub(crate) hint_top: f32,
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -94,12 +102,32 @@ pub(crate) fn changed_lines(editor: &Editor) -> Vec<usize> {
     git::changed_lines(&root, &rel)
 }
 
+/// The attributes of document line `row`: its colors, and the gaps its
+/// hints go into.
+fn row_attrs(
+    text: &str,
+    highlighter: &Highlighter,
+    row: usize,
+    theme: &Theme,
+    hints: &Hints,
+) -> glyphon::cosmic_text::AttrsList {
+    let mut attrs = line_attrs(highlighter.line(row), theme);
+    hints.spread(&mut attrs, row, text);
+    attrs
+}
+
 /// One document line as a cosmic-text line.
-fn buffer_line(text: &str, highlighter: &Highlighter, row: usize, theme: &Theme) -> BufferLine {
+fn buffer_line(
+    text: &str,
+    highlighter: &Highlighter,
+    row: usize,
+    theme: &Theme,
+    hints: &Hints,
+) -> BufferLine {
     BufferLine::new(
         text,
         LineEnding::default(),
-        line_attrs(highlighter.line(row), theme),
+        row_attrs(text, highlighter, row, theme, hints),
         Shaping::Advanced,
     )
 }
@@ -128,13 +156,14 @@ pub(crate) fn set_document_text(
     highlighter: &mut Highlighter,
     editor: &Editor,
     theme: &Theme,
+    hints: &Hints,
 ) {
     highlighter.reset(editor.lines());
     buffer.lines = editor
         .lines()
         .iter()
         .enumerate()
-        .map(|(row, text)| buffer_line(text, highlighter, row, theme))
+        .map(|(row, text)| buffer_line(text, highlighter, row, theme, hints))
         .collect();
     mark_changed(buffer);
 }
@@ -149,10 +178,12 @@ pub(crate) fn update_document_text(
     editor: &Editor,
     theme: &Theme,
     changes: &[Change],
+    hints: &mut Hints,
 ) {
     let Some(edited) = line_change(changes) else {
         return;
     };
+    hints.follow(changes);
     let lines = editor.lines();
     let rows = highlighter.update(changes, lines);
 
@@ -162,7 +193,7 @@ pub(crate) fn update_document_text(
     let keep = edited.first + old_len.min(new_len);
     buffer.lines.splice(
         keep..edited.old_end,
-        (keep..edited.new_end).map(|row| buffer_line(&lines[row], highlighter, row, theme)),
+        (keep..edited.new_end).map(|row| buffer_line(&lines[row], highlighter, row, theme, hints)),
     );
     debug_assert_eq!(buffer.lines.len(), lines.len());
 
@@ -172,7 +203,7 @@ pub(crate) fn update_document_text(
         buffer.lines[row].set_text(
             &lines[row],
             LineEnding::default(),
-            line_attrs(highlighter.line(row), theme),
+            row_attrs(&lines[row], highlighter, row, theme, hints),
         );
     }
     mark_changed(buffer);
@@ -201,8 +232,21 @@ impl WindowState {
         );
         line_number_buffer.set_size(None, None);
 
+        let mut hint_buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(self.font_size, self.line_height),
+        );
+        hint_buffer.set_size(None, None);
+
         let mut highlighter = Highlighter::new(editor.syntax_path(), &self.theme);
-        set_document_text(&mut text_buffer, &mut highlighter, editor, &self.theme);
+        let hints = Hints::default();
+        set_document_text(
+            &mut text_buffer,
+            &mut highlighter,
+            editor,
+            &self.theme,
+            &hints,
+        );
         text_buffer.shape_until_scroll(&mut self.font_system, false);
 
         DocView {
@@ -224,6 +268,10 @@ impl WindowState {
             line_number_top: 0.0,
             preview_code: None,
             diff: editor.diff.as_ref().map(|diff| diff.rows.clone()),
+            hints,
+            hint_buffer,
+            hint_key: String::new(),
+            hint_top: 0.0,
         }
     }
 
@@ -419,6 +467,7 @@ impl WindowState {
         let changes = editor
             .changes_since(view.revision)
             .filter(|_| !from_scratch);
+        view.hints.em = self.char_width / self.font_size;
         match changes {
             Some([]) => return,
             Some(changes) => update_document_text(
@@ -427,13 +476,21 @@ impl WindowState {
                 editor,
                 &self.theme,
                 changes,
+                &mut view.hints,
             ),
-            None => set_document_text(
-                &mut view.text_buffer,
-                &mut view.highlighter,
-                editor,
-                &self.theme,
-            ),
+            None => {
+                // (Hints for a text there is no way back to are void.)
+                if !from_scratch {
+                    view.hints = Hints::default();
+                }
+                set_document_text(
+                    &mut view.text_buffer,
+                    &mut view.highlighter,
+                    editor,
+                    &self.theme,
+                    &view.hints,
+                )
+            }
         }
         view.revision = editor.revision();
         view.text_buffer
@@ -458,7 +515,13 @@ mod tests {
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
         buffer.set_size(Some(400.0), Some(200.0));
         let mut highlighter = Highlighter::new(editor.source.as_deref(), &theme);
-        set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+        set_document_text(
+            &mut buffer,
+            &mut highlighter,
+            &editor,
+            &theme,
+            &Hints::default(),
+        );
         // This is the call that used to panic ("invalid cursor") when the
         // document ended with an empty line.
         let last = Cursor::new(editor.lines().len() - 1, 0);
@@ -497,7 +560,13 @@ mod tests {
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
         buffer.set_size(Some(400.0), Some(60.0));
         let mut highlighter = Highlighter::new(editor.source.as_deref(), &theme);
-        set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+        set_document_text(
+            &mut buffer,
+            &mut highlighter,
+            &editor,
+            &theme,
+            &Hints::default(),
+        );
         buffer.shape_until_scroll(&mut font_system, false);
 
         let edits: [&dyn Fn(&mut Editor); 9] = [
@@ -533,14 +602,28 @@ mod tests {
             let seen = editor.revision();
             edit(&mut editor);
             let changes = editor.changes_since(seen).unwrap();
-            update_document_text(&mut buffer, &mut highlighter, &editor, &theme, changes);
+            let mut hints = Hints::default();
+            update_document_text(
+                &mut buffer,
+                &mut highlighter,
+                &editor,
+                &theme,
+                changes,
+                &mut hints,
+            );
             // Must not panic, wherever the cursor ended up.
             let cursor = Cursor::new(editor.cursor.line, editor.cursor.index);
             buffer.shape_until_cursor(&mut font_system, cursor, false);
 
             let mut fresh = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
             let mut fresh_highlighter = Highlighter::new(editor.source.as_deref(), &theme);
-            set_document_text(&mut fresh, &mut fresh_highlighter, &editor, &theme);
+            set_document_text(
+                &mut fresh,
+                &mut fresh_highlighter,
+                &editor,
+                &theme,
+                &Hints::default(),
+            );
             assert_eq!(buffer.lines.len(), fresh.lines.len(), "edit {i}");
             for (row, (line, expected)) in buffer.lines.iter().zip(&fresh.lines).enumerate() {
                 assert_eq!(line.text(), expected.text(), "edit {i} row {row}");
@@ -570,14 +653,26 @@ mod tests {
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
         buffer.set_size(Some(900.0), Some(600.0));
         let mut highlighter = Highlighter::new(editor.source.as_deref(), &theme);
-        set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+        set_document_text(
+            &mut buffer,
+            &mut highlighter,
+            &editor,
+            &theme,
+            &Hints::default(),
+        );
         buffer.shape_until_scroll(&mut font_system, false);
         let rounds = 20;
 
         let start = std::time::Instant::now();
         for _ in 0..rounds {
             editor.type_text("x");
-            set_document_text(&mut buffer, &mut highlighter, &editor, &theme);
+            set_document_text(
+                &mut buffer,
+                &mut highlighter,
+                &editor,
+                &theme,
+                &Hints::default(),
+            );
             buffer.shape_until_scroll(&mut font_system, false);
         }
         let full = start.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
@@ -587,7 +682,15 @@ mod tests {
             let seen = editor.revision();
             editor.type_text("x");
             let changes = editor.changes_since(seen).unwrap();
-            update_document_text(&mut buffer, &mut highlighter, &editor, &theme, changes);
+            let mut hints = Hints::default();
+            update_document_text(
+                &mut buffer,
+                &mut highlighter,
+                &editor,
+                &theme,
+                changes,
+                &mut hints,
+            );
             buffer.shape_until_scroll(&mut font_system, false);
         }
         let incremental = start.elapsed().as_secs_f64() * 1000.0 / rounds as f64;

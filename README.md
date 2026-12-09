@@ -86,6 +86,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   - `hover_delay_ms` — how long the mouse rests on a name before the hover popup appears, default 500.
   - `terminal_shell` — the program the terminal runs. Default: your login shell.
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
+  - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. When the app writes the file, its entries end up in alphabetical order.
 
 **Multiple cursors:**
@@ -112,6 +113,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   - Unsaved changes in other tabs are no obstacle: the language server knows every open document as it is in its tab.
 - **Ctrl+R** lists what the file defines — functions, types, fields, each with what it belongs to — in the order they appear; typing narrows the list, Enter goes there. **Ctrl+T** searches what the whole project defines: the language server does the matching, anew as you type, and each entry says which file it is in. **Alt+-** comes back from either.
 - **Ctrl+.** lists what the language server offers to do at the cursor or about the selection: fixes for the problems reported there (add the missing import, apply the compiler's suggestion) and rewrites (extract a variable, fill in match arms). Typing narrows the list, Enter makes the change — one undo step, nothing is saved. Offers that are not a change to the text but a command for the server are left out.
+- **Inlay hints**: what the language server knows but the text does not say is shown dimmed between the characters — the type of a variable (`let x: u8 = …`), the name of a parameter (`twice(count: 4)`). They are not part of the text: the cursor steps over them, and they are neither selected nor copied. They follow the text as you type and are brought up to date when the server answers. Hints longer than 48 characters are cut short. Turn them off with the setting `inlay_hints`.
 - **Ctrl+Shift+I** formats the document through the language server (Rust: rustfmt), as one undo step; with the setting `format_on_save` every save does. If the server cannot format (a syntax error, say) the status bar says so, and a save still saves.
 - Typing `(` or `,` in a call shows the function's signature above the cursor, the parameter being typed in bold, with the first paragraph of its documentation. It follows the cursor from parameter to parameter and closes when the cursor leaves the call, on Escape or on a click. **Ctrl+Shift+Space** shows it at any time.
 - Both work in the focused pane. Where a name has several definitions, the first one is taken.
@@ -217,6 +219,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
   - `format.rs` — formatting through the language server, on request and on save.
   - `outline.rs` — go to symbol, in the file and in the project.
+  - `hints.rs` — asking the language servers for inlay hints.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
@@ -234,7 +237,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
-  - `menu.rs`, `hover.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `menu.rs`, `hover.rs`, `hints.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -312,6 +315,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Formatting (`textDocument/formatting`) is the one answer that is waited for (up to two seconds, `LspClient::wait_for`): a save must not happen before it. Servers are given a document's text with its final line break, as the file has it; the editor's lines do not include it, so edits reaching past the last line are translated (`document_edits`).
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
 - Hover and go to definition are two more questions of the same kind (`textDocument/hover`, `textDocument/definition`). The event loop normally sleeps until something happens; while the mouse rests on text it is told to wake up half a second later (`ControlFlow::WaitUntil`), and asks then. The hover text is Markdown and goes through the preview's renderer, so its code blocks are highlighted.
+- Inlay hints leave the text and every position in it alone. The character in front of a hint gets extra letter spacing as wide as the hint (cosmic-text adds it to the glyph's advance), which opens a gap in the line; a second text buffer laid over the document's — one row per visible row, like the line numbers — draws the hints into the gaps. A hint at the end of a line needs no gap. Hints are asked for per document on screen whenever a view's hints are not those of the current text, one question at a time; meanwhile the old ones move with the edits. The server's `workspace/inlayHint/refresh` and newly published diagnostics trigger a new question, since a server answers with nothing before it has analyzed the project.
 - Find references (`textDocument/references`) fills the palette with places instead of commands. Rename (`textDocument/rename`) answers with a `WorkspaceEdit`: lists of text edits per file, which go through `Editor::apply_edits` for open documents (back to front, one undo step) and through plain string surgery for files on disk. Signature help (`textDocument/signatureHelp`) reuses the hover popup, flagged so that typing re-asks instead of closing it.
 
 **Git integration** (`git.rs` + `view/`):
@@ -434,6 +438,8 @@ Phase 3 is delivered in sub-phases:
   comment, bracket matching.
 - ~~**Phase 9a — diff view**~~ ✅ done: a file's changes against the
   last commit in a tab.
+- ~~**Phase 9c — inlay hints**~~ ✅ done: types and parameter names
+  from the language server, drawn between the characters of a line.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
 - **Next:** go to matching bracket, snippets, a debugger, or the plugin API.

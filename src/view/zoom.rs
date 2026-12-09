@@ -71,6 +71,8 @@ impl WindowState {
         for view in &mut self.views {
             view.text_buffer.set_metrics(metrics);
             view.line_number_buffer.set_metrics(metrics);
+            view.hint_buffer.set_metrics(metrics);
+            view.hint_key = String::new();
             view.line_number_key = (Vec::new(), usize::MAX);
             view.line_number_width =
                 view.line_number_digits as f32 * self.char_width + LINE_NUMBER_GAP;

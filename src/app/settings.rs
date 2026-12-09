@@ -34,6 +34,9 @@ pub(crate) struct Settings {
     pub(crate) terminal_shell: Option<String>,
     /// Have the language server lay the document out before it is saved.
     pub(crate) format_on_save: bool,
+    /// Show what the language server adds to the text for the reader:
+    /// the types of variables, the names of parameters.
+    pub(crate) inlay_hints: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +51,7 @@ impl Default for Settings {
             hover_delay_ms: 500,
             terminal_shell: None,
             format_on_save: false,
+            inlay_hints: true,
         }
     }
 }
@@ -66,6 +70,7 @@ impl Settings {
             "hover_delay_ms": self.hover_delay_ms,
             "terminal_shell": self.terminal_shell,
             "format_on_save": self.format_on_save,
+            "inlay_hints": self.inlay_hints,
         });
         match object {
             Value::Object(map) => map,
@@ -122,6 +127,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
                 .map(|delay| settings.hover_delay_ms = delay as u64),
             "word_wrap" => value.as_bool().map(|on| settings.word_wrap = on),
             "format_on_save" => value.as_bool().map(|on| settings.format_on_save = on),
+            "inlay_hints" => value.as_bool().map(|on| settings.inlay_hints = on),
             _ => {
                 problems.push(format!("unknown setting \"{key}\""));
                 continue;
@@ -225,6 +231,9 @@ impl Application {
         if restyle || new.font_size != state.font_size {
             state.set_font_size(new.font_size);
         }
+        if old.inlay_hints && !new.inlay_hints {
+            self.clear_hints();
+        }
         self.sync_active_tab();
         self.refresh_terminal();
         problems
@@ -297,7 +306,7 @@ mod tests {
             r#"{ "theme": "zedokai", "font_family": "JetBrains Mono", "font_size": 14.5,
                  "indent_width": 2, "word_wrap": false, "zoom": 1.2,
                  "hover_delay_ms": 300, "terminal_shell": "/bin/bash",
-                 "format_on_save": true }"#,
+                 "format_on_save": true, "inlay_hints": false }"#,
         );
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
@@ -312,6 +321,7 @@ mod tests {
                 hover_delay_ms: 300,
                 terminal_shell: Some("/bin/bash".to_string()),
                 format_on_save: true,
+                inlay_hints: false,
             }
         );
         // null is the default.
@@ -388,6 +398,7 @@ mod tests {
             hover_delay_ms: 0,
             terminal_shell: Some("c".to_string()),
             format_on_save: true,
+            inlay_hints: false,
         };
         let json = updated("", settings.to_json(), false);
         assert_eq!(parse(&json), (settings, Vec::new()));

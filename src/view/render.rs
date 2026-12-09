@@ -84,6 +84,7 @@ impl WindowState {
         // --- text areas: the document + one per tab label --------------------
         for &(_, v) in &shown {
             self.update_line_numbers(v, self.views[v].cursor.line);
+            self.update_hint_overlay(v, &editors[self.views[v].doc]);
         }
         let (origin_x, origin_y) = self.text_origin();
         let bounds = TextBounds {
@@ -124,6 +125,22 @@ impl WindowState {
                 default_color: fg,
                 custom_glyphs: &[],
             });
+            // The inlay hints, in the gaps left for them.
+            if !view.hint_key.is_empty() {
+                areas.push(TextArea {
+                    buffer: &view.hint_buffer,
+                    left: ox,
+                    top: oy + view.hint_top,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: text_left as i32,
+                        right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                        ..doc_bounds
+                    },
+                    default_color: fg,
+                    custom_glyphs: &[],
+                });
+            }
             // Line numbers: left of the document, aligned row-for-row.
             areas.push(TextArea {
                 buffer: &view.line_number_buffer,
