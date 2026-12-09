@@ -5,6 +5,7 @@
 
 pub(crate) mod completion;
 pub(crate) mod doc;
+pub(crate) mod hover;
 pub(crate) mod layout;
 mod line_numbers;
 pub(crate) mod menu;
@@ -135,6 +136,8 @@ pub(crate) struct WindowState {
     /// The completion popup, when open, and its shaped text (see
     /// `view::completion`).
     pub(crate) completion: Option<completion::Completion>,
+    /// The hover popup, when open (see `view::hover`).
+    pub(crate) hover: Option<hover::Hover>,
     pub(crate) completion_buffer: Buffer,
     pub(crate) palette_labels: Vec<(Command, String)>,
     /// What the mouse is over in the menus: (menu-bar title, dropdown row).
@@ -161,6 +164,9 @@ pub(crate) struct WindowState {
     /// A one-line message shown in the status bar ahead of everything else:
     /// errors, confirmations, and the unsaved-changes prompt (Phase 5e).
     pub(crate) notice: Option<String>,
+    /// Whether that message is a question waiting for an answer (the
+    /// unsaved-changes prompt): the status bar then stands out.
+    pub(crate) notice_asks: bool,
 
     /// True while the left button is held after a single press in the
     /// document: mouse motion then extends the selection (drag select).
@@ -377,6 +383,7 @@ impl WindowState {
             palette: None,
             palette_buffer,
             completion: None,
+            hover: None,
             completion_buffer,
             palette_labels: Vec::new(),
             menu_hover: (None, None),
@@ -398,6 +405,7 @@ impl WindowState {
             last_click_count: 0,
             status_message: String::new(),
             status_buffer,
+            notice_asks: false,
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,

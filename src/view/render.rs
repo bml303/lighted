@@ -491,16 +491,28 @@ impl WindowState {
 
         // Status bar background (bottom strip) + top border. Behind the text
         // range: the status message rides the glyphon pass on top of it.
+        // While it asks a question (the unsaved-changes prompt) the bar is
+        // tinted with the theme's warning color, under a line of it.
         let h = self.height();
+        let asking = self.notice_asks && self.notice.is_some();
+        let (bar, line, line_h) = if asking {
+            let mut tint = rgba(self.theme.warning);
+            for (channel, base) in tint.iter_mut().zip(chrome).take(3) {
+                *channel = *channel * 0.3 + base * 0.7;
+            }
+            (tint, rgba(self.theme.warning), 2.0)
+        } else {
+            (chrome, separator, 1.0)
+        };
         push_rect(
             &mut vertices,
             0.0,
             h - STATUS_BAR_HEIGHT,
             w,
             STATUS_BAR_HEIGHT,
-            chrome,
+            bar,
         );
-        push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, 1.0, separator);
+        push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, line_h, line);
 
         // Everything above is drawn *behind* the text; everything below is
         // drawn *in front of* it (and, for the dropdown, above the text but
@@ -576,6 +588,15 @@ impl WindowState {
             {
                 push_rect(&mut vertices, ix + 1.0, *iy, iw - 2.0, *ih, tab_active);
             }
+        }
+
+        // Hover popup (when open): box and border.
+        if let Some((bx, by, bw, bh)) = self.hover_rect() {
+            push_rect(&mut vertices, bx, by, bw, bh, chrome);
+            push_rect(&mut vertices, bx, by, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
+            push_rect(&mut vertices, bx, by, 1.0, bh, separator);
+            push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
         }
 
         // Upload this frame's geometry + viewport uniforms.
@@ -675,17 +696,30 @@ impl WindowState {
             //    palette's rows — on top of the overlay's background.
             //    (prepare() rebuilds the glyph vertex list, so this second
             //    pass must follow the first render.)
+            let hover_text = self.hover_text();
             let overlay = match (self.dropdown_geometry(), self.palette_text_origin()) {
                 ((Some((bx, by, _, _)), _), _) => {
-                    Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0))
+                    Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0, bounds))
                 }
-                (_, Some((px, py))) => Some((&self.palette_buffer, px, py)),
-                // The completion popup shows only when neither is open.
+                (_, Some((px, py))) => Some((&self.palette_buffer, px, py, bounds)),
+                // The completion popup shows only when neither is open,
+                // the hover popup (cut off at its box: it scrolls) only
+                // when none of the three is.
                 _ => self
                     .completion_text_origin()
-                    .map(|(cx, cy)| (&self.completion_buffer, cx, cy)),
+                    .map(|(cx, cy)| (&self.completion_buffer, cx, cy, bounds))
+                    .or_else(|| {
+                        let ((hx, hy), (cx, cy, cw, ch)) = hover_text?;
+                        let clip = TextBounds {
+                            left: cx as i32,
+                            top: cy as i32,
+                            right: (cx + cw) as i32,
+                            bottom: (cy + ch) as i32,
+                        };
+                        Some((&self.hover.as_ref()?.buffer, hx, hy, clip))
+                    }),
             };
-            if let Some((buffer, left, top)) = overlay {
+            if let Some((buffer, left, top, bounds)) = overlay {
                 let mut overlay_areas = [TextArea {
                     buffer,
                     left,
@@ -854,9 +888,15 @@ impl WindowState {
             });
         if msg != self.status_message {
             self.status_message = msg;
+            // A question is set in bold.
+            let weight = if self.notice_asks && self.notice.is_some() {
+                glyphon::Weight::BOLD
+            } else {
+                glyphon::Weight::NORMAL
+            };
             self.status_buffer.set_text(
                 &self.status_message,
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(Family::Monospace).weight(weight),
                 Shaping::Advanced,
                 None,
             );

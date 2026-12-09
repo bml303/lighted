@@ -141,6 +141,8 @@ impl LspClient {
                         "completionItem": { "snippetSupport": false },
                         "contextSupport": true,
                     },
+                    "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "definition": { "linkSupport": true },
                 }
             },
         });
@@ -237,6 +239,35 @@ impl LspClient {
         )
     }
 
+    /// Ask what the server knows about the symbol at a position
+    /// (`character` in UTF-16 units). The answer arrives like a
+    /// completion's; `parse_hover` reads it.
+    pub fn hover(&mut self, uri: &str, line: usize, character: usize) -> Option<i64> {
+        self.position_request("textDocument/hover", uri, line, character)
+    }
+
+    /// Ask where the symbol at a position is defined. `parse_locations`
+    /// reads the answer.
+    pub fn definition(&mut self, uri: &str, line: usize, character: usize) -> Option<i64> {
+        self.position_request("textDocument/definition", uri, line, character)
+    }
+
+    fn position_request(
+        &mut self,
+        method: &str,
+        uri: &str,
+        line: usize,
+        character: usize,
+    ) -> Option<i64> {
+        self.send_request(
+            method,
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+            }),
+        )
+    }
+
     /// Send a request without waiting: returns its id, which the response
     /// (a message with that `id` and no `method`) will carry.
     fn send_request(&mut self, method: &str, params: Value) -> Option<i64> {
@@ -318,6 +349,117 @@ fn trace(direction: &str, msg: &Value) {
         let text: String = msg.to_string().chars().take(240).collect();
         eprintln!("lsp {direction} {text}");
     }
+}
+
+/// What a server says about a symbol: Markdown text, and which stretch of
+/// the document it is about, if the server said (start and end as line
+/// and UTF-16 character).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hover {
+    pub markdown: String,
+    pub range: Option<((usize, usize), (usize, usize))>,
+}
+
+/// A place in a file (`character` in UTF-16 units).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Location {
+    pub uri: String,
+    pub line: usize,
+    pub character: usize,
+}
+
+/// A `Position` object as (line, character).
+fn position(value: &Value) -> Option<(usize, usize)> {
+    Some((
+        value.get("line")?.as_u64()? as usize,
+        value.get("character")?.as_u64()? as usize,
+    ))
+}
+
+/// The hover text from the `result` of a `textDocument/hover` response,
+/// in any of the forms the protocol allows: a `MarkupContent`, a string, a
+/// `{ language, value }` code snippet, or a list of the latter two. `None`
+/// when the server has nothing to say.
+pub fn parse_hover(result: &Value) -> Option<Hover> {
+    fn part(value: &Value) -> Option<String> {
+        if let Some(text) = value.as_str() {
+            return Some(text.to_string());
+        }
+        let text = value.get("value")?.as_str()?;
+        Some(match value.get("language").and_then(Value::as_str) {
+            Some(language) => format!("```{language}\n{text}\n```"),
+            None => text.to_string(),
+        })
+    }
+    let contents = result.get("contents")?;
+    let markdown = match contents.as_array() {
+        Some(parts) => parts
+            .iter()
+            .filter_map(part)
+            .filter(|p| !p.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        None => part(contents)?,
+    };
+    let markdown = markdown.trim().to_string();
+    if markdown.is_empty() {
+        return None;
+    }
+    let range = result
+        .get("range")
+        .and_then(|range| Some((position(range.get("start")?)?, position(range.get("end")?)?)));
+    Some(Hover { markdown, range })
+}
+
+/// The places in the `result` of a `textDocument/definition` response: one
+/// `Location`, a list of them, or a list of `LocationLink`s.
+pub fn parse_locations(result: &Value) -> Vec<Location> {
+    fn one(value: &Value) -> Option<Location> {
+        let (uri, range) = match value.get("targetUri") {
+            Some(uri) => (
+                uri,
+                value
+                    .get("targetSelectionRange")
+                    .or_else(|| value.get("targetRange"))?,
+            ),
+            None => (value.get("uri")?, value.get("range")?),
+        };
+        let (line, character) = position(range.get("start")?)?;
+        Some(Location {
+            uri: uri.as_str()?.to_string(),
+            line,
+            character,
+        })
+    }
+    match result.as_array() {
+        Some(list) => list.iter().filter_map(one).collect(),
+        None => one(result).into_iter().collect(),
+    }
+}
+
+/// The file a `file://` URI names (the reverse of `path_to_uri`). `None`
+/// for other kinds of URI.
+pub fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let encoded = uri.strip_prefix("file://")?.as_bytes();
+    let hex = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
+    let mut bytes = Vec::with_capacity(encoded.len());
+    let mut i = 0;
+    while i < encoded.len() {
+        let escaped = (encoded[i] == b'%')
+            .then(|| Some(hex(*encoded.get(i + 1)?)? << 4 | hex(*encoded.get(i + 2)?)?))
+            .flatten();
+        match escaped {
+            Some(byte) => {
+                bytes.push(byte);
+                i += 3;
+            }
+            None => {
+                bytes.push(encoded[i]);
+                i += 1;
+            }
+        }
+    }
+    Some(std::path::PathBuf::from(String::from_utf8(bytes).ok()?))
 }
 
 /// The entries in the result of a `textDocument/completion` request: either
@@ -747,6 +889,144 @@ mod tests {
         assert!(item.new_text.starts_with("push"));
         // `pu` starts at column 6 of line 2.
         assert_eq!(item.edit_start, Some((2, 6)));
+    }
+
+    /// End to end against rust-analyzer: hover over a call and jump to
+    /// what it calls.
+    #[test]
+    #[ignore]
+    fn rust_analyzer_describes_and_finds_a_function() {
+        let dir = std::env::temp_dir().join(format!("lighted-navigate-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let file = dir.join("src/main.rs");
+        let text = "/// Twice `x`.\nfn double(x: u32) -> u32 {\n    x * 2\n}\n\n\
+                    fn main() {\n    let _ = double(4);\n}\n";
+        std::fs::write(&file, text).unwrap();
+        let uri = path_to_uri(&file);
+        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
+            .expect("rust-analyzer");
+        client.did_open(&uri, "rust", text);
+
+        // Ask (on `double` in line 6) until the server has loaded the
+        // project and gives a real answer.
+        let mut answer = |ask: &mut dyn FnMut(&mut LspClient) -> Option<i64>,
+                          done: &dyn Fn(&Value) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            while std::time::Instant::now() < deadline {
+                let id = ask(&mut client).unwrap();
+                let asked = std::time::Instant::now();
+                while asked.elapsed() < std::time::Duration::from_secs(5) {
+                    for msg in client.drain() {
+                        if msg["id"].as_i64() == Some(id) && done(&msg["result"]) {
+                            return msg["result"].clone();
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            Value::Null
+        };
+        let hover = answer(&mut |c| c.hover(&uri, 6, 14), &|r| parse_hover(r).is_some());
+        let places = answer(&mut |c| c.definition(&uri, 6, 14), &|r| {
+            !parse_locations(r).is_empty()
+        });
+        std::fs::remove_dir_all(&dir).ok();
+
+        let hover = parse_hover(&hover).expect("no hover");
+        eprintln!("{hover:?}");
+        assert!(hover.markdown.contains("fn double(x: u32) -> u32"));
+        assert!(hover.markdown.contains("Twice"));
+        assert_eq!(hover.range, Some(((6, 12), (6, 18))));
+        let places = parse_locations(&places);
+        eprintln!("{places:?}");
+        assert_eq!(
+            uri_to_path(&places[0].uri),
+            file.canonicalize().ok().or(Some(file))
+        );
+        assert_eq!((places[0].line, places[0].character), (1, 3));
+    }
+
+    #[test]
+    fn hover_text_is_read_from_every_form() {
+        let markup = json!({
+            "contents": { "kind": "markdown", "value": "```rust\nfn f()\n```\n\nDocs." },
+            "range": {
+                "start": { "line": 2, "character": 4 },
+                "end": { "line": 2, "character": 5 },
+            },
+        });
+        let hover = parse_hover(&markup).unwrap();
+        assert_eq!(hover.markdown, "```rust\nfn f()\n```\n\nDocs.");
+        assert_eq!(hover.range, Some(((2, 4), (2, 5))));
+
+        let string = parse_hover(&json!({ "contents": "plain" })).unwrap();
+        assert_eq!((string.markdown.as_str(), string.range), ("plain", None));
+
+        // A code snippet becomes a fenced block; list entries are joined.
+        let list = json!({ "contents": [{ "language": "c", "value": "int x" }, "", "An int."] });
+        assert_eq!(
+            parse_hover(&list).unwrap().markdown,
+            "```c\nint x\n```\n\nAn int."
+        );
+
+        // Nothing to say.
+        assert_eq!(parse_hover(&Value::Null), None);
+        assert_eq!(parse_hover(&json!({ "contents": "  " })), None);
+        assert_eq!(parse_hover(&json!({ "contents": [] })), None);
+    }
+
+    #[test]
+    fn definitions_are_read_from_every_form() {
+        let range = json!({
+            "start": { "line": 7, "character": 3 },
+            "end": { "line": 7, "character": 9 },
+        });
+        let location = json!({ "uri": "file:///a.rs", "range": range });
+        let expected = Location {
+            uri: "file:///a.rs".to_string(),
+            line: 7,
+            character: 3,
+        };
+        assert_eq!(parse_locations(&location), std::slice::from_ref(&expected));
+        assert_eq!(
+            parse_locations(&json!([location])),
+            std::slice::from_ref(&expected)
+        );
+        // A link names the whole definition and, more precisely, its name.
+        let whole = json!({
+            "start": { "line": 6, "character": 0 },
+            "end": { "line": 9, "character": 1 },
+        });
+        let link = json!([{
+            "targetUri": "file:///a.rs",
+            "targetRange": whole,
+            "targetSelectionRange": range,
+        }]);
+        assert_eq!(parse_locations(&link), [expected]);
+        assert!(parse_locations(&Value::Null).is_empty());
+        assert!(parse_locations(&json!([])).is_empty());
+    }
+
+    #[test]
+    fn a_uri_names_the_path_it_was_made_from() {
+        let path = std::path::Path::new("/tmp/with space/gr\u{f6}\u{df}e #1.rs");
+        let uri = path_to_uri(path);
+        assert_eq!(uri_to_path(&uri).as_deref(), Some(path));
+        assert_eq!(
+            uri_to_path("file:///a/b%2Bc.rs").as_deref(),
+            Some(std::path::Path::new("/a/b+c.rs"))
+        );
+        // Lowercase escapes, and a percent sign that is not one.
+        assert_eq!(
+            uri_to_path("file:///a%2fb%zz").as_deref(),
+            Some(std::path::Path::new("/a/b%zz"))
+        );
+        assert_eq!(uri_to_path("untitled:Untitled-1"), None);
     }
 
     #[test]

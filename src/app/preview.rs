@@ -4,9 +4,12 @@
 
 use crate::app::Application;
 use crate::editor::{Editor, PreviewOf};
+use std::collections::HashMap;
+
 use crate::highlight::Highlighter;
 use crate::language;
 use crate::markdown;
+use crate::theme::Theme;
 
 impl Application {
     /// Ctrl+Shift+V: open the preview of the active Markdown document in
@@ -88,25 +91,11 @@ impl Application {
                 continue;
             }
             let (revision, title) = (source.revision(), source.title());
-            let theme = &state.theme;
-            let highlighters = &mut self.preview_highlighters;
-            let lines = markdown::render(&source.lines().join("\n"), &mut |tag, code| {
-                // A code block is colored like a file of its language.
-                // (Highlighters are kept: building one compiles a query.)
-                let Some(path) = language::path_for_tag(tag) else {
-                    return Vec::new();
-                };
-                let highlighter = highlighters
-                    .entry(path)
-                    .or_insert_with_key(|path| Highlighter::new(Some(path), theme));
-                highlighter.reset(code);
-                (0..code.len())
-                    .map(|row| {
-                        let spans = highlighter.line(row);
-                        spans.iter().map(|s| (s.range.clone(), s.color)).collect()
-                    })
-                    .collect()
-            });
+            let lines = render_markdown(
+                &mut self.preview_highlighters,
+                &state.theme,
+                &source.lines().join("\n"),
+            );
 
             let editor = &mut self.editors[idx];
             let text: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
@@ -130,6 +119,32 @@ impl Application {
             }
         }
     }
+}
+
+/// Lay out Markdown `source` (see `markdown::render`), its code blocks
+/// colored like files of their languages. `highlighters` are kept between
+/// calls, by the file name standing for the language: building one
+/// compiles a query.
+pub(crate) fn render_markdown(
+    highlighters: &mut HashMap<String, Highlighter>,
+    theme: &Theme,
+    source: &str,
+) -> Vec<markdown::Line> {
+    markdown::render(source, &mut |tag, code| {
+        let Some(path) = language::path_for_tag(tag) else {
+            return Vec::new();
+        };
+        let highlighter = highlighters
+            .entry(path)
+            .or_insert_with_key(|path| Highlighter::new(Some(path), theme));
+        highlighter.reset(code);
+        (0..code.len())
+            .map(|row| {
+                let spans = highlighter.line(row);
+                spans.iter().map(|s| (s.range.clone(), s.color)).collect()
+            })
+            .collect()
+    })
 }
 
 /// The id of the document `editor` is a preview of.

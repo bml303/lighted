@@ -70,11 +70,16 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
 **File shortcuts:**
-- **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree
+- **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree. Moving on from another folder closes all tabs first (they belong to the project being left), after asking about unsaved changes.
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
 
 **Completion** (in files whose language server is running, see *Languages*):
 - Suggestions appear as you type a word, or after a trigger character such as `.` or `::`; **Ctrl+Space** asks for them explicitly. **↑/↓** select, **Enter** or **Tab** insert, **Esc** closes; clicking an entry inserts it. Typing on narrows the list.
+
+**Hover and go to definition** (same condition):
+- Rest the mouse on a name for half a second and a popup shows what the language server knows about it: its type or signature and its documentation. **Ctrl+I** shows it for the name at the cursor. The popup stays while the mouse is on the name or on the popup; the wheel scrolls it when the text is long. Moving away, typing or clicking closes it.
+- **F12** or **Ctrl+click** goes to where the name at the cursor is defined, opening the file if need be (also files outside the project, such as the standard library). **Alt+-** goes back to where the jump started; up to 50 jumps are remembered.
+- Only the active document is open in the language server, so both work in the focused pane only. Where a name has several definitions, the first one is taken.
 
 **Go to file:**
 - **Ctrl+P** — list the project's files: type to filter (fuzzy; `vmod` finds `src/view/mod.rs`, and a `/` in the query matches across directories), **↑/↓** to select, **Enter** to open, **Esc** to close. The project is the git repository the file tree's folder belongs to — tracked files plus untracked ones that are not ignored — or, outside a repository, the folder itself without hidden and build directories.
@@ -100,7 +105,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -123,7 +128,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Colors (16, 256 and true color), bold, italic and full-screen programs (`vim`, `htop`, `less`) work. Not yet: selecting and copying text, mouse support inside programs, more than one terminal.
 
 **Word wrap:**
-- **Alt+Z** turns word wrap off and on for all documents (on by default). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
+- **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
 
 **Markdown preview:**
 - **Ctrl+Shift+V** in a Markdown file opens its preview in the pane to the right (a new pane, if there is none); again closes it. The preview follows the source as you type.
@@ -134,7 +139,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Find / Replace / Find in Files…
-- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%.
+- **Go** — Go to File… / Go to Definition / Go Back / Show Hover / Next Tab / Previous Tab
+- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions, together with word wrap, in `~/.config/lighted/settings.json` (or the path in `$LIGHTED_SETTINGS`).
 - **Esc** — close an open menu
 
 **File tree shortcuts:**
@@ -160,12 +166,14 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
+  - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
-  - `language.rs` — starting the language server and keeping it in sync.
+  - `language.rs` — starting the language server and keeping it in sync. There is one server per kind of server and workspace (the nearest folder with a `Cargo.toml`, `package.json` …), so files of two projects each get answers about their own.
+  - `settings.rs` — what is remembered between sessions (zoom, word wrap).
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
   - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
@@ -173,7 +181,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
-  - `menu.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `menu.rs`, `hover.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -245,7 +253,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Requests *from* the server get an empty answer, so a server waiting on one doesn't stall.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
-- Next LSP steps: completion, hover, go-to-definition (all follow the same request/response pattern already in place for `initialize`).
+- Hover and go to definition are two more questions of the same kind (`textDocument/hover`, `textDocument/definition`). The event loop normally sleeps until something happens; while the mouse rests on text it is told to wake up half a second later (`ControlFlow::WaitUntil`), and asks then. The hover text is Markdown and goes through the preview's renderer, so its code blocks are highlighted.
 
 **Git integration** (`git.rs` + `view/`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
@@ -345,8 +353,10 @@ Phase 3 is delivered in sub-phases:
   pane next to the source.
 - ~~**Phase 8d — terminal**~~ ✅ done: a shell in a panel below the
   documents.
-- **Next:** LSP hover and go-to-definition, embedded languages (injections), multiple
-  cursors, settings.
+- ~~**Phase 8e — hover and go to definition**~~ ✅ done: what a name
+  is, where it is defined, and back.
+- **Next:** embedded languages (injections), multiple cursors, settings;
+  more from the language server (find references, rename, signature help).
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 

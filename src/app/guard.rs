@@ -12,6 +12,7 @@ impl Application {
     pub(crate) fn notify(&mut self, message: String) {
         if let Some(state) = self.window_state.as_mut() {
             state.notice = Some(message);
+            state.notice_asks = false;
             state.window.request_redraw();
         }
     }
@@ -21,20 +22,29 @@ impl Application {
     pub(crate) fn ask(&mut self, action: PendingAction, what: String) {
         self.prompt = Some(action);
         self.notify(format!("{what} —  S: save   D: discard   Esc: cancel"));
+        if let Some(state) = self.window_state.as_mut() {
+            state.notice_asks = true;
+        }
     }
 
     /// Quit — unless documents have unsaved changes, in which case ask.
     pub(crate) fn request_quit(&mut self) {
+        self.perform_unless_unsaved(PendingAction::Quit);
+    }
+
+    /// Carry out `action`, which loses every document's unsaved changes —
+    /// or, if there are any, ask first.
+    pub(crate) fn perform_unless_unsaved(&mut self, action: PendingAction) {
         let dirty: Vec<&Editor> = self.editors.iter().filter(|e| e.dirty).collect();
         let what = match dirty.as_slice() {
             [] => {
-                self.should_quit = true;
+                self.perform(action);
                 return;
             }
             [one] => format!("{} has unsaved changes", one.title()),
             many => format!("{} documents have unsaved changes", many.len()),
         };
-        self.ask(PendingAction::Quit, what);
+        self.ask(action, what);
     }
 
     /// Keys while the unsaved-changes prompt is up. The prompt is modal:
@@ -77,6 +87,12 @@ impl Application {
     pub(crate) fn perform(&mut self, action: PendingAction) {
         match action {
             PendingAction::Quit => self.should_quit = true,
+            PendingAction::OpenFolder => {
+                if let Some(path) = self.next_folder.take() {
+                    self.close_all_tabs();
+                    self.show_folder(path);
+                }
+            }
             PendingAction::CloseTab(id) => {
                 let doc = self.editors.iter().position(|e| e.id == id);
                 if let Some(view) = doc.and_then(|doc| self.view_of(doc)) {
@@ -98,7 +114,7 @@ impl Application {
             .enumerate()
             .filter(|(_, e)| match action {
                 PendingAction::CloseTab(id) => e.id == id,
-                PendingAction::Quit => e.dirty,
+                PendingAction::Quit | PendingAction::OpenFolder => e.dirty,
             })
             .map(|(i, _)| i)
             .collect();

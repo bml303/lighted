@@ -102,7 +102,7 @@ impl Application {
     /// Select `start..end` on `line` of the active document and scroll it
     /// into view, a third of the way down. Out-of-range positions (the file
     /// changed since it was searched) are clamped.
-    fn select_in_active(&mut self, line: usize, start: usize, end: usize) {
+    pub(crate) fn select_in_active(&mut self, line: usize, start: usize, end: usize) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };

@@ -44,6 +44,17 @@ pub(crate) const MENUS: &[MenuDef] = &[
         ],
     },
     MenuDef {
+        title: "Go",
+        items: &[
+            Command::FindFile,
+            Command::GotoDefinition,
+            Command::GoBack,
+            Command::ShowHover,
+            Command::NextTab,
+            Command::PrevTab,
+        ],
+    },
+    MenuDef {
         title: "View",
         items: &[
             Command::ShowPalette,
