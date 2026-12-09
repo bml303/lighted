@@ -207,7 +207,6 @@ impl Application {
                 // (Asked for by another name, but the one in use already.)
                 Some(theme) if theme.name == state.theme.name => {}
                 Some(theme) => {
-                    eprintln!("lighted: theme '{}'", theme.name);
                     self.theme = theme.clone();
                     state.theme = theme;
                     restyle = true;

@@ -44,6 +44,15 @@ lighted --help             # the options, the config files, the environment
 lighted --version
 ```
 
+**What it needs to run** (Linux, x86_64 or aarch64):
+- a graphical session: Wayland, or X11;
+- a GPU driver: Vulkan, or OpenGL through EGL (Mesa's software renderers will do);
+- at least one font, preferably a monospace one;
+- of the system's libraries only the C library is linked; `libwayland-client` or `libX11`/`libxcb`, `libxkbcommon` and `libvulkan` or `libEGL` are loaded when the window opens — a desktop has them;
+- for the file dialogs, the desktop's portal (`xdg-desktop-portal`), which GNOME and KDE bring along.
+
+Everything else is optional and missed quietly: `git` (no change markers, no source control), the language servers (no diagnostics or completion for that language), a login shell other than `/bin/sh` for the terminal. Nothing needs to be installed beside the binary, and nothing needs to exist in the home directory: the config folder is made when something is first saved there.
+
 A file that does not exist yet opens empty and is made by saving. One that cannot be read as text (no permission, not UTF-8) is not opened: a read-only tab says why. If the window cannot be made — no graphical session, no GPU driver — it says so in a line and exits with status 1; an argument it does not understand is status 2.
 
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).

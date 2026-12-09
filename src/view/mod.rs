@@ -276,6 +276,12 @@ impl WindowState {
 
         // --- glyphon text pipeline -------------------------------------------
         let mut font_system = FontSystem::new();
+        // (Shaping any text without a single font would be a panic.)
+        if font_system.db().is_empty() {
+            return Err("no fonts found on this system: install one \
+                        (a monospace font, such as DejaVu Sans Mono)"
+                .to_string());
+        }
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
