@@ -2,6 +2,8 @@
 
 A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clone?" experiment, made real.
 
+![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
+
 **Current state: Phase 6c.** The editor core, tree-sitter highlighting, tabs, file tree, LSP diagnostics, git integration and Zed theme support are in place (Phases 1–4); Phase 5 is about daily-driver basics, so far: system clipboard, mouse drag selection, line numbers, indentation, find and replace, Open / Save As dialogs, and an unsaved-changes guard.
 
 ## The stack
