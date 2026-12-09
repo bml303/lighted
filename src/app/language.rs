@@ -169,7 +169,10 @@ impl Application {
                 (Some(_), None) => {
                     let _ = self.completion_response(&server, &msg)
                         || self.hover_response(&server, &msg)
-                        || self.definition_response(&server, &msg);
+                        || self.definition_response(&server, &msg)
+                        || self.references_response(&server, &msg)
+                        || self.rename_response(&server, &msg)
+                        || self.signature_response(&server, &msg);
                     continue;
                 }
                 _ => {}

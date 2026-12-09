@@ -58,6 +58,9 @@ pub struct LspClient {
     /// Characters after which the server wants to be asked for completions
     /// (`.`, `:` …), besides letters.
     completion_triggers: Vec<String>,
+    /// Characters after which the server wants to be asked which
+    /// parameter of a call is being typed (`(`, `,`).
+    signature_triggers: Vec<String>,
 }
 
 /// One entry of a completion list.
@@ -120,6 +123,7 @@ impl LspClient {
             next_id: 1,
             incremental_sync: false,
             completion_triggers: Vec::new(),
+            signature_triggers: Vec::new(),
         };
         client.initialize(root_uri).ok()?;
         Some(client)
@@ -143,6 +147,16 @@ impl LspClient {
                     },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
+                    "references": {},
+                    "rename": { "prepareSupport": false },
+                    "signatureHelp": {
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "parameterInformation": { "labelOffsetSupport": true },
+                            "activeParameterSupport": true,
+                        },
+                        "contextSupport": false,
+                    },
                 }
             },
         });
@@ -155,6 +169,13 @@ impl LspClient {
                 .flatten()
                 .filter_map(|c| c.as_str().map(String::from))
                 .collect();
+        let signatures = &result["capabilities"]["signatureHelpProvider"];
+        self.signature_triggers = ["triggerCharacters", "retriggerCharacters"]
+            .iter()
+            .filter_map(|key| signatures[key].as_array())
+            .flatten()
+            .filter_map(|c| c.as_str().map(String::from))
+            .collect();
         self.notify("initialized", json!({})).ok();
         Ok(())
     }
@@ -250,6 +271,51 @@ impl LspClient {
     /// reads the answer.
     pub fn definition(&mut self, uri: &str, line: usize, character: usize) -> Option<i64> {
         self.position_request("textDocument/definition", uri, line, character)
+    }
+
+    /// Ask where the symbol at a position is used, its definition
+    /// included. `parse_locations` reads the answer.
+    pub fn references(&mut self, uri: &str, line: usize, character: usize) -> Option<i64> {
+        self.send_request(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+                "context": { "includeDeclaration": true },
+            }),
+        )
+    }
+
+    /// Ask what has to change for the symbol at a position to be called
+    /// `new_name`. `parse_workspace_edit` reads the answer.
+    pub fn rename(
+        &mut self,
+        uri: &str,
+        line: usize,
+        character: usize,
+        new_name: &str,
+    ) -> Option<i64> {
+        self.send_request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+                "newName": new_name,
+            }),
+        )
+    }
+
+    /// Ask which call a position is in the arguments of, and which
+    /// parameter is being typed. `parse_signature_help` reads the answer.
+    pub fn signature_help(&mut self, uri: &str, line: usize, character: usize) -> Option<i64> {
+        self.position_request("textDocument/signatureHelp", uri, line, character)
+    }
+
+    /// Does typing `c` call for signature help, by the server's own list?
+    pub fn is_signature_trigger(&self, c: char) -> bool {
+        let mut buf = [0u8; 4];
+        let c: &str = c.encode_utf8(&mut buf);
+        self.signature_triggers.iter().any(|t| t == c)
     }
 
     fn position_request(
@@ -360,12 +426,34 @@ pub struct Hover {
     pub range: Option<((usize, usize), (usize, usize))>,
 }
 
-/// A place in a file (`character` in UTF-16 units).
+/// A place in a file (`character` in UTF-16 units), and where the
+/// stretch of text that starts there ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Location {
     pub uri: String,
     pub line: usize,
     pub character: usize,
+    pub end: (usize, usize),
+}
+
+/// One change to a file: the text from `start` to `end` (each a line and
+/// a UTF-16 character) becomes `new_text`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextEdit {
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub new_text: String,
+}
+
+/// The call the cursor is in the arguments of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Signature {
+    /// The whole signature, as the server writes it.
+    pub label: String,
+    /// The byte range of `label` naming the parameter being typed.
+    pub parameter: Option<std::ops::Range<usize>>,
+    /// What the server says about the function (Markdown).
+    pub documentation: Option<String>,
 }
 
 /// A `Position` object as (line, character).
@@ -429,12 +517,116 @@ pub fn parse_locations(result: &Value) -> Vec<Location> {
             uri: uri.as_str()?.to_string(),
             line,
             character,
+            end: range
+                .get("end")
+                .and_then(position)
+                .unwrap_or((line, character)),
         })
     }
     match result.as_array() {
         Some(list) => list.iter().filter_map(one).collect(),
         None => one(result).into_iter().collect(),
     }
+}
+
+/// The changes in the `result` of a `textDocument/rename` response, file
+/// by file (as URIs): a `WorkspaceEdit`, with its changes either as a map
+/// `changes` or as a list `documentChanges`. (Creating, renaming and
+/// deleting files, which the latter may also ask for, is left out.)
+pub fn parse_workspace_edit(result: &Value) -> Vec<(String, Vec<TextEdit>)> {
+    fn edits(list: &Value) -> Vec<TextEdit> {
+        let one = |edit: &Value| {
+            let range = edit.get("range")?;
+            Some(TextEdit {
+                start: position(range.get("start")?)?,
+                end: position(range.get("end")?)?,
+                new_text: edit.get("newText")?.as_str()?.to_string(),
+            })
+        };
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(one)
+            .collect()
+    }
+    let mut files: Vec<(String, Vec<TextEdit>)> = Vec::new();
+    let mut add = |uri: &str, more: Vec<TextEdit>| {
+        if more.is_empty() {
+            return;
+        }
+        match files.iter_mut().find(|(known, _)| known == uri) {
+            Some((_, list)) => list.extend(more),
+            None => files.push((uri.to_string(), more)),
+        }
+    };
+    if let Some(changes) = result.get("changes").and_then(Value::as_object) {
+        for (uri, list) in changes {
+            add(uri, edits(list));
+        }
+    }
+    for change in result
+        .get("documentChanges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(uri) = change["textDocument"]["uri"].as_str() {
+            add(uri, edits(&change["edits"]));
+        }
+    }
+    files
+}
+
+/// The signature in the `result` of a `textDocument/signatureHelp`
+/// response: the active one of those the server lists, with the parameter
+/// being typed. `None` when the position is in no call.
+pub fn parse_signature_help(result: &Value) -> Option<Signature> {
+    let signatures = result.get("signatures")?.as_array()?;
+    let index = result["activeSignature"].as_u64().unwrap_or(0) as usize;
+    let signature = signatures.get(index).or_else(|| signatures.first())?;
+    let label = signature.get("label")?.as_str()?.to_string();
+    // The parameter is named by the signature itself or, failing that,
+    // for all signatures at once.
+    let active = signature
+        .get("activeParameter")
+        .and_then(Value::as_u64)
+        .or_else(|| result["activeParameter"].as_u64())
+        .unwrap_or(0) as usize;
+    // Its label is a part of the signature's: given as that text, or as
+    // where it starts and ends in UTF-16 units.
+    let utf16_to_byte = |offset: usize| {
+        let mut units = 0;
+        for (byte, c) in label.char_indices() {
+            if units >= offset {
+                return byte;
+            }
+            units += c.len_utf16();
+        }
+        label.len()
+    };
+    let parameter = signature["parameters"]
+        .as_array()
+        .and_then(|parameters| parameters.get(active))
+        .and_then(|parameter| {
+            let name = parameter.get("label")?;
+            if let Some(text) = name.as_str() {
+                let start = label.find(text)?;
+                return Some(start..start + text.len());
+            }
+            let start = utf16_to_byte(name.get(0)?.as_u64()? as usize);
+            let end = utf16_to_byte(name.get(1)?.as_u64()? as usize);
+            (start < end).then_some(start..end)
+        });
+    let documentation = match &signature["documentation"] {
+        Value::String(text) => Some(text.clone()),
+        other => other["value"].as_str().map(String::from),
+    }
+    .filter(|text| !text.trim().is_empty());
+    Some(Signature {
+        label,
+        parameter,
+        documentation,
+    })
 }
 
 /// The file a `file://` URI names (the reverse of `path_to_uri`). `None`
@@ -935,6 +1127,16 @@ mod tests {
         let places = answer(&mut |c| c.definition(&uri, 6, 14), &|r| {
             !parse_locations(r).is_empty()
         });
+        let uses = answer(&mut |c| c.references(&uri, 6, 14), &|r| {
+            !parse_locations(r).is_empty()
+        });
+        let rename = answer(&mut |c| c.rename(&uri, 6, 14, "twice"), &|r| {
+            !parse_workspace_edit(r).is_empty()
+        });
+        let signature = answer(&mut |c| c.signature_help(&uri, 6, 19), &|r| {
+            parse_signature_help(r).is_some()
+        });
+        assert!(client.is_signature_trigger('('));
         std::fs::remove_dir_all(&dir).ok();
 
         let hover = parse_hover(&hover).expect("no hover");
@@ -949,6 +1151,30 @@ mod tests {
             file.canonicalize().ok().or(Some(file))
         );
         assert_eq!((places[0].line, places[0].character), (1, 3));
+
+        let mut uses: Vec<_> = parse_locations(&uses)
+            .iter()
+            .map(|place| (place.line, place.character, place.end))
+            .collect();
+        uses.sort();
+        assert_eq!(uses, [(1, 3, (1, 9)), (6, 12, (6, 18))]);
+        let rename = parse_workspace_edit(&rename);
+        eprintln!("{rename:?}");
+        assert_eq!(rename.len(), 1);
+        assert_eq!(rename[0].0, places[0].uri);
+        let mut edits = rename[0].1.clone();
+        edits.sort_by_key(|edit| edit.start);
+        let edit = |line, from, to| TextEdit {
+            start: (line, from),
+            end: (line, to),
+            new_text: "twice".to_string(),
+        };
+        assert_eq!(edits, [edit(1, 3, 9), edit(6, 12, 18)]);
+        let signature = parse_signature_help(&signature).expect("no signature");
+        eprintln!("{signature:?}");
+        assert_eq!(signature.label, "fn double(x: u32) -> u32");
+        assert_eq!(signature.parameter, Some(10..16));
+        assert!(signature.documentation.unwrap().contains("Twice"));
     }
 
     #[test]
@@ -981,6 +1207,70 @@ mod tests {
     }
 
     #[test]
+    fn workspace_edits_are_read_from_both_forms() {
+        let edit = json!({
+            "range": {
+                "start": { "line": 1, "character": 4 },
+                "end": { "line": 1, "character": 7 },
+            },
+            "newText": "bar",
+        });
+        let expected = vec![(
+            "file:///a.rs".to_string(),
+            vec![TextEdit {
+                start: (1, 4),
+                end: (1, 7),
+                new_text: "bar".to_string(),
+            }],
+        )];
+        let map = json!({ "changes": { "file:///a.rs": [edit] } });
+        assert_eq!(parse_workspace_edit(&map), expected);
+        let list = json!({ "documentChanges": [
+            { "textDocument": { "uri": "file:///a.rs", "version": 3 }, "edits": [edit] },
+            { "kind": "rename", "oldUri": "file:///a.rs", "newUri": "file:///b.rs" },
+        ] });
+        assert_eq!(parse_workspace_edit(&list), expected);
+        assert_eq!(parse_workspace_edit(&Value::Null), vec![]);
+    }
+
+    #[test]
+    fn the_active_signature_and_parameter_are_found() {
+        // Parameters as offsets (UTF-16) into the label.
+        let help = json!({
+            "signatures": [{
+                "label": "fn größe(a: i32, b: &str) -> u32",
+                "documentation": { "kind": "markdown", "value": "Measures." },
+                "parameters": [{ "label": [9, 15] }, { "label": [17, 24] }],
+                "activeParameter": 1,
+            }],
+            "activeSignature": 0,
+            "activeParameter": 0,
+        });
+        let signature = parse_signature_help(&help).unwrap();
+        let range = signature.parameter.clone().unwrap();
+        assert_eq!(&signature.label[range], "b: &str");
+        assert_eq!(signature.documentation.as_deref(), Some("Measures."));
+        // Parameters as text, the active one named for all signatures.
+        let help = json!({
+            "signatures": [
+                { "label": "f()" },
+                { "label": "f(x, y)", "parameters": [{ "label": "x" }, { "label": "y" }] },
+            ],
+            "activeSignature": 1,
+            "activeParameter": 1,
+        });
+        let signature = parse_signature_help(&help).unwrap();
+        assert_eq!(signature.label, "f(x, y)");
+        assert_eq!(signature.parameter, Some(5..6));
+        assert_eq!(signature.documentation, None);
+        // More arguments than parameters, or no call at all.
+        let help = json!({ "signatures": [{ "label": "f()" }], "activeParameter": 2 });
+        assert_eq!(parse_signature_help(&help).unwrap().parameter, None);
+        assert_eq!(parse_signature_help(&Value::Null), None);
+        assert_eq!(parse_signature_help(&json!({ "signatures": [] })), None);
+    }
+
+    #[test]
     fn definitions_are_read_from_every_form() {
         let range = json!({
             "start": { "line": 7, "character": 3 },
@@ -991,6 +1281,7 @@ mod tests {
             uri: "file:///a.rs".to_string(),
             line: 7,
             character: 3,
+            end: (7, 9),
         };
         assert_eq!(parse_locations(&location), std::slice::from_ref(&expected));
         assert_eq!(

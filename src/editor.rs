@@ -1251,6 +1251,29 @@ impl Editor {
         ranges.len()
     }
 
+    /// Replace each `(start, end)` range with its text, as a single undo
+    /// step. The ranges are positions in the text as it is now, in any
+    /// order, and must not overlap. The cursor stays with the text it is
+    /// in. Returns the number of ranges.
+    pub fn apply_edits(&mut self, edits: &[(Pos, Pos, String)]) -> usize {
+        if edits.is_empty() {
+            return 0;
+        }
+        let mut order: Vec<&(Pos, Pos, String)> = edits.iter().collect();
+        // Back to front, so earlier ranges keep their positions.
+        order.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+        self.push_undo(None);
+        // The cursor follows the edits the way extra cursors do.
+        self.extras = vec![(self.cursor, self.anchor)];
+        for (start, end, text) in order {
+            self.splice(*start, *end, text);
+        }
+        if let Some(cursor) = self.extras.pop() {
+            (self.cursor, self.anchor) = cursor;
+        }
+        edits.len()
+    }
+
     // --- indentation ---------------------------------------------------------
 
     /// One indentation level for this document: a tab if the file already
@@ -1838,6 +1861,36 @@ mod tests {
         assert_eq!((e.cursor.line, e.cursor.index), (1, 3));
         assert!(e.undo());
         assert_eq!(e.lines(), &["foo bar foo", "xfoo"]);
+    }
+
+    #[test]
+    fn edits_in_any_order_are_one_undo_step_and_the_cursor_follows() {
+        let mut e = Editor::new_empty();
+        e.paste("let foo = 1;\nfoo + foo\nend");
+        e.cursor = Cursor::new(1, 9); // after the last `foo`
+        e.anchor = e.cursor;
+        let edit = |line, start, end, text: &str| {
+            (Pos::new(line, start), Pos::new(line, end), text.to_string())
+        };
+        let n = e.apply_edits(&[
+            edit(1, 6, 9, "number"),
+            edit(0, 4, 7, "number"),
+            edit(1, 0, 3, "number"),
+        ]);
+        assert_eq!(n, 3);
+        assert_eq!(e.lines(), &["let number = 1;", "number + number", "end"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 15));
+        assert!(!e.has_selection());
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["let foo = 1;", "foo + foo", "end"]);
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 9));
+        // A range over a line break, replaced by several lines.
+        e.apply_edits(&[(Pos::new(0, 12), Pos::new(1, 0), "\n\n// sum\n".to_string())]);
+        assert_eq!(
+            e.lines(),
+            &["let foo = 1;", "", "// sum", "foo + foo", "end"]
+        );
+        assert_eq!(e.apply_edits(&[]), 0);
     }
 
     #[test]

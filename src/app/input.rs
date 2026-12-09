@@ -16,6 +16,22 @@ impl Application {
         if key_event.state != ElementState::Pressed {
             return;
         }
+        // A signature popup stays while typing goes on in its call: the
+        // key, once it reached the document, asks for it anew (see
+        // `signature_after_key`). Anything else the key does ends it.
+        self.signature_asked = false;
+        self.route_key(key_event);
+        if !self.signature_asked
+            && self
+                .window_state
+                .as_ref()
+                .is_some_and(|s| s.signature_open())
+        {
+            self.close_hover();
+        }
+    }
+
+    fn route_key(&mut self, key_event: KeyEvent) {
         // The unsaved-changes prompt is modal: it sees every key first.
         if self.prompt_key(&key_event) {
             return;
@@ -32,12 +48,18 @@ impl Application {
             return;
         };
         // Typing ends the hover popup; holding a modifier (on the way to
-        // Ctrl+click, say) does not.
+        // Ctrl+click, say) does not. (A signature is `on_key`'s business.)
         use KeyCode::{AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight};
-        if !matches!(
-            key_code,
-            AltLeft | AltRight | ControlLeft | ControlRight | ShiftLeft | ShiftRight
-        ) {
+        let signature = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.signature_open());
+        if !signature
+            && !matches!(
+                key_code,
+                AltLeft | AltRight | ControlLeft | ControlRight | ShiftLeft | ShiftRight
+            )
+        {
             self.close_hover();
         }
         // Any key press dismisses a status-bar notice.
@@ -152,6 +174,8 @@ impl Application {
         // Then see whether the key calls for completions (the server must
         // know the new text first).
         self.completion_after_key(key_code, typed.as_deref());
+        // And whether it is typed among the arguments of a call.
+        self.signature_after_key(key_code, typed.as_deref());
     }
 
     pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
@@ -455,6 +479,7 @@ impl Application {
                     | Command::Replace
                     | Command::ReplaceAll
                     | Command::Complete
+                    | Command::RenameSymbol
                     | Command::DeleteWordLeft
                     | Command::MoveLineUp
                     | Command::MoveLineDown
@@ -507,6 +532,9 @@ impl Application {
             Command::ShowHover => self.hover_at_cursor(),
             Command::GotoDefinition => self.goto_definition(),
             Command::GoBack => self.go_back(),
+            Command::FindReferences => self.find_references(),
+            Command::RenameSymbol => self.rename_symbol(),
+            Command::SignatureHelp => self.request_signature(true),
             Command::OpenKeymap => self.open_keymap_file(),
             Command::OpenSettings => self.open_settings_file(),
             Command::ZoomIn => self.zoom(Some(1.0)),

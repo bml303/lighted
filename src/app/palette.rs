@@ -15,7 +15,7 @@ use crate::view::palette::{PaletteChoice, PaletteMode};
 
 /// The project the window is showing: the one the file tree's folder
 /// belongs to (see `project::project_root`).
-fn project_root_of(state: &WindowState) -> std::path::PathBuf {
+pub(super) fn project_root_of(state: &WindowState) -> std::path::PathBuf {
     let dir = state
         .sidebar_root
         .clone()
@@ -145,9 +145,11 @@ impl Application {
                 start,
                 end,
             } if path.is_file() => {
+                self.remember_place(); // "go back" returns from the jump
                 self.open_file(path);
                 self.select_in_active(line, start, end);
             }
+            PaletteChoice::Rename(name) => self.rename_to(name),
             PaletteChoice::File(path) | PaletteChoice::Location { path, .. } => {
                 self.notify(format!("{} no longer exists", path.display()));
             }

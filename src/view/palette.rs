@@ -41,6 +41,24 @@ pub(crate) enum PaletteMode {
         files: Vec<SearchFile>,
         hits: Vec<Hit>,
     },
+    /// The places a symbol is used (see `app::symbols`); the query
+    /// narrows them down.
+    References { places: Vec<Place> },
+    /// Asking for the new name of the symbol called `from`: the query is
+    /// that name, and there is nothing to list.
+    Rename { from: String },
+}
+
+/// A stretch of a line of a file.
+pub(crate) struct Place {
+    pub(crate) path: std::path::PathBuf,
+    /// The path as the list shows it (relative to the project).
+    pub(crate) shown: String,
+    /// 0-based line number, the line's text, and the byte range in it.
+    pub(crate) line: usize,
+    pub(crate) text: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// The entry the user picked.
@@ -54,6 +72,8 @@ pub(crate) enum PaletteChoice {
         start: usize,
         end: usize,
     },
+    /// The new name typed for a symbol.
+    Rename(String),
 }
 
 /// The palette while it is open.
@@ -137,6 +157,18 @@ impl WindowState {
                 *hits = search(&palette.query, files, SEARCH_HIT_LIMIT);
                 (0..hits.len()).collect()
             }
+            PaletteMode::References { places } => {
+                let query = palette.query.to_lowercase();
+                (0..places.len())
+                    .filter(|i| {
+                        let place = &places[*i];
+                        query.is_empty()
+                            || place.shown.to_lowercase().contains(&query)
+                            || place.text.to_lowercase().contains(&query)
+                    })
+                    .collect()
+            }
+            PaletteMode::Rename { .. } => Vec::new(),
         };
         palette.selected = 0;
         palette.top = 0;
@@ -174,6 +206,11 @@ impl WindowState {
     /// The highlighted entry, if the list isn't empty.
     pub(crate) fn palette_selected(&self) -> Option<PaletteChoice> {
         let palette = self.palette.as_ref()?;
+        if let PaletteMode::Rename { from } = &palette.mode {
+            let name = palette.query.trim();
+            return (!name.is_empty() && name != from)
+                .then(|| PaletteChoice::Rename(name.to_string()));
+        }
         let index = *palette.matches.get(palette.selected)?;
         Some(match &palette.mode {
             PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
@@ -187,6 +224,16 @@ impl WindowState {
                     end: hit.end,
                 }
             }
+            PaletteMode::References { places } => {
+                let place = places.get(index)?;
+                PaletteChoice::Location {
+                    path: place.path.clone(),
+                    line: place.line,
+                    start: place.start,
+                    end: place.end,
+                }
+            }
+            PaletteMode::Rename { .. } => return None,
         })
     }
 
@@ -205,8 +252,8 @@ impl WindowState {
         // How many characters fit in a row (the palette font is the
         // document's monospace font at another size).
         let width = match palette.mode {
-            PaletteMode::Commands => PALETTE_WIDTH,
-            PaletteMode::Files { .. } | PaletteMode::Search { .. } => FILE_PALETTE_WIDTH,
+            PaletteMode::Commands | PaletteMode::Rename { .. } => PALETTE_WIDTH,
+            _ => FILE_PALETTE_WIDTH,
         };
         let width = width.min(window_width - 40.0).max(100.0);
         let char_width = self.char_width * MENU_FONT / self.font_size;
@@ -224,6 +271,9 @@ impl WindowState {
                 };
                 text.push_str(&format!("    {}{more} lines", hits.len()));
             }
+            PaletteMode::References { places } => {
+                text.push_str(&format!("    used in {} places", places.len()));
+            }
             _ => {}
         }
         if palette.matches.is_empty() {
@@ -233,6 +283,8 @@ impl WindowState {
                 PaletteMode::Files { .. } => "\n  no matching files",
                 PaletteMode::Search { .. } if empty_query => "\n  type to search the project",
                 PaletteMode::Search { .. } => "\n  no matching lines",
+                PaletteMode::References { .. } => "\n  no matching places",
+                PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
             });
         }
         for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
@@ -255,6 +307,17 @@ impl WindowState {
                         columns,
                     ));
                 }
+                PaletteMode::References { places } => {
+                    let place = &places[*index];
+                    text.push_str(&fit_hit(
+                        &place.shown,
+                        place.line + 1,
+                        &place.text,
+                        place.start..place.end,
+                        columns,
+                    ));
+                }
+                PaletteMode::Rename { .. } => {}
             }
         }
         let mut buffer = Buffer::new(
@@ -280,8 +343,8 @@ impl WindowState {
         let palette = self.palette.as_ref()?;
         let window_w = self.width();
         let widest = match palette.mode {
-            PaletteMode::Commands => PALETTE_WIDTH,
-            PaletteMode::Files { .. } | PaletteMode::Search { .. } => FILE_PALETTE_WIDTH,
+            PaletteMode::Commands | PaletteMode::Rename { .. } => PALETTE_WIDTH,
+            _ => FILE_PALETTE_WIDTH,
         };
         let w = widest.min(window_w - 40.0).max(100.0);
         let x = ((window_w - w) / 2.0).round();
