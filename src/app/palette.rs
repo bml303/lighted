@@ -150,6 +150,7 @@ impl Application {
                 self.select_in_active(line, start, end);
             }
             PaletteChoice::Rename(name) => self.rename_to(name),
+            PaletteChoice::Action(index) => self.run_code_action(index),
             PaletteChoice::File(path) | PaletteChoice::Location { path, .. } => {
                 self.notify(format!("{} no longer exists", path.display()));
             }

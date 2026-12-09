@@ -40,6 +40,10 @@ pub(super) enum Question {
     /// What to change to give the symbol this name.
     Rename(String),
     Signature,
+    /// What can be done about the text from the position to this other
+    /// one, and about these problems reported there (as the server
+    /// reported them).
+    Actions(Cursor, Vec<Value>),
 }
 
 /// The word around `index` of `line`, as a byte range (empty if there is
@@ -79,6 +83,12 @@ impl Application {
             Question::References => client.references(uri, at.line, character),
             Question::Rename(name) => client.rename(uri, at.line, character, &name),
             Question::Signature => client.signature_help(uri, at.line, character),
+            Question::Actions(other, problems) => {
+                let line = editor.lines().get(other.line)?;
+                let other = (other.line, line.get(..other.index)?.encode_utf16().count());
+                let here = (at.line, character);
+                client.code_actions(uri, here.min(other), here.max(other), &problems)
+            }
         }?;
         Some(Pending {
             server: server.clone(),

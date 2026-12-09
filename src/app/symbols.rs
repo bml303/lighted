@@ -284,7 +284,30 @@ impl Application {
             self.notify("Nothing to rename".to_string());
             return true;
         }
+        let outcome = self.apply_workspace_edit(files, true);
+        self.notify(match outcome {
+            Ok((places, files)) => format!(
+                "Renamed {} in {}",
+                count(places, "place"),
+                count(files, "file")
+            ),
+            Err(problem) => problem,
+        });
+        true
+    }
 
+    /// Make the changes a server lists, file by file (as URIs). Returns
+    /// how many changes were made in how many files, or what went wrong.
+    ///
+    /// Open documents are changed in their tabs, as one undo step each;
+    /// with `save_clean`, one that had no unsaved changes is saved again
+    /// right away. Files that are not open are changed on disk.
+    pub(super) fn apply_workspace_edit(
+        &mut self,
+        files: Vec<(String, Vec<TextEdit>)>,
+        save_clean: bool,
+    ) -> Result<(usize, usize), String> {
+        let active = self.window_state.as_ref().map(|s| s.active_doc());
         // First see that every change can be made; then make them all.
         enum Target {
             Open(usize),
@@ -293,8 +316,7 @@ impl Application {
         let mut targets = Vec::new();
         for (uri, edits) in files {
             let Some(path) = lsp::uri_to_path(&uri) else {
-                self.notify(format!("Cannot rename: {uri} is not a file"));
-                return true;
+                return Err(format!("Nothing changed: {uri} is not a file"));
             };
             let target = match self.editor_of(&path) {
                 // A file the server does not have open it knows as it is
@@ -304,15 +326,13 @@ impl Application {
                         && !self.lsp_open.contains_key(&self.editors[doc].id) =>
                 {
                     let name = self.editors[doc].title();
-                    self.notify(format!("Save {name} first: renaming changes it, too"));
-                    return true;
+                    return Err(format!("Save {name} first: it would be changed, too"));
                 }
                 Some(doc) => Target::Open(doc),
                 None => match std::fs::read_to_string(&path) {
                     Ok(text) => Target::OnDisk(path, text),
                     Err(err) => {
-                        self.notify(format!("Cannot rename: {}: {err}", path.display()));
-                        return true;
+                        return Err(format!("Nothing changed: {}: {err}", path.display()));
                     }
                 },
             };
@@ -329,13 +349,14 @@ impl Application {
                     let was_saved = !editor.dirty;
                     let edits = document_edits(editor.lines(), &edits);
                     editor.apply_edits(&edits);
-                    if was_saved
+                    if save_clean
+                        && was_saved
                         && let Some(source) = editor.source.clone()
                         && let Err(err) = editor.save_to(Path::new(&source))
                     {
                         failed.push(format!("{source}: {err}"));
                     }
-                    if doc != active
+                    if Some(doc) != active
                         && let Some(state) = self.window_state.as_mut()
                     {
                         // (Its views catch up in `sync_background_views`.)
@@ -353,15 +374,78 @@ impl Application {
             }
         }
         self.sync_active_after_edit();
-        self.notify(match failed.first() {
-            Some(failure) => format!("Renamed, but could not write {failure}"),
-            None => format!(
-                "Renamed {} in {}",
-                count(changes, "place"),
-                count(changed_files, "file")
-            ),
-        });
+        match failed.first() {
+            Some(failure) => Err(format!("Changed, but could not write {failure}")),
+            None => Ok((changes, changed_files)),
+        }
+    }
+
+    // ---- Quick fixes ----
+
+    /// Ask what the server offers to do about the selection, or the place
+    /// of the cursor, and the problems reported there; the answer opens a
+    /// list to pick from (see `actions_response`).
+    pub(crate) fn code_actions(&mut self) {
+        let Some(state) = self.window_state.as_ref() else {
+            return;
+        };
+        let editor = &self.editors[state.active_doc()];
+        let (cursor, anchor) = (editor.cursor, editor.anchor);
+        let lines = (cursor.line.min(anchor.line), cursor.line.max(anchor.line));
+        let problems = editor
+            .diagnostics
+            .iter()
+            .filter(|d| d.start_line <= lines.1 && d.end_line >= lines.0)
+            .map(|d| d.raw.clone())
+            .collect();
+        self.actions_pending = self.ask_server(Question::Actions(anchor, problems), cursor);
+        if self.actions_pending.is_none() {
+            self.notify("No language server for this file".to_string());
+        }
+    }
+
+    /// A response arrived from `server`: if it answers the pending
+    /// request for actions, list them. Returns whether it was that answer.
+    pub(crate) fn actions_response(&mut self, server: &str, message: &Value) -> bool {
+        let mut slot = self.actions_pending.take();
+        let Some(pending) = self.answered(&mut slot, server, message) else {
+            self.actions_pending = slot;
+            return false;
+        };
+        let (Some(pending), Some(state)) = (pending, self.window_state.as_mut()) else {
+            return true;
+        };
+        if self.editors[state.active_doc()].revision() != pending.revision {
+            return true; // out of date
+        }
+        let actions = lsp::parse_code_actions(&message["result"]);
+        if actions.is_empty() {
+            self.notify("Nothing to do here".to_string());
+            return true;
+        }
+        let titles = actions.iter().map(|action| action.title.clone()).collect();
+        self.actions = Some((pending.revision, actions));
+        state.open_palette(PaletteMode::Actions { titles }, String::new());
         true
+    }
+
+    /// The action at `index` of the list was picked: make its changes.
+    pub(crate) fn run_code_action(&mut self, index: usize) {
+        let Some((revision, mut actions)) = self.actions.take() else {
+            return;
+        };
+        let unchanged = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| self.editors[s.active_doc()].revision() == revision);
+        if !unchanged || index >= actions.len() {
+            self.notify("The text changed meanwhile; nothing done".to_string());
+            return;
+        }
+        let action = actions.swap_remove(index);
+        if let Err(problem) = self.apply_workspace_edit(action.edits, false) {
+            self.notify(problem);
+        }
     }
 
     // ---- The signature of the call being typed ----

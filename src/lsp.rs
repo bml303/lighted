@@ -40,6 +40,9 @@ pub struct Diagnostic {
     /// 1 = error, 2 = warning, 3 = info, 4 = hint.
     pub severity: u8,
     pub message: String,
+    /// The diagnostic as the server sent it: it wants it back when asked
+    /// what can be done about it.
+    pub raw: Value,
 }
 
 /// A spawned language server, speaking JSON-RPC over its stdio pipes.
@@ -154,6 +157,19 @@ impl LspClient {
                     "definition": { "linkSupport": true },
                     "references": {},
                     "formatting": {},
+                    // Actions with their changes spelled out (not left
+                    // for a second request to fill in).
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": { "valueSet": [
+                                "", "quickfix", "refactor", "refactor.extract",
+                                "refactor.inline", "refactor.rewrite", "source",
+                                "source.organizeImports",
+                            ] },
+                        },
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                    },
                     "rename": { "prepareSupport": false },
                     "signatureHelp": {
                         "signatureInformation": {
@@ -329,6 +345,29 @@ impl LspClient {
         )
     }
 
+    /// Ask what can be done about the text from `start` to `end` (each a
+    /// line and a UTF-16 character) and the `diagnostics` reported there.
+    /// `parse_code_actions` reads the answer.
+    pub fn code_actions(
+        &mut self,
+        uri: &str,
+        start: (usize, usize),
+        end: (usize, usize),
+        diagnostics: &[Value],
+    ) -> Option<i64> {
+        self.send_request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": start.0, "character": start.1 },
+                    "end": { "line": end.0, "character": end.1 },
+                },
+                "context": { "diagnostics": diagnostics },
+            }),
+        )
+    }
+
     /// Wait for the answer to request `id`, for as long as `timeout`.
     /// For the few questions whose answer the user is waiting for with
     /// nothing else to do (formatting before a save). Other messages that
@@ -488,6 +527,14 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// Something a server offers to do: a fix for a problem, a rewrite.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeAction {
+    pub title: String,
+    /// The changes it makes, file by file (as URIs).
+    pub edits: Vec<(String, Vec<TextEdit>)>,
+}
+
 /// The call the cursor is in the arguments of.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signature {
@@ -622,6 +669,30 @@ pub fn parse_workspace_edit(result: &Value) -> Vec<(String, Vec<TextEdit>)> {
         }
     }
     files
+}
+
+/// The actions in the `result` of a `textDocument/codeAction` response,
+/// the ones the server prefers first. Left out: actions that are
+/// disabled, and those that are not a set of changes but a command for
+/// the server to run.
+pub fn parse_code_actions(result: &Value) -> Vec<CodeAction> {
+    let mut actions: Vec<(bool, CodeAction)> = result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|action| action.get("disabled").is_none())
+        .filter_map(|action| {
+            let edits = parse_workspace_edit(action.get("edit")?);
+            let preferred = action["isPreferred"].as_bool().unwrap_or(false);
+            let action = CodeAction {
+                title: action.get("title")?.as_str()?.to_string(),
+                edits,
+            };
+            Some((preferred, action)).filter(|(_, action)| !action.edits.is_empty())
+        })
+        .collect();
+    actions.sort_by_key(|(preferred, _)| !*preferred); // stable
+    actions.into_iter().map(|(_, action)| action).collect()
 }
 
 /// The signature in the `result` of a `textDocument/signatureHelp`
@@ -854,6 +925,7 @@ pub fn parse_diagnostics(params: &Value) -> Vec<Diagnostic> {
                         end_char: d["range"]["end"]["character"].as_u64()? as usize,
                         severity: d["severity"].as_u64().unwrap_or(1) as u8,
                         message: d["message"].as_str()?.to_string(),
+                        raw: d.clone(),
                     })
                 })
                 .collect()
@@ -1183,6 +1255,12 @@ mod tests {
         let signature = answer(&mut |c| c.signature_help(&uri, 6, 19), &|r| {
             parse_signature_help(r).is_some()
         });
+        let actions = answer(&mut |c| c.code_actions(&uri, (6, 8), (6, 9), &[]), &|r| {
+            !parse_code_actions(r).is_empty()
+        });
+        let actions = parse_code_actions(&actions);
+        eprintln!("{actions:?}");
+        assert!(!actions.is_empty(), "no actions with changes");
         assert!(client.is_signature_trigger('('));
         std::fs::remove_dir_all(&dir).ok();
 
@@ -1281,6 +1359,28 @@ mod tests {
         assert_eq!(parse_hover(&Value::Null), None);
         assert_eq!(parse_hover(&json!({ "contents": "  " })), None);
         assert_eq!(parse_hover(&json!({ "contents": [] })), None);
+    }
+
+    #[test]
+    fn code_actions_with_changes_are_listed_preferred_first() {
+        let edit = json!({ "changes": { "file:///a.rs": [{
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 0 },
+            },
+            "newText": "use x;\n",
+        }] } });
+        let actions = parse_code_actions(&json!([
+            { "title": "Extract", "kind": "refactor.extract", "edit": edit },
+            { "title": "Run", "command": { "command": "x.run", "title": "Run" } },
+            { "title": "Import x", "kind": "quickfix", "edit": edit, "isPreferred": true },
+            { "title": "Inline", "edit": edit, "disabled": { "reason": "no" } },
+            { "title": "Empty", "edit": { "changes": {} } },
+        ]));
+        let titles: Vec<&str> = actions.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, ["Import x", "Extract"]);
+        assert_eq!(actions[0].edits[0].1[0].new_text, "use x;\n");
+        assert_eq!(parse_code_actions(&Value::Null), vec![]);
     }
 
     #[test]

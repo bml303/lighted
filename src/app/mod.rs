@@ -104,6 +104,11 @@ pub(crate) struct Application {
     /// asked for a signature.
     references_pending: Option<navigate::Pending>,
     rename_pending: Option<navigate::Pending>,
+    /// The request for what can be done at the cursor, and the actions
+    /// offered (for a revision of the active document's text) while the
+    /// user picks one.
+    actions_pending: Option<navigate::Pending>,
+    actions: Option<(u64, Vec<lsp::CodeAction>)>,
     signature_pending: Option<navigate::Pending>,
     rename_at: Option<(u64, u64, glyphon::Cursor)>,
     signature_asked: bool,
@@ -181,6 +186,8 @@ impl Application {
             definition_pending: None,
             references_pending: None,
             rename_pending: None,
+            actions_pending: None,
+            actions: None,
             signature_pending: None,
             rename_at: None,
             signature_asked: false,
