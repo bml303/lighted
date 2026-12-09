@@ -32,6 +32,8 @@ pub(crate) struct Settings {
     pub(crate) hover_delay_ms: u64,
     /// The program the terminal runs. `None`: the user's login shell.
     pub(crate) terminal_shell: Option<String>,
+    /// Have the language server lay the document out before it is saved.
+    pub(crate) format_on_save: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             zoom: 1.0,
             hover_delay_ms: 500,
             terminal_shell: None,
+            format_on_save: false,
         }
     }
 }
@@ -62,6 +65,7 @@ impl Settings {
             "zoom": round(self.zoom),
             "hover_delay_ms": self.hover_delay_ms,
             "terminal_shell": self.terminal_shell,
+            "format_on_save": self.format_on_save,
         });
         match object {
             Value::Object(map) => map,
@@ -117,6 +121,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
                 .filter(|x| x.fract() == 0.0)
                 .map(|delay| settings.hover_delay_ms = delay as u64),
             "word_wrap" => value.as_bool().map(|on| settings.word_wrap = on),
+            "format_on_save" => value.as_bool().map(|on| settings.format_on_save = on),
             _ => {
                 problems.push(format!("unknown setting \"{key}\""));
                 continue;
@@ -291,7 +296,8 @@ mod tests {
         let (settings, problems) = parse(
             r#"{ "theme": "zedokai", "font_family": "JetBrains Mono", "font_size": 14.5,
                  "indent_width": 2, "word_wrap": false, "zoom": 1.2,
-                 "hover_delay_ms": 300, "terminal_shell": "/bin/bash" }"#,
+                 "hover_delay_ms": 300, "terminal_shell": "/bin/bash",
+                 "format_on_save": true }"#,
         );
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
@@ -305,6 +311,7 @@ mod tests {
                 zoom: 1.2,
                 hover_delay_ms: 300,
                 terminal_shell: Some("/bin/bash".to_string()),
+                format_on_save: true,
             }
         );
         // null is the default.
@@ -380,6 +387,7 @@ mod tests {
             zoom: 0.9,
             hover_delay_ms: 0,
             terminal_shell: Some("c".to_string()),
+            format_on_save: true,
         };
         let json = updated("", settings.to_json(), false);
         assert_eq!(parse(&json), (settings, Vec::new()));

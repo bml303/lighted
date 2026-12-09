@@ -480,6 +480,7 @@ impl Application {
                     | Command::ReplaceAll
                     | Command::Complete
                     | Command::RenameSymbol
+                    | Command::FormatDocument
                     | Command::DeleteWordLeft
                     | Command::MoveLineUp
                     | Command::MoveLineDown
@@ -534,6 +535,7 @@ impl Application {
             Command::GoBack => self.go_back(),
             Command::FindReferences => self.find_references(),
             Command::RenameSymbol => self.rename_symbol(),
+            Command::FormatDocument => self.format_active(true),
             Command::SignatureHelp => self.request_signature(true),
             Command::OpenKeymap => self.open_keymap_file(),
             Command::OpenSettings => self.open_settings_file(),

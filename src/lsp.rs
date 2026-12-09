@@ -61,6 +61,9 @@ pub struct LspClient {
     /// Characters after which the server wants to be asked which
     /// parameter of a call is being typed (`(`, `,`).
     signature_triggers: Vec<String>,
+    /// Messages that arrived while `wait_for` was waiting for another;
+    /// the next `drain` returns them first.
+    backlog: Vec<Value>,
 }
 
 /// One entry of a completion list.
@@ -124,6 +127,7 @@ impl LspClient {
             incremental_sync: false,
             completion_triggers: Vec::new(),
             signature_triggers: Vec::new(),
+            backlog: Vec::new(),
         };
         client.initialize(root_uri).ok()?;
         Some(client)
@@ -149,6 +153,7 @@ impl LspClient {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
                     "references": {},
+                    "formatting": {},
                     "rename": { "prepareSupport": false },
                     "signatureHelp": {
                         "signatureInformation": {
@@ -312,6 +317,34 @@ impl LspClient {
         self.position_request("textDocument/signatureHelp", uri, line, character)
     }
 
+    /// Ask how the document should be laid out, given how it indents.
+    /// `parse_text_edits` reads the answer.
+    pub fn formatting(&mut self, uri: &str, tab_size: usize, spaces: bool) -> Option<i64> {
+        self.send_request(
+            "textDocument/formatting",
+            json!({
+                "textDocument": { "uri": uri },
+                "options": { "tabSize": tab_size, "insertSpaces": spaces },
+            }),
+        )
+    }
+
+    /// Wait for the answer to request `id`, for as long as `timeout`.
+    /// For the few questions whose answer the user is waiting for with
+    /// nothing else to do (formatting before a save). Other messages that
+    /// arrive meanwhile are kept for `drain`.
+    pub fn wait_for(&mut self, id: i64, timeout: std::time::Duration) -> Option<Value> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            let msg = self.rx.recv_timeout(left).ok()?;
+            if msg.get("method").is_none() && msg["id"].as_i64() == Some(id) {
+                return Some(msg);
+            }
+            self.backlog.push(msg);
+        }
+    }
+
     /// Does typing `c` call for signature help, by the server's own list?
     pub fn is_signature_trigger(&self, c: char) -> bool {
         let mut buf = [0u8; 4];
@@ -372,7 +405,7 @@ impl LspClient {
 
     /// Non-blocking drain of everything the server has sent so far.
     pub fn drain(&mut self) -> Vec<Value> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.backlog);
         while let Ok(msg) = self.rx.try_recv() {
             out.push(msg);
         }
@@ -539,26 +572,30 @@ pub fn parse_locations(result: &Value) -> Vec<Location> {
     }
 }
 
+/// A list of `TextEdit`s, such as the `result` of a
+/// `textDocument/formatting` response.
+pub fn parse_text_edits(list: &Value) -> Vec<TextEdit> {
+    let one = |edit: &Value| {
+        let range = edit.get("range")?;
+        Some(TextEdit {
+            start: position(range.get("start")?)?,
+            end: position(range.get("end")?)?,
+            new_text: edit.get("newText")?.as_str()?.to_string(),
+        })
+    };
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .collect()
+}
+
 /// The changes in the `result` of a `textDocument/rename` response, file
 /// by file (as URIs): a `WorkspaceEdit`, with its changes either as a map
 /// `changes` or as a list `documentChanges`. (Creating, renaming and
 /// deleting files, which the latter may also ask for, is left out.)
 pub fn parse_workspace_edit(result: &Value) -> Vec<(String, Vec<TextEdit>)> {
-    fn edits(list: &Value) -> Vec<TextEdit> {
-        let one = |edit: &Value| {
-            let range = edit.get("range")?;
-            Some(TextEdit {
-                start: position(range.get("start")?)?,
-                end: position(range.get("end")?)?,
-                new_text: edit.get("newText")?.as_str()?.to_string(),
-            })
-        };
-        list.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(one)
-            .collect()
-    }
+    let edits = parse_text_edits;
     let mut files: Vec<(String, Vec<TextEdit>)> = Vec::new();
     let mut add = |uri: &str, more: Vec<TextEdit>| {
         if more.is_empty() {
@@ -1185,6 +1222,36 @@ mod tests {
         assert_eq!(signature.label, "fn double(x: u32) -> u32");
         assert_eq!(signature.parameter, Some(10..16));
         assert!(signature.documentation.unwrap().contains("Twice"));
+    }
+
+    /// End to end against rust-analyzer (and rustfmt): a badly laid out
+    /// file comes back as edits, waited for.
+    #[test]
+    #[ignore]
+    fn rust_analyzer_formats_a_file() {
+        let dir = std::env::temp_dir().join(format!("lighted-format-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let file = dir.join("src/main.rs");
+        let text = "fn main() {\nlet x   = 1;\n        let _ = x;\n}\n";
+        std::fs::write(&file, text).unwrap();
+        let uri = path_to_uri(&file);
+        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
+            .expect("rust-analyzer");
+        client.did_open(&uri, "rust", text);
+        let id = client.formatting(&uri, 4, true).unwrap();
+        let answer = client.wait_for(id, std::time::Duration::from_secs(60));
+        std::fs::remove_dir_all(&dir).ok();
+        let answer = answer.expect("no answer");
+        eprintln!("{answer}");
+        let edits = parse_text_edits(&answer["result"]);
+        assert!(!edits.is_empty());
+        // Nothing reaches beyond the line after the last.
+        assert!(edits.iter().all(|edit| edit.end <= (4, 0)));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 mod completion;
 mod edit;
 mod files;
+mod format;
 mod guard;
 pub(crate) mod input;
 mod keymap;
