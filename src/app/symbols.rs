@@ -424,14 +424,14 @@ impl Application {
             return true;
         }
         let titles = actions.iter().map(|action| action.title.clone()).collect();
-        self.actions = Some((pending.revision, actions));
+        self.actions = Some((pending.revision, server.to_string(), actions));
         state.open_palette(PaletteMode::Actions { titles }, String::new());
         true
     }
 
     /// The action at `index` of the list was picked: make its changes.
     pub(crate) fn run_code_action(&mut self, index: usize) {
-        let Some((revision, mut actions)) = self.actions.take() else {
+        let Some((revision, server, mut actions)) = self.actions.take() else {
             return;
         };
         let unchanged = self
@@ -443,8 +443,38 @@ impl Application {
             return;
         }
         let action = actions.swap_remove(index);
-        if let Err(problem) = self.apply_workspace_edit(action.edits, false) {
+        if !action.edits.is_empty()
+            && let Err(problem) = self.apply_workspace_edit(action.edits, false)
+        {
             self.notify(problem);
+            return;
+        }
+        // Then what the server is to do itself. (It learns of the changes
+        // just made first: they are sent as they happen.)
+        if let Some((command, arguments)) = action.command {
+            let sent = self
+                .lsp_clients
+                .get_mut(&server)
+                .and_then(|client| client.execute_command(&command, &arguments));
+            if sent.is_none() {
+                self.notify("The language server is gone".to_string());
+            }
+        }
+    }
+
+    /// The server asks for changes to be made (`workspace/applyEdit`) —
+    /// what a command of its own comes to. Returns the answer it gets.
+    pub(crate) fn apply_edit_request(&mut self, params: &Value) -> Value {
+        let edits = lsp::parse_workspace_edit(&params["edit"]);
+        if edits.is_empty() {
+            return serde_json::json!({ "applied": true });
+        }
+        match self.apply_workspace_edit(edits, false) {
+            Ok(_) => serde_json::json!({ "applied": true }),
+            Err(problem) => {
+                self.notify(problem.clone());
+                serde_json::json!({ "applied": false, "failureReason": problem })
+            }
         }
     }
 

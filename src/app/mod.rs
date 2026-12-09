@@ -119,7 +119,7 @@ pub(crate) struct Application {
     /// offered (for a revision of the active document's text) while the
     /// user picks one.
     actions_pending: Option<navigate::Pending>,
-    actions: Option<(u64, Vec<lsp::CodeAction>)>,
+    actions: Option<(u64, String, Vec<lsp::CodeAction>)>,
     /// The request for a file's or the project's symbols that is waiting
     /// for its answer (see `app::outline`).
     symbols_pending: Option<outline::PendingSymbols>,
