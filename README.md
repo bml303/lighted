@@ -47,7 +47,6 @@ lighted --version
 **What it needs to run** (Linux, x86_64 or aarch64):
 - a graphical session: Wayland, or X11;
 - a GPU driver: Vulkan, or OpenGL through EGL (Mesa's software renderers will do);
-- at least one font, preferably a monospace one;
 - of the system's libraries only the C library is linked; `libwayland-client` or `libX11`/`libxcb`, `libxkbcommon` and `libvulkan` or `libEGL` are loaded when the window opens — a desktop has them;
 - for the file dialogs, the desktop's portal (`xdg-desktop-portal`), which GNOME and KDE bring along.
 
@@ -106,7 +105,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 **Settings:**
 - **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.json` (or `$XDG_CONFIG_HOME/lighted/settings.json`, or the path in `$LIGHTED_SETTINGS`) with every setting in it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. `null` means the default.
   - `theme` — a Zed theme: part of its file name (`"zedokai"`) or the path of a theme file. Default: the first installed one, else the built-in colors.
-  - `font_family` — the font of documents and the terminal (`"JetBrains Mono"`). Default: the system's monospace font.
+  - `font_family` — the font of documents and the terminal, by the name of an installed font (`"JetBrains Mono"`). Default: Fira Code, which comes with the app.
+  - `font_ligatures` — set text with the font's ligatures (`->` as an arrow, `!=` as one sign), default `false`.
   - `font_size` — 8 to 40, default 16.
   - `indent_width` — spaces per indentation level, 1 to 16, default 4 (documents indented with tabs keep their tabs).
   - `word_wrap` — `true` or `false`.
@@ -257,6 +257,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
+- `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face.
 - `src/cli.rs` — the command line: options, files, `file:line:column`.
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).

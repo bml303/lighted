@@ -156,9 +156,7 @@ impl WindowState {
     pub(crate) fn set_terminal_screen(&mut self, screen: &vt100::Screen) {
         let (rows, cols) = screen.size();
         let (fg, bg) = (self.theme.foreground, self.theme.background);
-        let base = Attrs::new()
-            .family(crate::view::style::document_family())
-            .color(Color::rgb(fg.0, fg.1, fg.2));
+        let base = crate::view::style::document_attrs().color(Color::rgb(fg.0, fg.1, fg.2));
 
         // Runs of cells that look alike become one span of text.
         let mut spans: Vec<(String, Attrs)> = Vec::new();
