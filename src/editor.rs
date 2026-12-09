@@ -11,8 +11,17 @@ use glyphon::Cursor;
 /// Padding around the text area, in physical pixels.
 pub const PADDING: f32 = 16.0;
 
-/// Spaces per indentation level (when the document doesn't use tabs).
-pub const INDENT_WIDTH: usize = 4;
+/// Spaces per indentation level (when the document doesn't use tabs): a
+/// setting, the same for every document.
+static INDENT_WIDTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(4);
+
+pub fn set_indent_width(width: usize) {
+    INDENT_WIDTH.store(width.clamp(1, 16), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn indent_width() -> usize {
+    INDENT_WIDTH.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// A position in the document: a line and a byte index into that line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1245,12 +1254,12 @@ impl Editor {
     // --- indentation ---------------------------------------------------------
 
     /// One indentation level for this document: a tab if the file already
-    /// indents with tabs, otherwise `INDENT_WIDTH` spaces.
+    /// indents with tabs, otherwise as many spaces as the indent width.
     pub fn indent_unit(&self) -> String {
         if self.lines.iter().take(500).any(|l| l.starts_with('\t')) {
             "\t".to_string()
         } else {
-            " ".repeat(INDENT_WIDTH)
+            " ".repeat(indent_width())
         }
     }
 
@@ -1284,7 +1293,7 @@ impl Editor {
                 let at = self.cursor.index.min(self.anchor.index);
                 let line = &self.lines[self.cursor.line];
                 let col = line[..at.min(line.len())].chars().count();
-                let n = INDENT_WIDTH - col % INDENT_WIDTH;
+                let n = indent_width() - col % indent_width();
                 self.insert_text(&" ".repeat(n));
             }
             return;
@@ -1305,7 +1314,7 @@ impl Editor {
     }
 
     /// Shift+Tab: remove one indentation level (a tab, or up to
-    /// `INDENT_WIDTH` leading spaces) from every line the selection touches,
+    /// that many leading spaces) from every line the selection touches,
     /// or from the cursor's line. Returns false if nothing changed.
     pub fn outdent(&mut self) -> bool {
         let range = self.selected_line_range();
@@ -1314,7 +1323,7 @@ impl Editor {
                 1
             } else {
                 line.bytes()
-                    .take(INDENT_WIDTH)
+                    .take(indent_width())
                     .take_while(|b| *b == b' ')
                     .count()
             }

@@ -126,6 +126,8 @@ pub(crate) struct Application {
     /// An action to finish once a Save As dialog succeeds — the user chose
     /// "save" in the prompt for a document that has no file yet.
     after_save_as: Option<PendingAction>,
+    /// The settings in force (see `app::settings`).
+    settings: settings::Settings,
     /// The folder a pending `PendingAction::OpenFolder` will open.
     next_folder: Option<std::path::PathBuf>,
     /// Key bindings: which chord runs which command.
@@ -183,6 +185,7 @@ impl Application {
             prompt: None,
             after_save_as: None,
             next_folder: None,
+            settings: settings::Settings::default(),
             // Replaced by the user's keymap once the window is up (see
             // `resumed`), where problems with the file can be shown.
             keymap: Keymap::default_keymap(),
@@ -217,8 +220,9 @@ impl winit::application::ApplicationHandler for Application {
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
-        // Zoom and word wrap as they were last time.
-        self.load_settings();
+        // The user's settings, and zoom and word wrap as they were last
+        // time.
+        self.load_settings(false);
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }

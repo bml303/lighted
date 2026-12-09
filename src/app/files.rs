@@ -28,6 +28,10 @@ impl Application {
         if Self::is_keymap_file(&source) {
             self.reload_keymap(true);
         }
+        // The same for the settings file.
+        if Self::is_settings_file(&source) {
+            self.load_settings(true);
+        }
     }
 
     /// Show a native file dialog. It runs on its own thread — a blocking

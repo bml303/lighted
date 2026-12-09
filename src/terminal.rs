@@ -70,9 +70,11 @@ fn pty_size(rows: u16, cols: u16) -> PtySize {
 }
 
 impl Terminal {
-    /// Start the user's shell in `cwd`, on a screen of `rows` × `cols`.
-    /// `wake` is called (from another thread) whenever there is output.
+    /// Start `shell` — or, for `None`, the user's login shell — in `cwd`,
+    /// on a screen of `rows` × `cols`. `wake` is called (from another
+    /// thread) whenever there is output.
     pub(crate) fn spawn(
+        shell: Option<&str>,
         cwd: &Path,
         rows: u16,
         cols: u16,
@@ -81,7 +83,7 @@ impl Terminal {
         let pair = native_pty_system()
             .openpty(pty_size(rows, cols))
             .map_err(|e| e.to_string())?;
-        let shell = user_shell();
+        let shell = shell.map_or_else(user_shell, String::from);
         let mut command = CommandBuilder::new(shell);
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
@@ -403,7 +405,7 @@ mod tests {
     /// the screen, and it goes away when told to exit.
     #[test]
     fn a_shell_runs_and_its_output_reaches_the_screen() {
-        let mut terminal = Terminal::spawn(Path::new("/"), 24, 80, || {}).expect("spawn");
+        let mut terminal = Terminal::spawn(None, Path::new("/"), 24, 80, || {}).expect("spawn");
         assert_eq!(terminal.size(), (24, 80));
         terminal.send(b"printf 'li%sed\\n' ght\r");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

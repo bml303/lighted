@@ -349,6 +349,17 @@ impl WindowState {
     /// Document `doc` changed its file name (Save As): pick the
     /// highlighter for the new name and re-color the text in its views.
     /// Scroll positions are kept.
+    /// The theme or the document font changed: color and shape every
+    /// document again, and everything else that carries colors.
+    pub(crate) fn restyle(&mut self, editors: &[Editor]) {
+        for (doc, editor) in editors.iter().enumerate() {
+            self.rehighlight_doc(doc, editor);
+        }
+        self.reshape_sidebar();
+        self.rebuild_tabs(editors);
+        self.window.request_redraw();
+    }
+
     pub(crate) fn rehighlight_doc(&mut self, doc: usize, editor: &Editor) {
         for idx in self.views_of(doc) {
             self.views[idx].highlighter = Highlighter::new(editor.source.as_deref(), &self.theme);

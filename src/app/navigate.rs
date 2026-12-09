@@ -18,8 +18,6 @@ use crate::app::preview::render_markdown;
 use crate::lsp;
 use crate::view::style::lsp_char_to_byte;
 
-/// How long the mouse rests on a symbol before the hover popup is asked for.
-const HOVER_DELAY: Duration = Duration::from_millis(500);
 /// How many places "go back" remembers.
 const HISTORY: usize = 50;
 
@@ -139,7 +137,9 @@ impl Application {
         }
         let resting = target.is_some() && !state.selecting && state.scrollbar_drag.is_none();
         self.close_hover();
-        self.hover_due = resting.then(|| Instant::now() + HOVER_DELAY);
+        // (How long it has to rest is a setting.)
+        let delay = Duration::from_millis(self.settings.hover_delay_ms);
+        self.hover_due = resting.then(|| Instant::now() + delay);
     }
 
     /// Called whenever the event loop is about to sleep: if the mouse has

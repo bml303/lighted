@@ -508,6 +508,7 @@ impl Application {
             Command::GotoDefinition => self.goto_definition(),
             Command::GoBack => self.go_back(),
             Command::OpenKeymap => self.open_keymap_file(),
+            Command::OpenSettings => self.open_settings_file(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
             Command::ZoomReset => self.zoom(None),
