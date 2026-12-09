@@ -21,6 +21,7 @@ mod scm;
 mod search;
 mod session;
 mod settings;
+mod snippets;
 mod symbols;
 mod tabs;
 mod terminal;
@@ -163,6 +164,8 @@ pub(crate) struct Application {
     settings: settings::Settings,
     /// The folder a pending `PendingAction::OpenFolder` will open.
     next_folder: Option<std::path::PathBuf>,
+    /// The user's snippets (see `app::snippets`).
+    snippets: snippets::Snippets,
     /// Key bindings: which chord runs which command.
     keymap: Keymap,
     /// Set when the app should exit; acted on in `about_to_wait`, which has
@@ -234,6 +237,7 @@ impl Application {
             after_save_as: None,
             next_folder: None,
             settings: settings::Settings::default(),
+            snippets: snippets::Snippets::new(),
             // Replaced by the user's keymap once the window is up (see
             // `resumed`), where problems with the file can be shown.
             keymap: Keymap::default_keymap(),
@@ -276,6 +280,7 @@ impl winit::application::ApplicationHandler for Application {
         }
         // Apply the user's keymap file (and report anything wrong with it).
         self.reload_keymap(false);
+        self.reload_snippets(false);
         if std::mem::take(&mut self.restore_session) {
             self.restore_session();
         }

@@ -212,9 +212,14 @@ impl Application {
             .filter(|start| *start <= index)
             .unwrap_or_else(|| word_start(line, index));
         // Select what is being replaced and paste over it: one undo step.
-        editor.anchor = Cursor::new(line_no, start);
-        editor.cursor = Cursor::new(line_no, index);
-        editor.paste(&item.new_text);
+        if item.snippet {
+            // With places to fill in: Tab goes from one to the next.
+            editor.insert_snippet(start, &item.new_text);
+        } else {
+            editor.anchor = Cursor::new(line_no, start);
+            editor.cursor = Cursor::new(line_no, index);
+            editor.paste(&item.new_text);
+        }
         self.close_completion();
         self.sync_active_after_edit();
     }

@@ -42,6 +42,7 @@ mod language;
 mod lsp;
 mod markdown;
 mod project;
+mod snippet;
 mod terminal;
 mod theme;
 mod view;

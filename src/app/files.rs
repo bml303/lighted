@@ -33,9 +33,12 @@ impl Application {
         if Self::is_keymap_file(&source) {
             self.reload_keymap(true);
         }
-        // The same for the settings file.
+        // The same for the settings file, and the snippets.
         if Self::is_settings_file(&source) {
             self.load_settings(true);
+        }
+        if Self::is_snippets_file(&source) {
+            self.reload_snippets(true);
         }
     }
 
@@ -83,6 +86,9 @@ impl Application {
         }
         if config.iter().any(|source| Self::is_settings_file(source)) {
             self.load_settings(true);
+        }
+        if config.iter().any(|source| Self::is_snippets_file(source)) {
+            self.reload_snippets(true);
         }
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut notice = match (saved, failed) {
