@@ -232,7 +232,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
-- `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), and the xterm encoding of key presses.
+- `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
