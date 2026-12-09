@@ -34,6 +34,18 @@ cargo run -- path/to/file  # opens a file
 cargo run -- path/to/dir   # opens a folder in the file tree
 ```
 
+The program itself takes any number of files, one folder, and a place in a file:
+
+```sh
+lighted a.rs b.rs          # both, each in a tab; the first is shown
+lighted src/main.rs:42:7   # at line 42, column 7 (the column is optional)
+lighted . notes.md         # the folder in the file tree, the file open
+lighted --help             # the options, the config files, the environment
+lighted --version
+```
+
+A file that does not exist yet opens empty and is made by saving. One that cannot be read as text (no permission, not UTF-8) is not opened: a read-only tab says why. If the window cannot be made — no graphical session, no GPU driver — it says so in a line and exits with status 1; an argument it does not understand is status 2.
+
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
 
 Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux: `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
@@ -236,6 +248,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
+- `src/cli.rs` — the command line: options, files, `file:line:column`.
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.

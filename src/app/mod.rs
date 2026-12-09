@@ -150,6 +150,12 @@ pub(crate) struct Application {
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
+    /// Where to go in the document the window opens with, and the files
+    /// to open after it — from the command line (see `open_at_start`).
+    initial_place: Option<(usize, usize)>,
+    initial_files: Vec<crate::cli::FileArg>,
+    /// The window could not be made (see `failed`).
+    failed: bool,
     /// Open what was open last time, once the window is up; and remember
     /// on quit what is open then (see `app::session`).
     restore_session: bool,
@@ -250,6 +256,9 @@ impl Application {
             session_carried: None,
             restore_session,
             initial_root,
+            initial_place: None,
+            initial_files: Vec::new(),
+            failed: false,
             prompt: None,
             after_save_as: None,
             next_folder: None,
@@ -260,6 +269,45 @@ impl Application {
             keymap: Keymap::default_keymap(),
             should_quit: false,
         }
+    }
+}
+
+/// The name the desktop knows the app by (a Wayland app id, an X11
+/// class): that of its `.desktop` file.
+pub(crate) const APP_ID: &str = "io.github.bml303.lighted";
+
+impl Application {
+    /// What the command line asked to have open: `first` is the document
+    /// the app was made with, `more` come after it.
+    pub(crate) fn open_at_start(
+        &mut self,
+        first: Option<crate::cli::FileArg>,
+        more: Vec<crate::cli::FileArg>,
+    ) {
+        self.initial_place =
+            first.and_then(|file| file.line.map(|line| (line, file.column.unwrap_or(1))));
+        self.initial_files = more;
+    }
+
+    /// Did the app end because it could not start?
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Put the cursor at `line` and `column` (1-based, the column in
+    /// characters) of the active document.
+    fn go_to_place(&mut self, line: usize, column: usize) {
+        let Some(state) = self.window_state.as_ref() else {
+            return;
+        };
+        let lines = self.editors[state.active_doc()].lines();
+        let line = (line - 1).min(lines.len() - 1);
+        let text = &lines[line];
+        let index = text
+            .char_indices()
+            .nth(column.saturating_sub(1))
+            .map_or(text.len(), |(index, _)| index);
+        self.select_in_active(line, index, index);
     }
 }
 
@@ -281,14 +329,33 @@ impl winit::application::ApplicationHandler for Application {
             // no usable document area.
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
             .with_title(title);
-        let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
-
-        let mut state = pollster::block_on(WindowState::new(
-            window,
-            event_loop,
-            &self.editors[0],
-            &self.theme,
-        ));
+        // (So that the desktop knows whose window this is: its launcher
+        // and its icon go by this name.)
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let attributes = {
+            use winit::platform::{wayland, x11};
+            let attributes =
+                wayland::WindowAttributesExtWayland::with_name(attributes, APP_ID, "lighted");
+            x11::WindowAttributesExtX11::with_name(attributes, APP_ID, "lighted")
+        };
+        let state = match event_loop.create_window(attributes) {
+            Ok(window) => pollster::block_on(WindowState::new(
+                Arc::new(window),
+                event_loop,
+                &self.editors[0],
+                &self.theme,
+            )),
+            Err(err) => Err(format!("cannot open a window: {err}")),
+        };
+        let mut state = match state {
+            Ok(state) => state,
+            Err(why) => {
+                eprintln!("lighted: {why}");
+                self.failed = true;
+                event_loop.exit();
+                return;
+            }
+        };
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
@@ -305,6 +372,23 @@ impl winit::application::ApplicationHandler for Application {
         self.reload_snippets(false);
         if std::mem::take(&mut self.restore_session) {
             self.restore_session();
+        }
+        // What the command line named: the place in the first file, then
+        // the other files — and the first one is shown.
+        let first = self.editors.first().map(|editor| editor.id);
+        if let Some((line, column)) = self.initial_place.take() {
+            self.go_to_place(line, column);
+        }
+        let files = std::mem::take(&mut self.initial_files);
+        let more = !files.is_empty();
+        for file in files {
+            self.open_file(std::path::absolute(&file.path).unwrap_or(file.path));
+            if let Some(line) = file.line {
+                self.go_to_place(line, file.column.unwrap_or(1));
+            }
+        }
+        if more && let Some(doc) = self.editors.iter().position(|e| Some(e.id) == first) {
+            self.activate_doc(doc);
         }
 
         // Open the LSP for the initial document (if it's a supported file).

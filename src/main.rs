@@ -33,6 +33,7 @@
 //! just those changes instead of starting over from the full text.
 
 mod app;
+mod cli;
 mod command;
 mod editor;
 mod find;
@@ -53,29 +54,59 @@ use theme::Theme;
 use winit::event_loop::EventLoop;
 
 fn main() {
-    // `lighted <file>` opens the file; `lighted <folder>` opens the folder in
-    // the file tree with an empty document; `lighted` alone opens what was
-    // open when it was last quit.
-    let path = std::env::args().nth(1).map(std::path::PathBuf::from);
-    let initial_root = path.as_ref().filter(|p| p.is_dir()).cloned();
-    let editor = match &initial_root {
-        Some(_) => Editor::new_empty(),
-        None => Editor::load(path.as_deref()),
+    // `lighted FILE...` opens the files; `lighted FOLDER` opens the folder
+    // in the file tree; `lighted` alone opens what was open when it was
+    // last quit.
+    let (folder, mut files) = match cli::invocation() {
+        cli::Invocation::Run { folder, files } => (folder, files),
+        cli::Invocation::Help => {
+            print!("{}", cli::HELP);
+            return;
+        }
+        cli::Invocation::Version => {
+            println!("{}", cli::VERSION);
+            return;
+        }
+        cli::Invocation::Mistake(what) => {
+            eprintln!("lighted: {what}\nTry 'lighted --help'.");
+            std::process::exit(2);
+        }
+    };
+    let restore_session = folder.is_none() && files.is_empty();
+    // The first file is the document the window opens with; the others
+    // follow once it is there.
+    let first = (!files.is_empty()).then(|| files.remove(0));
+    let editor = match &first {
+        Some(file) => Editor::load(Some(&file.path)),
+        None => Editor::new_empty(),
     };
 
     // Phase 4a: Zed theme compatibility. Loads a Zed theme JSON from Zed's
     // extensions dir (or $LIGHTED_THEME), falling back to the built-in palette.
     let theme = Theme::load();
-    eprintln!("lighted: theme '{}'", theme.name);
 
-    let event_loop = EventLoop::new().expect("failed to create event loop");
+    let event_loop = match EventLoop::new() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            eprintln!(
+                "lighted: cannot open a window: {err}\n\
+                 (It needs a graphical session: Wayland or X11.)"
+            );
+            std::process::exit(1);
+        }
+    };
     // The proxy lets background threads (the LSP reader, file dialogs) wake
     // the event loop (created here because in winit 0.30 only `EventLoop` —
     // not `ActiveEventLoop` — has `create_proxy`).
     let wakeup = event_loop.create_proxy();
-    let mut app = Application::new(editor, theme, wakeup, initial_root, path.is_none());
+    let mut app = Application::new(editor, theme, wakeup, folder, restore_session);
+    app.open_at_start(first, files);
     if let Err(err) = event_loop.run_app(&mut app) {
-        eprintln!("lighted: {err:?}");
+        eprintln!("lighted: {err}");
+        std::process::exit(1);
+    }
+    // (Could the window not be made, that has been said.)
+    if app.failed() {
         std::process::exit(1);
     }
 }
