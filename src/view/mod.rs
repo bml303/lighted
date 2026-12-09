@@ -19,6 +19,7 @@ mod render;
 mod scroll;
 pub(crate) mod search;
 pub(crate) mod sidebar;
+pub(crate) mod sticky;
 pub(crate) mod style;
 mod tabs;
 pub(crate) mod terminal;
@@ -98,6 +99,9 @@ pub(crate) struct WindowState {
     /// run on to the right and the text scrolls sideways (see
     /// `view::scroll`). Previews always wrap.
     pub(crate) word_wrap: bool,
+    /// Keep the lines the top of a pane is inside of in sight (see
+    /// `view::sticky`).
+    pub(crate) sticky_scroll: bool,
     /// The terminal panel below the documents (see `view::terminal`).
     pub(crate) terminal: terminal::TerminalView,
     /// The sidebar lists the repository's changes, not the file tree
@@ -384,6 +388,7 @@ impl WindowState {
             ui_scale: 1.0,
             terminal: terminal::TerminalView::new(terminal_buffer),
             word_wrap: true,
+            sticky_scroll: true,
             sidebar_changes: false,
             branch: String::new(),
             branch_buffer,
@@ -550,6 +555,7 @@ impl WindowState {
             cursor,
             false,
         );
+        self.clear_of_sticky(cursor.line);
     }
 
     /// Sync just the cursor/anchor rendering state (no text re-sync).

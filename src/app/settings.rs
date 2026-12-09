@@ -37,6 +37,8 @@ pub(crate) struct Settings {
     /// Show what the language server adds to the text for the reader:
     /// the types of variables, the names of parameters.
     pub(crate) inlay_hints: bool,
+    /// Keep the lines the top of a pane is inside of in sight.
+    pub(crate) sticky_scroll: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +54,7 @@ impl Default for Settings {
             terminal_shell: None,
             format_on_save: false,
             inlay_hints: true,
+            sticky_scroll: true,
         }
     }
 }
@@ -71,6 +74,7 @@ impl Settings {
             "terminal_shell": self.terminal_shell,
             "format_on_save": self.format_on_save,
             "inlay_hints": self.inlay_hints,
+            "sticky_scroll": self.sticky_scroll,
         });
         match object {
             Value::Object(map) => map,
@@ -128,6 +132,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
             "word_wrap" => value.as_bool().map(|on| settings.word_wrap = on),
             "format_on_save" => value.as_bool().map(|on| settings.format_on_save = on),
             "inlay_hints" => value.as_bool().map(|on| settings.inlay_hints = on),
+            "sticky_scroll" => value.as_bool().map(|on| settings.sticky_scroll = on),
             _ => {
                 problems.push(format!("unknown setting \"{key}\""));
                 continue;
@@ -234,6 +239,10 @@ impl Application {
         if old.inlay_hints && !new.inlay_hints {
             self.clear_hints();
         }
+        if let Some(state) = self.window_state.as_mut() {
+            state.sticky_scroll = new.sticky_scroll;
+            state.window.request_redraw();
+        }
         self.sync_active_tab();
         self.refresh_terminal();
         problems
@@ -322,6 +331,7 @@ mod tests {
                 terminal_shell: Some("/bin/bash".to_string()),
                 format_on_save: true,
                 inlay_hints: false,
+                sticky_scroll: true,
             }
         );
         // null is the default.
@@ -399,6 +409,7 @@ mod tests {
             terminal_shell: Some("c".to_string()),
             format_on_save: true,
             inlay_hints: false,
+            sticky_scroll: false,
         };
         let json = updated("", settings.to_json(), false);
         assert_eq!(parse(&json), (settings, Vec::new()));

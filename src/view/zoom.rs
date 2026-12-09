@@ -72,6 +72,8 @@ impl WindowState {
             view.text_buffer.set_metrics(metrics);
             view.line_number_buffer.set_metrics(metrics);
             view.hint_buffer.set_metrics(metrics);
+            view.sticky_buffer.set_metrics(metrics);
+            view.sticky_key = (Vec::new(), u64::MAX);
             view.hint_key = String::new();
             view.line_number_key = (Vec::new(), usize::MAX);
             view.line_number_width =

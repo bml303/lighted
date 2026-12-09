@@ -85,6 +85,7 @@ impl WindowState {
         for &(_, v) in &shown {
             self.update_line_numbers(v, self.views[v].cursor.line);
             self.update_hint_overlay(v, &editors[self.views[v].doc]);
+            self.update_sticky(v, &editors[self.views[v].doc]);
         }
         let (origin_x, origin_y) = self.text_origin();
         let bounds = TextBounds {
@@ -103,13 +104,31 @@ impl WindowState {
             // so a line scrolled up past the top never bleeds into the
             // menu/tab bars. It stops at the status bar: a partially
             // visible last row must not draw over it.
+            // (And under the lines stuck at its top, if there are any.)
+            let stuck = self.sticky_height(v);
             let doc_bounds = TextBounds {
                 left: pane_x as i32,
-                top: oy as i32,
+                top: (oy + stuck) as i32,
                 right: (pane_x + pane_w) as i32,
                 bottom: self.doc_bottom() as i32,
             };
             let view = &self.views[v];
+            if stuck > 0.0 {
+                areas.push(TextArea {
+                    buffer: &view.sticky_buffer,
+                    left: text_left,
+                    top: oy,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: text_left as i32,
+                        top: oy as i32,
+                        right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                        bottom: (oy + stuck) as i32,
+                    },
+                    default_color: fg,
+                    custom_glyphs: &[],
+                });
+            }
             areas.push(TextArea {
                 buffer: &view.text_buffer,
                 left: ox,
@@ -559,6 +578,19 @@ impl WindowState {
             }
         }
 
+        // The lines stuck at the top of a pane: on a ground of their own,
+        // over whatever is marked in the rows beneath, with a line under.
+        for &(_, v) in &shown {
+            if let Some((x, y, w, h)) = self.sticky_rect(v) {
+                push_rect(&mut vertices, x, y, w, h, rgba(self.theme.background));
+                let mut line = rgba(self.theme.foreground);
+                line[3] = 0.04;
+                push_rect(&mut vertices, x, y, w, h, line);
+                line[3] = 0.2;
+                push_rect(&mut vertices, x, y + h - 1.0, w, 1.0, line);
+            }
+        }
+
         // Terminal panel: its background (drawn over whatever of the
         // documents reaches down here), a line along its top, the cells
         // with a background of their own, and the cursor's cell — solid
@@ -623,13 +655,16 @@ impl WindowState {
             cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
         let typing_here = !self.terminal.focused;
         let right = pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
+        // (Nor under the lines stuck at the top.)
+        let below = origin_y + self.sticky_height(self.active);
+        let in_view = in_view && cursor_rect.1 >= below;
         if self.views[self.active].preview_code.is_none() && in_view && typing_here {
             let (x, y, w, h) = cursor_rect;
             push_rect(&mut vertices, x, y, w, h, rgba(self.theme.foreground));
         }
         if typing_here {
             for (x, y) in extra_cursors {
-                if x >= text_left - 1.0 && x <= right && y < self.doc_bottom() {
+                if x >= text_left - 1.0 && x <= right && y < self.doc_bottom() && y >= below {
                     let color = rgba(self.theme.foreground);
                     push_rect(&mut vertices, x, y, CURSOR_WIDTH, self.line_height, color);
                 }
