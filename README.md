@@ -69,6 +69,18 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+H** — find bar with a replace field; **Tab** switches between the two fields
 - **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
+**Settings:**
+- **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.json` (or `$XDG_CONFIG_HOME/lighted/settings.json`, or the path in `$LIGHTED_SETTINGS`) with every setting in it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. `null` means the default.
+  - `theme` — a Zed theme: part of its file name (`"zedokai"`) or the path of a theme file. Default: the first installed one, else the built-in colors.
+  - `font_family` — the font of documents and the terminal (`"JetBrains Mono"`). Default: the system's monospace font.
+  - `font_size` — 8 to 40, default 16.
+  - `indent_width` — spaces per indentation level, 1 to 16, default 4 (documents indented with tabs keep their tabs).
+  - `word_wrap` — `true` or `false`.
+  - `zoom` — 0.5 to 3.
+  - `hover_delay_ms` — how long the mouse rests on a name before the hover popup appears, default 500.
+  - `terminal_shell` — the program the terminal runs. Default: your login shell.
+- Zooming and toggling word wrap write their setting to the file, so they are remembered. When the app writes the file, its entries end up in alphabetical order.
+
 **Multiple cursors:**
 - **Alt+click** adds a cursor. **Alt+Shift+↑/↓** adds one on the line above or below. **Ctrl+D** selects the word at the cursor, and with every further press the next place it occurs (around the end of the document), each with a cursor of its own.
 - Everything then happens at every cursor: typing, Backspace/Delete, Enter, Tab, the arrow keys and word motions (with Shift: selecting), cut and paste. Copy takes every selection, one per line; pasting text with as many lines as there are cursors gives each cursor its line. All of it is one undo step. Cursors that meet become one.
@@ -110,7 +122,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -133,7 +145,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Colors (16, 256 and true color), bold, italic and full-screen programs (`vim`, `htop`, `less`) work. Not yet: selecting and copying text, mouse support inside programs, more than one terminal.
 
 **Word wrap:**
-- **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
+- **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered, see *Settings*). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
 
 **Markdown preview:**
 - **Ctrl+Shift+V** in a Markdown file opens its preview in the pane to the right (a new pane, if there is none); again closes it. The preview follows the source as you type.
@@ -142,10 +154,10 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Not shown: images (their alt text stands in), and HTML, which appears as written.
 
 **Menu bar:**
-- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Quit (`Ctrl+Q`)
+- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Definition / Go Back / Show Hover / Next Tab / Previous Tab
-- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions, together with word wrap, in `~/.config/lighted/settings.json` (or the path in `$LIGHTED_SETTINGS`).
+- **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
 
 **File tree shortcuts:**
@@ -178,7 +190,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
   - `language.rs` — starting the language server and keeping it in sync. There is one server per kind of server and workspace (the nearest folder with a `Cargo.toml`, `package.json` …), so files of two projects each get answers about their own.
-  - `settings.rs` — what is remembered between sessions (zoom, word wrap).
+  - `settings.rs` — the settings file: reading it, applying it, and writing back what is changed from within the app (zoom, word wrap).
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
   - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
@@ -236,7 +248,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 
 **Theming** (`theme.rs`, Phase 4a):
 - Loads Zed theme JSONs straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json` — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
-- Selection order: `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
+- Selection order: the `theme` setting (see *Settings*) → `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
@@ -365,8 +377,9 @@ Phase 3 is delivered in sub-phases:
   HTML, code blocks and inline markup in Markdown.
 - ~~**Phase 8g — multiple cursors**~~ ✅ done: Alt+click, a cursor
   above/below, select next occurrence.
-- **Next:** settings;
-  more from the language server (find references, rename, signature help).
+- ~~**Phase 8h — settings**~~ ✅ done: a settings file for theme,
+  font, indentation and more, applied on save.
+- **Next:** more from the language server (find references, rename, signature help).
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 

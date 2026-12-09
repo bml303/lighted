@@ -48,20 +48,27 @@ impl Theme {
     /// Load the active theme (see module docs for the selection order).
     pub fn load() -> Theme {
         if let Ok(want) = std::env::var("LIGHTED_THEME") {
-            // A direct path to a theme file?
-            let path = PathBuf::from(&want);
-            if path.is_file()
-                && let Some(theme) = Self::load_file(&path)
-            {
-                return theme;
-            }
-            // Otherwise treat it as a name substring to search for.
-            if let Some(theme) = Self::search(&want) {
+            if let Some(theme) = Self::named(&want) {
                 return theme;
             }
             eprintln!("lighted: theme '{want}' not found");
         }
         Self::search("").unwrap_or_else(Self::default)
+    }
+
+    /// The theme `want` names: the path of a theme file, or part of the
+    /// file name of one of the installed Zed themes.
+    pub fn named(want: &str) -> Option<Theme> {
+        let path = PathBuf::from(want);
+        if path.is_file()
+            && let Some(theme) = Self::load_file(&path)
+        {
+            return Some(theme);
+        }
+        if want.trim().is_empty() {
+            return None;
+        }
+        Self::search(want.trim())
     }
 
     /// The built-in fallback palette, used when no Zed theme is found.

@@ -4,7 +4,7 @@
 //! backgrounds and the cursor drawn as rectangles.
 
 use glyphon::cosmic_text::{Style as FontStyle, Weight};
-use glyphon::{Attrs, Buffer, Color, Family, Shaping, Wrap};
+use glyphon::{Attrs, Buffer, Color, Shaping, Wrap};
 
 use crate::editor::PADDING;
 use crate::terminal::ansi_rgb;
@@ -157,7 +157,7 @@ impl WindowState {
         let (rows, cols) = screen.size();
         let (fg, bg) = (self.theme.foreground, self.theme.background);
         let base = Attrs::new()
-            .family(Family::Monospace)
+            .family(crate::view::style::document_family())
             .color(Color::rgb(fg.0, fg.1, fg.2));
 
         // Runs of cells that look alike become one span of text.

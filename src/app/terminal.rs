@@ -57,7 +57,8 @@ impl Application {
                     let _ = proxy.send_event(());
                 }
             };
-            match Terminal::spawn(&cwd, rows, cols, wake) {
+            let shell = self.settings.terminal_shell.as_deref();
+            match Terminal::spawn(shell, &cwd, rows, cols, wake) {
                 Ok(terminal) => self.terminal = Some(terminal),
                 Err(err) => {
                     state.set_terminal_open(false);
@@ -70,7 +71,7 @@ impl Application {
     }
 
     /// Redraw the panel from the terminal's screen.
-    fn refresh_terminal(&mut self) {
+    pub(crate) fn refresh_terminal(&mut self) {
         if let (Some(state), Some(terminal)) = (self.window_state.as_mut(), self.terminal.as_ref())
         {
             state.set_terminal_screen(terminal.screen());
