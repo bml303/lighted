@@ -217,6 +217,10 @@ impl Application {
                     self.close_tab_at(idx);
                 } else {
                     self.activate_tab(idx);
+                    // A double click on a preliminary tab keeps it.
+                    if clicks >= 2 {
+                        self.keep_active_tab();
+                    }
                 }
             }
             return;
@@ -276,7 +280,13 @@ impl Application {
                     s.toggle_sidebar_dir(&entry.path);
                 }
             } else {
-                self.open_file(entry.path);
+                // One click looks at the file, in a preliminary tab; a
+                // double click opens it to stay.
+                if clicks == 1 {
+                    self.open_file_transient(entry.path);
+                } else {
+                    self.open_file(entry.path);
+                }
                 if let Some(s) = self.window_state.as_mut() {
                     s.window.request_redraw();
                 }

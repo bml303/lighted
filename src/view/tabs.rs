@@ -13,15 +13,19 @@ impl WindowState {
         self.tab_widths.clear();
         let metrics = Metrics::new(TAB_LABEL_FONT, TAB_LABEL_FONT * 1.5);
         for idx in 0..self.views.len() {
-            let label = editors[self.views[idx].doc].label();
+            let editor = &editors[self.views[idx].doc];
+            // A preliminary tab that is edited is there to stay.
+            self.views[idx].transient &= !editor.dirty;
+            let label = editor.label();
+            let attrs = Attrs::new().family(Family::Monospace);
+            let attrs = if self.views[idx].transient {
+                attrs.style(glyphon::Style::Italic)
+            } else {
+                attrs
+            };
             let mut buf = Buffer::new(&mut self.font_system, metrics);
             buf.set_size(None, None); // no wrapping: tabs size to their label
-            buf.set_text(
-                &label,
-                &Attrs::new().family(Family::Monospace),
-                Shaping::Advanced,
-                None,
-            );
+            buf.set_text(&label, &attrs, Shaping::Advanced, None);
             buf.shape_until_scroll(&mut self.font_system, false);
             // Measure the label: cursor position at end-of-text.
             let text_w = buf
