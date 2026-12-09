@@ -24,6 +24,10 @@ impl Application {
         if self.palette_key(&key_event) {
             return;
         }
+        // While the terminal has the keyboard, keys are the shell's.
+        if self.terminal_key(&key_event) {
+            return;
+        }
         let PhysicalKey::Code(key_code) = key_event.physical_key else {
             return;
         };
@@ -193,6 +197,13 @@ impl Application {
             return;
         }
 
+        // A click on a tab gives the keyboard back to the documents.
+        if my <= TOP_BAR_HEIGHT
+            && let Some(s) = self.window_state.as_mut()
+        {
+            s.terminal.focused = false;
+        }
+
         // 2. Tab bar? (sits below the menu bar)
         if my <= TOP_BAR_HEIGHT {
             let hit = self.window_state.as_ref().and_then(|s| {
@@ -209,6 +220,24 @@ impl Application {
                 }
             }
             return;
+        }
+
+        // The terminal panel: a press on its top edge starts resizing it,
+        // a click inside gives it the keyboard.
+        if let Some(s) = self.window_state.as_mut() {
+            if s.on_terminal_edge(mx, my) {
+                s.terminal.resizing = true;
+                return;
+            }
+            let inside = s.in_terminal(mx, my);
+            if s.terminal.focused != inside {
+                s.terminal.focused = inside;
+                s.window.request_redraw();
+            }
+            if inside {
+                s.sidebar_focused = false;
+                return;
+            }
         }
 
         // 3. Sidebar (when open). A press on its right edge starts
@@ -429,6 +458,7 @@ impl Application {
             Command::ReplaceAll => {}
             Command::ToggleSidebar => self.toggle_sidebar(),
             Command::ToggleWordWrap => self.toggle_word_wrap(),
+            Command::ToggleTerminal => self.toggle_terminal(),
             Command::ShowPalette => self.toggle_palette(),
             Command::FindFile => self.toggle_file_finder(),
             Command::FindInFiles => self.toggle_project_search(),

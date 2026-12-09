@@ -173,6 +173,10 @@ impl Application {
     pub(crate) fn open_file(&mut self, path: std::path::PathBuf) {
         // Compare canonical paths, so `src/main.rs` from the command line
         // and `/abs/…/src/main.rs` from a dialog are the same document.
+        // Opening a file means wanting to see it: typing goes there.
+        if let Some(state) = self.window_state.as_mut() {
+            state.terminal.focused = false;
+        }
         let canonical = std::fs::canonicalize(&path).ok();
         let same_file = |e: &Editor| {
             e.source.as_deref().is_some_and(|s| {

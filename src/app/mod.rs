@@ -13,6 +13,7 @@ mod palette;
 mod preview;
 mod search;
 mod tabs;
+mod terminal;
 mod watch;
 
 use std::sync::Arc;
@@ -78,6 +79,8 @@ pub(crate) struct Application {
     /// Highlighters for the code blocks of Markdown previews, by the file
     /// name standing for their language.
     preview_highlighters: HashMap<String, crate::highlight::Highlighter>,
+    /// The integrated terminal's shell, once it has been started.
+    terminal: Option<crate::terminal::Terminal>,
     /// The completion request that is waiting for its answer, if any.
     completion_pending: Option<completion::PendingCompletion>,
     /// Document version counter for didChange (must increase monotonically).
@@ -148,6 +151,7 @@ impl Application {
             lsp_server: None,
             lsp_uri: None,
             completion_pending: None,
+            terminal: None,
             preview_highlighters: HashMap::new(),
             doc_version: 1,
             watcher,
@@ -210,6 +214,7 @@ impl winit::application::ApplicationHandler for Application {
         self.drain_dialogs();
         self.drain_lsp();
         self.drain_watcher();
+        self.drain_terminal();
     }
 
     /// Runs after each batch of events: the one place the app exits, once
@@ -226,6 +231,8 @@ impl winit::application::ApplicationHandler for Application {
         if let Some(state) = self.window_state.as_mut() {
             state.sync_background_views(&self.editors);
         }
+        // The terminal panel may have changed size.
+        self.sync_terminal_size();
         // A previewed document may have been edited.
         self.sync_previews();
     }
@@ -272,9 +279,16 @@ impl winit::application::ApplicationHandler for Application {
                     if state.sidebar_resizing {
                         state.set_sidebar_width(x);
                     }
+                    // The same for the terminal panel's top edge.
+                    if state.terminal.resizing {
+                        state.set_terminal_top(y);
+                    }
                     let on_edge = state.sidebar_resizing || state.on_sidebar_edge(x, y);
+                    let on_terminal_edge = state.terminal.resizing || state.on_terminal_edge(x, y);
                     state.window.set_cursor(if on_edge {
                         winit::window::CursorIcon::ColResize
+                    } else if on_terminal_edge {
+                        winit::window::CursorIcon::RowResize
                     } else {
                         winit::window::CursorIcon::Default
                     });
@@ -340,6 +354,7 @@ impl winit::application::ApplicationHandler for Application {
                     state.scrollbar_drag = None;
                     state.selecting = false;
                     state.sidebar_resizing = false;
+                    state.terminal.resizing = false;
                 }
             }
 
@@ -364,6 +379,17 @@ impl winit::application::ApplicationHandler for Application {
                     } else {
                         (d_lines, sideways)
                     };
+                    // Over the terminal it scrolls back through its output.
+                    if state
+                        .last_mouse
+                        .is_some_and(|(x, y)| state.in_terminal(x, y))
+                    {
+                        state.terminal.wheel -= d_lines;
+                        let rows = state.terminal.wheel.trunc();
+                        state.terminal.wheel -= rows;
+                        self.scroll_terminal(rows as i32);
+                        return;
+                    }
                     // Over the file tree the wheel scrolls the tree.
                     let over_sidebar = state.sidebar_open
                         && state

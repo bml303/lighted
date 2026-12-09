@@ -6,7 +6,7 @@
 //! their index into `Application::editors`, like everywhere else.
 
 use crate::view::WindowState;
-use crate::view::layout::{MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT};
+use crate::view::layout::MENU_BAR_HEIGHT;
 
 pub(crate) struct Pane {
     /// The pane's documents, in tab order.
@@ -138,7 +138,7 @@ impl Panes {
 
 impl WindowState {
     /// Left edge of the document area: right of the sidebar, when open.
-    fn doc_left(&self) -> f32 {
+    pub(crate) fn doc_left(&self) -> f32 {
         if self.sidebar_open {
             self.sidebar_width
         } else {
@@ -158,7 +158,7 @@ impl WindowState {
 
     /// The pane under the point `(x, y)`, tab bar included.
     pub(crate) fn pane_at(&self, x: f32, y: f32) -> Option<usize> {
-        if y < MENU_BAR_HEIGHT || y >= self.height() - STATUS_BAR_HEIGHT || x < self.doc_left() {
+        if y < MENU_BAR_HEIGHT || y >= self.doc_bottom() || x < self.doc_left() {
             return None;
         }
         (0..self.panes.list.len())

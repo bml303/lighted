@@ -106,7 +106,7 @@ impl WindowState {
                 left: pane_x as i32,
                 top: oy as i32,
                 right: (pane_x + pane_w) as i32,
-                bottom: (self.height() - STATUS_BAR_HEIGHT) as i32,
+                bottom: self.doc_bottom() as i32,
             };
             let view = &self.views[v];
             areas.push(TextArea {
@@ -189,6 +189,26 @@ impl WindowState {
                     top: TOP_BAR_HEIGHT as i32,
                     right: (self.sidebar_width - 4.0) as i32,
                     bottom: (self.height() - STATUS_BAR_HEIGHT) as i32,
+                },
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+
+        // The terminal's screen, clipped to its panel.
+        if let (Some((tx, ty)), Some((px, py, pw, ph))) =
+            (self.terminal_origin(), self.terminal_rect())
+        {
+            areas.push(TextArea {
+                buffer: &self.terminal.buffer,
+                left: tx,
+                top: ty,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: px as i32,
+                    top: py as i32,
+                    right: (px + pw) as i32,
+                    bottom: (py + ph) as i32,
                 },
                 default_color: fg,
                 custom_glyphs: &[],
@@ -327,7 +347,7 @@ impl WindowState {
                 pane_x,
                 MENU_BAR_HEIGHT,
                 1.0,
-                self.height() - MENU_BAR_HEIGHT - STATUS_BAR_HEIGHT,
+                self.doc_bottom() - MENU_BAR_HEIGHT,
                 separator,
             );
         }
@@ -394,7 +414,7 @@ impl WindowState {
         // Positions come from the (scroll-aware) buffer so markers track
         // scrolled text; lines outside the viewport are skipped.
         let gutter_color = rgba(self.theme.modified);
-        let doc_bottom = self.height() - STATUS_BAR_HEIGHT;
+        let doc_bottom = self.doc_bottom();
         for &(_, v) in &shown {
             let (ox, oy) = (self.text_left_of(v), TOP_BAR_HEIGHT + PADDING);
             let view = &self.views[v];
@@ -452,6 +472,23 @@ impl WindowState {
             }
         }
 
+        // Terminal panel: its background (drawn over whatever of the
+        // documents reaches down here), a line along its top, the cells
+        // with a background of their own, and the cursor's cell — solid
+        // while the terminal has the keyboard, faint otherwise.
+        if let Some((px, py, pw, ph)) = self.terminal_rect() {
+            push_rect(&mut vertices, px, py, pw, ph, shade(bg, 0.7));
+            push_rect(&mut vertices, px, py, pw, 1.0, separator);
+            for ((rx, ry, rw, rh), color) in self.terminal_backgrounds() {
+                push_rect(&mut vertices, rx, ry, rw, rh, rgba(color));
+            }
+            if let Some((rx, ry, rw, rh)) = self.terminal_cursor() {
+                let mut color = rgba(self.theme.foreground);
+                color[3] = if self.terminal.focused { 0.55 } else { 0.2 };
+                push_rect(&mut vertices, rx, ry, rw, rh, color);
+            }
+        }
+
         // Status bar background (bottom strip) + top border. Behind the text
         // range: the status message rides the glyphon pass on top of it.
         let h = self.height();
@@ -485,7 +522,8 @@ impl WindowState {
         let (pane_x, pane_w) = self.pane_rect(self.focused_pane());
         let in_view =
             cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
-        if self.views[self.active].preview_code.is_none() && in_view {
+        let typing_here = !self.terminal.focused;
+        if self.views[self.active].preview_code.is_none() && in_view && typing_here {
             let (x, y, w, h) = cursor_rect;
             push_rect(&mut vertices, x, y, w, h, rgba(self.theme.foreground));
         }

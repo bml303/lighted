@@ -67,6 +67,7 @@ impl WindowState {
             .filter(|w| *w > 0.0)
             .unwrap_or(self.font_size * 0.6);
 
+        self.terminal.buffer.set_metrics(metrics);
         for view in &mut self.views {
             view.text_buffer.set_metrics(metrics);
             view.line_number_buffer.set_metrics(metrics);
