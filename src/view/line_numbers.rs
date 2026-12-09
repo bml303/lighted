@@ -31,7 +31,9 @@ impl WindowState {
         // a document line, `None` on the continuation rows of a wrapped line.
         let mut rows: Vec<Option<usize>> = Vec::new();
         let mut top = 0.0;
-        for run in self.views[idx].text_buffer.layout_runs() {
+        // (Lines folded away take no room: they have no row.)
+        let runs = self.views[idx].text_buffer.layout_runs();
+        for run in runs.filter(|run| run.line_height > 0.0) {
             if rows.is_empty() {
                 top = run.line_top;
             }

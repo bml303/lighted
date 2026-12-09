@@ -87,6 +87,10 @@ pub(crate) enum Command {
     ShowProblems,
     NextProblem,
     PrevProblem,
+    Fold,
+    Unfold,
+    FoldAll,
+    UnfoldAll,
 }
 
 impl Command {
@@ -162,6 +166,10 @@ impl Command {
         Command::ShowProblems,
         Command::NextProblem,
         Command::PrevProblem,
+        Command::Fold,
+        Command::Unfold,
+        Command::FoldAll,
+        Command::UnfoldAll,
     ];
 
     /// The command's identifier in a keymap file: its variant name in
@@ -256,6 +264,10 @@ impl Command {
             Command::ShowProblems => "Problems…",
             Command::NextProblem => "Go to Next Problem",
             Command::PrevProblem => "Go to Previous Problem",
+            Command::Fold => "Fold",
+            Command::Unfold => "Unfold",
+            Command::FoldAll => "Fold All",
+            Command::UnfoldAll => "Unfold All",
         }
     }
 }
@@ -503,6 +515,10 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-shift-m", Command::ShowProblems),
     ("f8", Command::NextProblem),
     ("shift-f8", Command::PrevProblem),
+    ("f9", Command::Fold),
+    ("shift-f9", Command::Unfold),
+    ("ctrl-f9", Command::FoldAll),
+    ("ctrl-shift-f9", Command::UnfoldAll),
 ];
 
 /// Maps chords to commands.

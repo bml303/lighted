@@ -144,8 +144,13 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
+
+**Folding:**
+- **F9** folds the block the cursor is in: the lines under the cursor's line that are indented further — a function's body, a block, a list — or, if there are none, the block that line is part of. Three dots after the line stand for what is hidden; a closing `}` stays in sight. F9 again folds the next block out.
+- **Shift+F9** on a folded line opens it again, and so does a click on the dots. **Ctrl+F9** folds everything that can be folded, **Ctrl+Shift+F9** opens everything. (All four are in the View menu too.)
+- A fold opens by itself when the cursor ends up inside — going to a definition, a search match, a problem — or when its hidden lines are edited. Up, Down, Left and Right step over it. Folds belong to the pane: the same file in two panes can be folded differently. They are not kept when the tab is closed.
 
 **Snippets:**
 - A completion with places to fill in — a call with its arguments, `for … in … {}` — is inserted with the first place selected: type over it, **Tab** goes to the next, **Shift+Tab** back; after the last the cursor is left where the snippet says. **Esc**, or moving the cursor out of the snippet, makes Tab a Tab again.
@@ -252,6 +257,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
+  - `folds.rs` — code folding: which lines a view hides (as empty lines of no height in its buffer, so lines still map 1:1), what a block is, and the marks.
   - `menu.rs`, `hover.rs`, `hints.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
@@ -460,6 +466,8 @@ Phase 3 is delivered in sub-phases:
   in one list; next / previous problem.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
+- ~~**Phase 9f — folding**~~ ✅ done: blocks fold by indentation, per
+  pane; folds follow edits and open when the cursor lands inside.
 - ~~**Phase 9e — snippets**~~ ✅ done: tab stops for completions with
   places to fill in, and a file of your own snippets.
 - **Next:** go to matching bracket, a debugger, or the plugin API.

@@ -28,9 +28,23 @@ impl WindowState {
             return; // not a full line yet — wait for more delta
         }
         let mut scroll = view.text_buffer.scroll();
-        let max_line = view.max_scroll as i64;
-        let new_line = (scroll.line as i64 + whole as i64).clamp(0, max_line);
-        scroll.line = new_line as usize;
+        // Line by line, passing over what is folded away.
+        let mut line = scroll.line.min(view.max_scroll);
+        for _ in 0..whole.abs() as usize {
+            let next = if whole > 0.0 {
+                let next = line + 1;
+                Some(view.folds.span(next).map_or(next, |(_, last)| last + 1))
+                    .filter(|next| *next <= view.max_scroll)
+            } else {
+                let next = line.checked_sub(1);
+                next.map(|next| view.folds.span(next).map_or(next, |(first, _)| first - 1))
+            };
+            match next {
+                Some(next) => line = next,
+                None => break,
+            }
+        }
+        scroll.line = line;
         scroll.vertical = 0.0; // wheel scrolling snaps to line boundaries
         view.text_buffer.set_scroll(scroll);
         view.text_buffer
@@ -164,10 +178,22 @@ impl WindowState {
                 };
                 rows.map_or(line_height, height).ceil() as usize
             } else {
-                rows.map_or(1, |rows| rows.len())
+                // (A line folded away is a row of no height: none.)
+                rows.map_or(1, |rows| {
+                    rows.iter()
+                        .filter(|row| row.line_height_opt != Some(0.0))
+                        .count()
+                })
             }
         });
         let max_scroll = max_scroll_line(rows_from_end, n_lines, visible);
+        // (Should that be a line folded away: the first one in sight
+        // after it is what is on top then.)
+        let max_scroll = match self.views[idx].folds.span(max_scroll) {
+            Some((_, last)) if last + 1 < n_lines => last + 1,
+            Some((first, _)) => first - 1,
+            None => max_scroll,
+        };
         self.views[idx].max_scroll = max_scroll;
 
         let mut scroll = self.views[idx].text_buffer.scroll();

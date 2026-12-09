@@ -120,7 +120,9 @@ fn overlay_text(buffer: &Buffer, hints: &Hints, lines: &[String], width: f32) ->
     if hints.list.is_empty() {
         return (text, top);
     }
-    for (row, run) in buffer.layout_runs().enumerate() {
+    // (Lines folded away take no room: they have no row.)
+    let runs = buffer.layout_runs().filter(|run| run.line_height > 0.0);
+    for (row, run) in runs.enumerate() {
         if row == 0 {
             top = run.line_top;
         }
@@ -180,7 +182,7 @@ impl WindowState {
             let Some(text) = editor.lines().get(line) else {
                 continue;
             };
-            if old.gaps(line, text) == view.hints.gaps(line, text) {
+            if old.gaps(line, text) == view.hints.gaps(line, text) || view.folds.hidden(line) {
                 continue;
             }
             let mut attrs = line_attrs(view.highlighter.line(line), &self.theme);
