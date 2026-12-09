@@ -2,12 +2,20 @@
 name = "lighted"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
+description = "A native, GPU-rendered code editor"
+repository = "https://github.com/bml303/lighted"
+readme = "README.md"
+keywords = ["editor", "text-editor", "gui", "wgpu"]
+categories = ["text-editors"]
 
 [dependencies]
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
-glyphon = { git = "https://github.com/grovesNL/glyphon.git" }
+# The released 0.12.0 is built for wgpu 30; this is the commit that moved
+# it to wgpu 31. Back to a version number with the next release.
+glyphon = { git = "https://github.com/grovesNL/glyphon.git", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
 notify = "9.0.0"
 pollster = "1.0.3"
 portable-pty = "0.9.0"
@@ -32,3 +40,9 @@ tree-sitter-yaml = "0.7.2"
 vt100 = "0.18.1"
 wgpu = "31.0.1"
 winit = "0.30.13"
+
+# What is shipped: small and fast rather than quick to build.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
