@@ -144,7 +144,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Folding:**
@@ -195,6 +195,9 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - An amber bar in front of a line marks it as changed since the last commit (updated when a file is saved or its tab is shown).
 - **Ctrl+Shift+D** — show the changes in the active file: a read-only tab ("Changes: name") with every line of the file, the added lines tinted green, the removed ones — shown in between, with a `-` for a line number — tinted red. It opens at the first change and follows the file as it is saved or changed on disk; unsaved edits show once saved. A file git does not track yet is new as a whole.
 - **Enter** in that tab (or **Ctrl+Shift+D** again) goes to the file, at the line the cursor is on; **Alt+-** comes back.
+- **Alt+F3** / **Alt+Shift+F3** go to the next / previous change in the file (the lines marked in the gutter, as of the last save), around the ends.
+- *Revert Change at Cursor* (Git menu, palette) takes the change the cursor is in back to what the last commit has: changed lines get their old text, added lines go, removed lines return. It is an edit like any other — **Ctrl+Z** undoes it, and nothing is saved. The file must be saved first, because changes are told from what is on disk.
+- **Alt+B** — blame: the status bar says who last changed the cursor's line, when, and in which commit (`a1b2c3d  Name, 2026-03-01: message`).
 - **Ctrl+Shift+G** — source control: the sidebar lists the repository's changed files in place of the file tree — the staged ones first, then the others, each with git's status letter (`M` modified, `A` added, `D` deleted, `?` not tracked yet). Again (while the list has the keyboard) brings the file tree back.
   - **↑/↓** move through the list. **Enter** or a click on a file shows its changes (the list keeps the keyboard, so ↓ Enter goes on to the next); **Space** or a double click stages it, or takes a staged file back. On a heading, Space stages or takes back everything under it.
   - **✓ Commit…** (Enter or a click; also *Commit…* in the Git menu and the palette) asks for a message and commits what is staged — or, if nothing is staged, every change. Files are committed as they are on disk; a notice says so if documents have unsaved changes.
@@ -204,7 +207,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
-- **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch…
+- **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch… / Go to Next Change / Go to Previous Change / Revert Change at Cursor / Blame Line
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
@@ -243,6 +246,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
   - `diff.rs` — diff tabs: a file's changes against the last commit, kept in step with the file.
+  - `changes.rs` — a file's changes from inside it: next / previous, taking one back, blame.
   - `scm.rs` — source control: the list of changes, staging, committing, switching branches.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
@@ -466,6 +470,8 @@ Phase 3 is delivered in sub-phases:
   in one list; next / previous problem.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
+- ~~**Phase 9g — changes**~~ ✅ done: next / previous change, revert
+  the change at the cursor, blame a line.
 - ~~**Phase 9f — folding**~~ ✅ done: blocks fold by indentation, per
   pane; folds follow edits and open when the cursor lands inside.
 - ~~**Phase 9e — snippets**~~ ✅ done: tab stops for completions with

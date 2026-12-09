@@ -393,9 +393,195 @@ fn parse_diff(diff: &str) -> Vec<DiffLine> {
     lines
 }
 
+/// One change of a file against the last commit: its lines `start..start
+/// + len` (0-based; none, if lines were only taken out — then `start`
+/// is where they were) stand where the lines `old` are in the commit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Hunk {
+    pub start: usize,
+    pub len: usize,
+    pub old: Vec<String>,
+}
+
+/// The changes of the file on disk against the last commit, in order.
+pub fn hunks(root: &Path, rel_path: &str) -> Vec<Hunk> {
+    git(
+        root,
+        &["diff", "HEAD", "--no-color", "--unified=0", "--", rel_path],
+    )
+    .map(|diff| parse_full_hunks(&diff))
+    .unwrap_or_default()
+}
+
+/// The hunks of a `--unified=0` diff of one file.
+fn parse_full_hunks(diff: &str) -> Vec<Hunk> {
+    let mut hunks: Vec<Hunk> = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            // @@ -12,7 +34,8 @@: the new side says where we are.
+            let Some(new_side) = rest.split(' ').find_map(|part| part.strip_prefix('+')) else {
+                continue;
+            };
+            let (start, len) = new_side.split_once(',').unwrap_or((new_side, "1"));
+            let (Ok(start), Ok(len)) = (start.parse::<usize>(), len.parse::<usize>()) else {
+                continue;
+            };
+            hunks.push(Hunk {
+                // (With no lines, `start` is the line they come after.)
+                start: if len == 0 {
+                    start
+                } else {
+                    start.saturating_sub(1)
+                },
+                len,
+                old: Vec::new(),
+            });
+        } else if let (Some(hunk), Some(old)) = (hunks.last_mut(), line.strip_prefix('-')) {
+            hunk.old.push(old.to_string());
+        }
+    }
+    hunks
+}
+
+/// Who last changed a line, and in which commit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Blame {
+    /// The commit's short hash; `None` for a line not committed yet.
+    pub commit: Option<String>,
+    pub author: String,
+    /// The day, as `YYYY-MM-DD` in the author's time zone.
+    pub date: String,
+    /// The first line of the commit message.
+    pub summary: String,
+}
+
+/// Who last changed line `line` (0-based) of the file.
+pub fn blame(root: &Path, rel_path: &str, line: usize) -> Option<Blame> {
+    let range = format!("{0},{0}", line + 1);
+    let out = git(
+        root,
+        &["blame", "--porcelain", "-L", &range, "--", rel_path],
+    )?;
+    parse_blame(&out)
+}
+
+/// Read the `--porcelain` blame of one line.
+fn parse_blame(out: &str) -> Option<Blame> {
+    let hash = out.split_whitespace().next()?;
+    let field = |name: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+    };
+    let time: i64 = field("author-time")?.parse().ok()?;
+    // The zone is +hhmm or -hhmm.
+    let zone = field("author-tz").unwrap_or("+0000");
+    let minutes = |digits: &str| -> Option<i64> {
+        Some(digits.get(..2)?.parse::<i64>().ok()? * 60 + digits.get(2..4)?.parse::<i64>().ok()?)
+    };
+    let offset = match zone.split_at_checked(1) {
+        Some(("-", digits)) => -minutes(digits).unwrap_or(0),
+        Some((_, digits)) => minutes(digits).unwrap_or(0),
+        None => 0,
+    };
+    Some(Blame {
+        commit: (!hash.bytes().all(|b| b == b'0')).then(|| hash.chars().take(7).collect()),
+        author: field("author")?.to_string(),
+        date: date_of(time + offset * 60),
+        summary: field("summary").unwrap_or_default().to_string(),
+    })
+}
+
+/// The day `seconds` after 1970 began is in, as `YYYY-MM-DD`.
+fn date_of(seconds: i64) -> String {
+    // (Days to a date: Howard Hinnant's `civil_from_days`.)
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn hunks_are_read_with_what_was_there() {
+        let dir = scratch_repo("hunks");
+        let (root, rel) = locate(&dir.join("a.txt")).unwrap();
+        assert!(hunks(&root, &rel).is_empty());
+        // `one` gone, `two` changed, two lines added at the end.
+        std::fs::write(dir.join("a.txt"), "2\nthree\nfour\nfive\n").unwrap();
+        let old = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            hunks(&root, &rel),
+            [
+                Hunk {
+                    start: 0,
+                    len: 1,
+                    old: old(&["one", "two"])
+                },
+                Hunk {
+                    start: 2,
+                    len: 2,
+                    old: old(&[])
+                },
+            ]
+        );
+        // Only a line taken out: where it was.
+        std::fs::write(dir.join("a.txt"), "one\nthree\n").unwrap();
+        assert_eq!(
+            hunks(&root, &rel),
+            [Hunk {
+                start: 1,
+                len: 0,
+                old: old(&["two"])
+            }]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_line_is_blamed() {
+        let dir = scratch_repo("blame");
+        let (root, rel) = locate(&dir.join("a.txt")).unwrap();
+        let blame_of = blame(&root, &rel, 1).expect("a blame");
+        assert_eq!(blame_of.author, "t");
+        assert_eq!(blame_of.summary, "first");
+        assert_eq!(blame_of.commit.as_ref().map(String::len), Some(7));
+        assert_eq!(blame_of.date.len(), 10);
+        // A line changed since is nobody's yet.
+        std::fs::write(dir.join("a.txt"), "one\n2\nthree\n").unwrap();
+        assert_eq!(blame(&root, &rel, 1).unwrap().commit, None);
+        assert!(blame(&root, &rel, 9).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+
+        let porcelain = "0123456789abcdef0123456789abcdef01234567 3 3 1\nauthor Ada L\n\
+            author-mail <a@example.com>\nauthor-time 1700000000\nauthor-tz -0800\n\
+            summary Fix the thing\nfilename a.txt\n\tthree\n";
+        assert_eq!(
+            parse_blame(porcelain),
+            Some(Blame {
+                commit: Some("0123456".to_string()),
+                author: "Ada L".to_string(),
+                date: "2023-11-14".to_string(),
+                summary: "Fix the thing".to_string(),
+            })
+        );
+        assert_eq!(date_of(0), "1970-01-01");
+        assert_eq!(date_of(951_782_400), "2000-02-29");
+        assert_eq!(date_of(1_735_689_599), "2024-12-31");
+    }
 
     /// A repository in a fresh temporary directory, with one commit of
     /// `a.txt` ("one\ntwo\nthree\n").
