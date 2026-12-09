@@ -82,8 +82,10 @@ pub struct CompletionItem {
     /// was typed; both default to the label.
     pub sort_text: String,
     pub filter_text: String,
-    /// The text to insert when the entry is picked.
+    /// The text to insert when the entry is picked — a snippet, with
+    /// places to fill in, if `snippet` says so.
     pub new_text: String,
+    pub snippet: bool,
     /// Where the text being completed starts, if the server says: a line
     /// and a column in UTF-16 units. `new_text` replaces from there to the
     /// cursor.
@@ -157,9 +159,8 @@ impl LspClient {
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "synchronization": { "didSave": true },
                     "publishDiagnostics": { "relatedInformation": true },
-                    // Plain text only: we don't expand snippets.
                     "completion": {
-                        "completionItem": { "snippetSupport": false },
+                        "completionItem": { "snippetSupport": true },
                         "contextSupport": true,
                     },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
@@ -981,14 +982,9 @@ pub fn parse_completions(result: &Value) -> Vec<CompletionItem> {
                 .map(String::from)
                 .or_else(|| text("insertText"))
                 .unwrap_or_else(|| label.clone());
-            // Format 2 is a snippet. We asked for plain text, but a server
-            // may send one anyway: keep its text, drop its markers.
-            let new_text = if item["insertTextFormat"].as_u64() == Some(2) {
-                plain_snippet(&new_text)
-            } else {
-                new_text
-            };
             Some(CompletionItem {
+                // Format 2 is a snippet (see `snippet`).
+                snippet: item["insertTextFormat"].as_u64() == Some(2),
                 detail: text("detail"),
                 sort_text: text("sortText").unwrap_or_else(|| label.clone()),
                 filter_text: text("filterText").unwrap_or_else(|| label.clone()),
@@ -998,36 +994,6 @@ pub fn parse_completions(result: &Value) -> Vec<CompletionItem> {
             })
         })
         .collect()
-}
-
-/// A snippet without its tab stops: `$1` and `$0` disappear, `${1:name}`
-/// becomes `name`, and `\$` becomes `$`.
-fn plain_snippet(snippet: &str) -> String {
-    let mut out = String::new();
-    let mut chars = snippet.chars().peekable();
-    // How many `${…}` placeholders we are inside of.
-    let mut depth = 0;
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => out.extend(chars.next()),
-            '$' => {
-                if chars.peek() == Some(&'{') {
-                    chars.next();
-                    depth += 1;
-                }
-                // The tab stop's number, and the `:` before a default.
-                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-                    chars.next();
-                }
-                if depth > 0 && chars.peek() == Some(&':') {
-                    chars.next();
-                }
-            }
-            '}' if depth > 0 => depth -= 1,
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// Did the server's `initialize` result ask for incremental document sync?
@@ -1171,7 +1137,12 @@ mod tests {
         assert_eq!(items[0].edit_start, Some((3, 6)));
         assert_eq!(
             (items[1].new_text.as_str(), items[1].filter_text.as_str()),
-            ("len()", "len")
+            ("len()$0", "len")
+        );
+        // (That one is a snippet; the others are plain text.)
+        assert_eq!(
+            [items[0].snippet, items[1].snippet, items[2].snippet],
+            [false, true, false]
         );
         assert_eq!(items[1].edit_start, None);
         assert_eq!(
@@ -1183,18 +1154,6 @@ mod tests {
         assert_eq!(parse_completions(&list["items"]).len(), 3);
         assert!(parse_completions(&Value::Null).is_empty());
         assert!(parse_completions(&json!({ "items": 3 })).is_empty());
-    }
-
-    #[test]
-    fn snippets_lose_their_markers() {
-        assert_eq!(plain_snippet("len()$0"), "len()");
-        assert_eq!(
-            plain_snippet("for ${1:item} in ${2:items} {$0}"),
-            "for item in items {}"
-        );
-        assert_eq!(plain_snippet("f(${1})"), "f()");
-        assert_eq!(plain_snippet("cost \\$5 {x}"), "cost $5 {x}");
-        assert_eq!(plain_snippet("${1:a${2:b}}c"), "abc");
     }
 
     #[test]

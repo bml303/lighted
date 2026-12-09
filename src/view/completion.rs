@@ -256,6 +256,7 @@ mod tests {
             sort_text: sort.to_string(),
             filter_text: label.to_string(),
             new_text: label.to_string(),
+            snippet: false,
             edit_start: None,
         }
     }

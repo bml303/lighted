@@ -172,6 +172,17 @@ pub struct PreviewOf {
     pub seen: Option<u64>,
 }
 
+/// A snippet that was inserted and still has places to fill in (see
+/// `Editor::insert_snippet`).
+struct SnippetSession {
+    /// The stops in the order they are visited, as ranges of the text at
+    /// `revision`.
+    stops: Vec<(Pos, Pos)>,
+    /// The stop Tab goes to next.
+    next: usize,
+    revision: u64,
+}
+
 /// What a diff tab shows: a file's changes against the last commit.
 pub struct DiffOf {
     /// The file (absolute).
@@ -242,6 +253,8 @@ pub struct Editor {
     /// Set if this is a file's changes against the last commit (see
     /// `app::diff`).
     pub diff: Option<DiffOf>,
+    /// The snippet being filled in, if any.
+    snippet: Option<SnippetSession>,
 }
 
 /// File content as document lines: one entry per line, without line
@@ -325,6 +338,7 @@ impl Editor {
             read_only: false,
             preview: None,
             diff: None,
+            snippet: None,
         }
     }
 
@@ -347,6 +361,7 @@ impl Editor {
             read_only: false,
             preview: None,
             diff: None,
+            snippet: None,
         }
     }
 
@@ -937,6 +952,120 @@ impl Editor {
         // Collapse the anchor to the cursor: typing always leaves a collapsed
         // caret afterwards (VSCode behavior).
         self.anchor = self.cursor;
+    }
+
+    // --- snippets ------------------------------------------------------------
+
+    /// Insert the snippet `body` (see `snippet`) in place of the text
+    /// from byte `from` of the cursor's line up to the cursor, as one undo
+    /// step, and go to its first stop. Tab then moves on from stop to stop
+    /// (`snippet_step`) until the last, where the cursor is left.
+    pub fn insert_snippet(&mut self, from: usize, body: &str) {
+        if self.read_only {
+            return;
+        }
+        self.clear_extras();
+        let line = self.cursor.line;
+        let text = &self.lines[line];
+        let indent: String = text
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let snippet = crate::snippet::parse(body, &indent, &self.indent_unit());
+        let start = Pos::new(line, from.min(self.cursor.index));
+        self.push_undo(None);
+        self.splice(start, Pos::from(self.cursor), &snippet.text);
+        // Where an offset into the snippet's text is in the document.
+        let at = |offset: usize| {
+            let before = &snippet.text[..offset];
+            match before.rfind('\n') {
+                Some(line_start) => Pos::new(
+                    start.line + before.matches('\n').count(),
+                    offset - line_start - 1,
+                ),
+                None => Pos::new(start.line, start.index + offset),
+            }
+        };
+        self.snippet = Some(SnippetSession {
+            stops: snippet
+                .stops
+                .iter()
+                .map(|stop| (at(stop.start), at(stop.end)))
+                .collect(),
+            next: 0,
+            revision: self.revision,
+        });
+        self.snippet_step(true);
+    }
+
+    /// Is a snippet being filled in?
+    pub fn in_snippet(&self) -> bool {
+        self.snippet.is_some()
+    }
+
+    /// Stop filling in the snippet: Tab is Tab again. True if there was one.
+    pub fn end_snippet(&mut self) -> bool {
+        self.snippet.take().is_some()
+    }
+
+    /// Go to the snippet's next stop — or, with `forward` false, back to
+    /// the one before — and select what is there. Reaching the last stop
+    /// ends the snippet. False (and the snippet is over) if there is none,
+    /// or the cursor has left it.
+    pub fn snippet_step(&mut self, forward: bool) -> bool {
+        let Some(mut session) = self.snippet.take() else {
+            return false;
+        };
+        // The stops as they are in the text now.
+        let Some(changes) = self.changes_since(session.revision) else {
+            return false;
+        };
+        // (A stop grows with what is typed at its end: its end moves
+        // with text inserted there, where a position otherwise stays.)
+        let grow = |end: Pos, change: &Change| {
+            if end == change.start {
+                change.new_end
+            } else {
+                map_pos(end, change)
+            }
+        };
+        for (start, end) in &mut session.stops {
+            *start = changes.iter().fold(*start, map_pos);
+            *end = changes.iter().fold(*end, grow).max(*start);
+        }
+        session.revision = self.revision;
+        // (The first step is taken from where the snippet was inserted.)
+        let first = session.stops.iter().map(|stop| stop.0).min();
+        let last = session.stops.iter().map(|stop| stop.1).max();
+        let cursor = Pos::from(self.cursor);
+        let inside =
+            first.is_some_and(|first| cursor >= first) && last.is_some_and(|last| cursor <= last);
+        if !inside && session.next > 0 {
+            return false;
+        }
+        let target = if forward {
+            session.next
+        } else {
+            // `next - 1` is the stop the cursor is at.
+            match session.next.checked_sub(2) {
+                Some(target) => target,
+                None => {
+                    self.snippet = Some(session);
+                    return true; // at the first stop already
+                }
+            }
+        };
+        let Some(&(start, end)) = session.stops.get(target) else {
+            return false;
+        };
+        self.clear_extras();
+        self.anchor = self.clamp_cursor(Cursor::new(start.line, start.index));
+        self.cursor = self.clamp_cursor(Cursor::new(end.line, end.index));
+        session.next = target + 1;
+        if session.next < session.stops.len() {
+            self.snippet = Some(session);
+        }
+        true
     }
 
     // --- auto-closing pairs --------------------------------------------------
@@ -2175,6 +2304,55 @@ mod tests {
             assert!(e.undo(), "op {op}");
             assert_eq!(e.lines(), &["hello world"], "op {op}");
         }
+    }
+
+    #[test]
+    fn a_snippet_is_filled_in_stop_by_stop() {
+        let mut e = Editor::new_empty();
+        e.paste("    fo");
+        e.insert_snippet(4, "for ${1:item} in ${2:list} {\n\t$0\n}");
+        assert_eq!(e.text(), "    for item in list {\n        \n    }");
+        // The first stop is selected: typing replaces it.
+        assert_eq!(e.selected_text().as_deref(), Some("item"));
+        assert!(e.in_snippet());
+        e.type_text("x");
+        assert!(e.snippet_step(true));
+        assert_eq!(e.selected_text().as_deref(), Some("list"));
+        // Back to the first, which holds what was typed; and on again.
+        assert!(e.snippet_step(false));
+        assert_eq!(e.selected_text().as_deref(), Some("x"));
+        assert!(e.snippet_step(false));
+        assert_eq!(e.selected_text().as_deref(), Some("x"));
+        assert!(e.snippet_step(true));
+        e.type_text("0..n");
+        assert_eq!(e.text(), "    for x in 0..n {\n        \n    }");
+        // The last stop is where the cursor stays, and the snippet ends.
+        assert!(e.snippet_step(true));
+        assert_eq!((e.cursor.line, e.cursor.index), (1, 8));
+        assert!(!e.has_selection());
+        assert!(!e.in_snippet());
+        assert!(!e.snippet_step(true));
+        // All of it is one undo step, plus the typing.
+        e.undo();
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "    fo");
+    }
+
+    #[test]
+    fn a_snippet_ends_when_the_cursor_leaves_it() {
+        let mut e = Editor::new_empty();
+        e.paste("first\n");
+        e.insert_snippet(0, "call(${1:a}, ${2:b})");
+        assert_eq!(e.selected_text().as_deref(), Some("a"));
+        e.set_cursor(0, 0, false);
+        assert!(!e.snippet_step(true));
+        assert!(!e.in_snippet());
+        // A snippet without places to fill in is just text.
+        e.set_cursor(0, 5, false);
+        e.insert_snippet(5, "!");
+        assert_eq!(e.lines()[0], "first!");
+        assert!(!e.in_snippet());
     }
 
     #[test]

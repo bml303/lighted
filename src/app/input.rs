@@ -124,6 +124,14 @@ impl Application {
         if self.completion_key(key_code) {
             return;
         }
+        // Tab moves through the stops of a snippet, or expands one of
+        // the user's; Escape is done with the snippet.
+        if key_code == KeyCode::Tab && !alt && self.snippet_tab(shift) {
+            return;
+        }
+        if key_code == KeyCode::Escape {
+            self.end_snippet();
+        }
         // Escape goes back to a single cursor.
         if key_code == KeyCode::Escape
             && let Some(state) = self.window_state.as_mut()
@@ -566,6 +574,7 @@ impl Application {
             Command::SignatureHelp => self.request_signature(true),
             Command::OpenKeymap => self.open_keymap_file(),
             Command::OpenSettings => self.open_settings_file(),
+            Command::OpenSnippets => self.open_snippets_file(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
             Command::ZoomReset => self.zoom(None),

@@ -144,8 +144,19 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
+
+**Snippets:**
+- A completion with places to fill in — a call with its arguments, `for … in … {}` — is inserted with the first place selected: type over it, **Tab** goes to the next, **Shift+Tab** back; after the last the cursor is left where the snippet says. **Esc**, or moving the cursor out of the snippet, makes Tab a Tab again.
+- Your own snippets live in `~/.config/lighted/snippets.json` (or the path in `$LIGHTED_SNIPPETS`); *Open Snippets File* (File menu, palette) opens it, and saving it applies it. Per language — `rust`, `python`, `javascript`, `typescript`, `tsx`, `go`, `c`, `cpp`, `bash`, `json`, `toml`, `yaml`, `html`, `css`, `markdown` — or `"*"` for all, a word and what it becomes when **Tab** is pressed right after it:
+
+  ```json
+  { "rust": { "pfn": "pub fn ${1:name}($2) {\n\t$0\n}" },
+    "*":    { "todo": ["TODO(${1:me}): $0"] } }
+  ```
+
+  `$1`, `$2` … are the places Tab visits in order, `${1:name}` one with text already there, `$0` where the cursor ends up. A body may be a list of lines; lines after the first are indented like the line the word was on, and a tab in a body is one step of indentation. A language's snippet wins over a `"*"` one of the same word.
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
@@ -187,7 +198,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - What git does elsewhere — a commit in the terminal, another branch — shows at once: the repository's `.git` directory is watched.
 
 **Menu bar:**
-- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
+- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
 - **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch…
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
@@ -231,6 +242,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
+  - `snippets.rs` — the user's snippets file, expanding a word with Tab, and Tab through a snippet's stops.
   - `language.rs` — starting the language server and keeping it in sync. There is one server per kind of server and workspace (the nearest folder with a `Cargo.toml`, `package.json` …), so files of two projects each get answers about their own.
   - `settings.rs` — the settings file: reading it, applying it, and writing back what is changed from within the app (zoom, word wrap).
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
@@ -248,6 +260,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
 - `src/project.rs` — the project's file list (`git ls-files`, or a directory walk), fuzzy ranking of paths for the file finder, and the project-wide text search.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
+- `src/snippet.rs` — the snippet syntax (`$1`, `${1:text}`, `$0`), read into text and stops.
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing for the gutter, and whole-file diffs for the diff tabs.
 - `src/language.rs` — the language registry: for each language its file extensions, tree-sitter grammar, highlighting query and language server.
 - `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
@@ -309,7 +322,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Opening a file whose language has a server (see **Languages**) spawns it, if installed, for the project root (the nearest ancestor with `Cargo.toml`, `package.json`, `go.mod`, …) and performs the `initialize` handshake; the file is `didOpen`'d in the server. Each kind of server is started once and kept running; one that is not installed is not tried again.
 - Edits are sent as incremental `didChange` notifications (just the changed ranges, in UTF-16 columns) when the server advertises `TextDocumentSyncKind.Incremental`, as rust-analyzer does; otherwise, or when the change log has been trimmed, the full text is sent. Switching tabs `didClose`s the old document and `didOpen`s the new one.
 - `LIGHTED_LSP_LOG=1` prints the start of every message exchanged with the server to stderr.
-- Completion: `textDocument/completion` is sent without waiting; the answer comes back through the same channel as everything else and is matched by its request id. An answer for text that has changed since is dropped (a newer request is already out). The popup filters its entries locally as you type, then swaps in the fresh list. Snippet entries are inserted as plain text, and entries that need extra edits elsewhere (auto-imports) insert only the name.
+- Completion: `textDocument/completion` is sent without waiting; the answer comes back through the same channel as everything else and is matched by its request id. An answer for text that has changed since is dropped (a newer request is already out). The popup filters its entries locally as you type, then swaps in the fresh list. Snippet entries (`insertTextFormat` 2) are read by `snippet.rs` into text and the ranges of its stops, and inserted as one undo step; the editor keeps the stops as positions, moves them with every edit (the end of a stop grows with what is typed there), and Tab selects the next. Entries that need extra edits elsewhere (auto-imports) insert only the name.
 - Requests *from* the server get an empty answer, so a server waiting on one doesn't stall.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - Every open document of a language with a server is open in that server (`didOpen`), is kept current there whichever tab is showing (`didChange`), and is closed there with its tab (`didClose`). Saving sends `didSave`, which is what makes rust-analyzer run `cargo check` again.
@@ -447,8 +460,10 @@ Phase 3 is delivered in sub-phases:
   in one list; next / previous problem.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
-- **Next:** go to matching bracket, snippets, a debugger, or the plugin API.
-- **Later — ecosystem:** snippets, own WASM plugin API,
+- ~~**Phase 9e — snippets**~~ ✅ done: tab stops for completions with
+  places to fill in, and a file of your own snippets.
+- **Next:** go to matching bracket, a debugger, or the plugin API.
+- **Later — ecosystem:** own WASM plugin API,
   and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)
