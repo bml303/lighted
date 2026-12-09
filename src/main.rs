@@ -53,7 +53,8 @@ use winit::event_loop::EventLoop;
 
 fn main() {
     // `lighted <file>` opens the file; `lighted <folder>` opens the folder in
-    // the file tree with an empty document.
+    // the file tree with an empty document; `lighted` alone opens what was
+    // open when it was last quit.
     let path = std::env::args().nth(1).map(std::path::PathBuf::from);
     let initial_root = path.as_ref().filter(|p| p.is_dir()).cloned();
     let editor = match &initial_root {
@@ -71,7 +72,7 @@ fn main() {
     // the event loop (created here because in winit 0.30 only `EventLoop` —
     // not `ActiveEventLoop` — has `create_proxy`).
     let wakeup = event_loop.create_proxy();
-    let mut app = Application::new(editor, theme, wakeup, initial_root);
+    let mut app = Application::new(editor, theme, wakeup, initial_root, path.is_none());
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("lighted: {err:?}");
         std::process::exit(1);

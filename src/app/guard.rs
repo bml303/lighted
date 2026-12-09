@@ -86,7 +86,10 @@ impl Application {
     /// Carry out a held-back action, discarding whatever is still unsaved.
     pub(crate) fn perform(&mut self, action: PendingAction) {
         match action {
-            PendingAction::Quit => self.should_quit = true,
+            PendingAction::Quit => {
+                self.save_session();
+                self.should_quit = true;
+            }
             PendingAction::OpenFolder => {
                 if let Some(path) = self.next_folder.take() {
                     self.close_all_tabs();
