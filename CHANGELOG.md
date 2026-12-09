@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.2.3
+
+- The README opens with the icon and with what the editor is today.
+
 ## 0.2.2
 
 - Releases: a tag makes one, with an archive for x86_64 and for aarch64 that holds the binary, the launcher, the icon and the licences, and a checksum beside each.
