@@ -5,6 +5,7 @@
 
 pub(crate) mod completion;
 pub(crate) mod doc;
+pub(crate) mod hints;
 pub(crate) mod hover;
 pub(crate) mod layout;
 mod line_numbers;

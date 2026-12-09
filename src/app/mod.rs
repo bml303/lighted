@@ -8,6 +8,7 @@ mod edit;
 mod files;
 mod format;
 mod guard;
+mod hints;
 pub(crate) mod input;
 mod keymap;
 mod language;
@@ -117,6 +118,9 @@ pub(crate) struct Application {
     /// for its answer (see `app::outline`).
     symbols_pending: Option<outline::PendingSymbols>,
     signature_pending: Option<navigate::Pending>,
+    /// The questions about inlay hints that are waiting for their
+    /// answers, by `Editor::id` (see `app::hints`).
+    hints_pending: HashMap<u64, hints::PendingHints>,
     rename_at: Option<(u64, u64, glyphon::Cursor)>,
     signature_asked: bool,
     hover_due: Option<std::time::Instant>,
@@ -204,6 +208,7 @@ impl Application {
             actions: None,
             symbols_pending: None,
             signature_pending: None,
+            hints_pending: HashMap::new(),
             rename_at: None,
             signature_asked: false,
             hover_due: None,

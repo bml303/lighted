@@ -64,6 +64,8 @@ pub struct LspClient {
     /// Characters after which the server wants to be asked which
     /// parameter of a call is being typed (`(`, `,`).
     signature_triggers: Vec<String>,
+    /// Whether the server gives inlay hints.
+    inlay_hints: bool,
     /// Messages that arrived while `wait_for` was waiting for another;
     /// the next `drain` returns them first.
     backlog: Vec<Value>,
@@ -130,6 +132,7 @@ impl LspClient {
             incremental_sync: false,
             completion_triggers: Vec::new(),
             signature_triggers: Vec::new(),
+            inlay_hints: false,
             backlog: Vec::new(),
         };
         client.initialize(root_uri).ok()?;
@@ -145,7 +148,11 @@ impl LspClient {
             "processId": std::process::id(),
             "rootUri": root_uri,
             "capabilities": {
-                "workspace": { "symbol": {} },
+                "workspace": {
+                    "symbol": {},
+                    // "Ask for the hints again": analysis has caught up.
+                    "inlayHint": { "refreshSupport": true },
+                },
                 "textDocument": {
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "synchronization": { "didSave": true },
@@ -158,6 +165,7 @@ impl LspClient {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
                     "references": {},
+                    "inlayHint": {},
                     "formatting": {},
                     // Actions with their changes spelled out (not left
                     // for a second request to fill in).
@@ -193,6 +201,9 @@ impl LspClient {
                 .flatten()
                 .filter_map(|c| c.as_str().map(String::from))
                 .collect();
+        // (`true`, or an object of options.)
+        let hints = &result["capabilities"]["inlayHintProvider"];
+        self.inlay_hints = hints.is_object() || *hints == true;
         let signatures = &result["capabilities"]["signatureHelpProvider"];
         self.signature_triggers = ["triggerCharacters", "retriggerCharacters"]
             .iter()
@@ -376,6 +387,28 @@ impl LspClient {
         self.send_request(
             "textDocument/documentSymbol",
             json!({ "textDocument": { "uri": uri } }),
+        )
+    }
+
+    /// Does the server give inlay hints?
+    pub fn has_inlay_hints(&self) -> bool {
+        self.inlay_hints
+    }
+
+    /// Ask for the inlay hints of the document up to `end`, a (line,
+    /// character) position that must be in the document (servers refuse
+    /// a range that reaches past its end). `parse_inlay_hints` reads the
+    /// answer.
+    pub fn inlay_hints(&mut self, uri: &str, end: (usize, usize)) -> Option<i64> {
+        self.send_request(
+            "textDocument/inlayHint",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": end.0, "character": end.1 },
+                },
+            }),
         )
     }
 
@@ -573,6 +606,51 @@ pub struct Signature {
     pub parameter: Option<std::ops::Range<usize>>,
     /// What the server says about the function (Markdown).
     pub documentation: Option<String>,
+}
+
+/// Something the server adds to the text for the reader: the type of a
+/// variable, the name of a parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlayHint {
+    pub line: usize,
+    /// In UTF-16 units.
+    pub character: usize,
+    /// The text, with the space the server wants around it.
+    pub text: String,
+}
+
+/// The hints in the `result` of a `textDocument/inlayHint` response, in
+/// document order.
+pub fn parse_inlay_hints(result: &Value) -> Vec<InlayHint> {
+    let mut hints: Vec<InlayHint> = result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|hint| {
+            let (line, character) = position(&hint["position"])?;
+            // The label is a string, or a list of parts with a value each.
+            let label = match &hint["label"] {
+                Value::String(label) => label.clone(),
+                Value::Array(parts) => parts
+                    .iter()
+                    .filter_map(|part| part["value"].as_str())
+                    .collect(),
+                _ => return None,
+            };
+            let label = label.replace(['\n', '\t'], " ");
+            if label.trim().is_empty() {
+                return None;
+            }
+            let pad = |key: &str| if hint[key] == true { " " } else { "" };
+            Some(InlayHint {
+                line,
+                character,
+                text: format!("{}{label}{}", pad("paddingLeft"), pad("paddingRight")),
+            })
+        })
+        .collect();
+    hints.sort_by_key(|hint| (hint.line, hint.character));
+    hints
 }
 
 /// A `Position` object as (line, character).
@@ -1447,6 +1525,73 @@ mod tests {
         assert!(!edits.is_empty());
         // Nothing reaches beyond the line after the last.
         assert!(edits.iter().all(|edit| edit.end <= (4, 0)));
+    }
+
+    #[test]
+    fn inlay_hints_are_read_with_their_padding() {
+        let result = json!([
+            { "position": { "line": 2, "character": 9 }, "kind": 1,
+              "label": [{ "value": ": " }, { "value": "Vec", "location": {} }, { "value": "<u8>" }] },
+            { "position": { "line": 1, "character": 8 }, "kind": 2,
+              "label": "count:", "paddingRight": true },
+            { "position": { "line": 1, "character": 3 }, "label": "x", "paddingLeft": true },
+            { "position": { "line": 5, "character": 0 }, "label": "  " },
+            { "label": "nowhere" },
+        ]);
+        let hint = |line, character, text: &str| InlayHint {
+            line,
+            character,
+            text: text.to_string(),
+        };
+        assert_eq!(
+            parse_inlay_hints(&result),
+            [
+                hint(1, 3, " x"),
+                hint(1, 8, "count: "),
+                hint(2, 9, ": Vec<u8>")
+            ]
+        );
+        assert!(parse_inlay_hints(&Value::Null).is_empty());
+    }
+
+    /// End to end against rust-analyzer: a variable's type and a
+    /// parameter's name come back as hints.
+    #[test]
+    #[ignore]
+    fn rust_analyzer_gives_inlay_hints() {
+        let dir = std::env::temp_dir().join(format!("lighted-hints-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let file = dir.join("src/main.rs");
+        let text = "fn twice(count: u8) -> u8 {\n    count * 2\n}\nfn main() {\n    let x = twice(4);\n    let _ = x;\n}\n";
+        std::fs::write(&file, text).unwrap();
+        let uri = path_to_uri(&file);
+        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
+            .expect("rust-analyzer");
+        client.did_open(&uri, "rust", text);
+        // (The server answers before it has analyzed anything: ask until
+        // the hints are there.)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let mut hints = Vec::new();
+        while hints.len() < 2 && std::time::Instant::now() < deadline {
+            let id = client.inlay_hints(&uri, (6, 1)).unwrap();
+            if let Some(answer) = client.wait_for(id, std::time::Duration::from_secs(30)) {
+                eprintln!("{answer}");
+                hints = parse_inlay_hints(&answer["result"]);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        let hint = |line, character, text: &str| InlayHint {
+            line,
+            character,
+            text: text.to_string(),
+        };
+        assert_eq!(hints, [hint(4, 9, ": u8"), hint(4, 18, "count: ")]);
     }
 
     #[test]

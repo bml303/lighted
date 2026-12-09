@@ -32,6 +32,19 @@ pub(crate) struct OpenDocument {
     dirty: bool,
 }
 
+impl OpenDocument {
+    /// The server the document is open in (a key of `lsp_clients`) and
+    /// its URI there.
+    pub(crate) fn address(&self) -> (&str, &str) {
+        (&self.server, &self.uri)
+    }
+
+    /// Has the server been told of the text at `revision`?
+    pub(crate) fn knows(&self, revision: u64) -> bool {
+        self.revision == revision
+    }
+}
+
 /// `editor`'s text as its file holds it once saved: with a line break
 /// after the last line. (That is the text servers are given, so that
 /// what they say about the end of the file is true of the file.)
@@ -86,6 +99,7 @@ impl Application {
             Some(open) => (Some(open.server.clone()), Some(open.uri.clone())),
             None => (None, None),
         };
+        self.want_hints();
     }
 
     /// Open document `doc` in the server for its language, if there is
@@ -186,6 +200,8 @@ impl Application {
             }
             open.dirty = editor.dirty;
         }
+        // (The hints on screen are those of the text before the change.)
+        self.want_hints();
     }
 
     /// Drain everything the server sent (woken by `user_event`). Applies
@@ -200,13 +216,19 @@ impl Application {
             })
             .collect();
         let mut redraw = false;
+        let mut analyzed: Vec<u64> = Vec::new();
         for (server, msg) in messages {
             match (msg.get("id"), msg.get("method")) {
                 // A request from the server: we implement none, but it may
                 // be waiting for an answer.
-                (Some(id), Some(_)) => {
+                (Some(id), Some(method)) => {
                     if let Some(client) = self.lsp_clients.get_mut(&server) {
                         client.respond_empty(id);
+                    }
+                    // (One we do act on: its analysis has moved on, and
+                    // the hints it gave are to be asked for again.)
+                    if method == "workspace/inlayHint/refresh" {
+                        self.stale_hints(Some(&server));
                     }
                     continue;
                 }
@@ -219,7 +241,8 @@ impl Application {
                         || self.rename_response(&server, &msg)
                         || self.actions_response(&server, &msg)
                         || self.symbols_response(&server, &msg)
-                        || self.signature_response(&server, &msg);
+                        || self.signature_response(&server, &msg)
+                        || self.hints_response(&server, &msg);
                     continue;
                 }
                 _ => {}
@@ -242,12 +265,24 @@ impl Application {
                 if matches {
                     editor.diagnostics = diags.clone();
                     redraw = true;
+                    analyzed.push(editor.id);
+                }
+            }
+        }
+        // A server that has just analyzed a document may have hints for
+        // it now that it had none of when first asked.
+        if let Some(state) = self.window_state.as_mut() {
+            for view in &mut state.views {
+                let id = self.editors.get(view.doc).map(|editor| editor.id);
+                if view.hints.list.is_empty() && id.is_some_and(|id| analyzed.contains(&id)) {
+                    view.hints.revision = None;
                 }
             }
         }
         if redraw && let Some(state) = self.window_state.as_mut() {
             state.window.request_redraw();
         }
+        self.want_hints();
     }
 }
 
