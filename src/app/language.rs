@@ -219,11 +219,18 @@ impl Application {
         let mut analyzed: Vec<u64> = Vec::new();
         for (server, msg) in messages {
             match (msg.get("id"), msg.get("method")) {
-                // A request from the server: we implement none, but it may
-                // be waiting for an answer.
+                // A request from the server: most we do nothing about,
+                // but it may be waiting for an answer.
                 (Some(id), Some(method)) => {
+                    // (Changes it wants made: a command of its own at work.)
+                    let result = if method == "workspace/applyEdit" {
+                        redraw = true;
+                        self.apply_edit_request(&msg["params"])
+                    } else {
+                        serde_json::Value::Null
+                    };
                     if let Some(client) = self.lsp_clients.get_mut(&server) {
-                        client.respond_empty(id);
+                        client.respond(id, result);
                     }
                     // (One we do act on: its analysis has moved on, and
                     // the hints it gave are to be asked for again.)

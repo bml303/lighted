@@ -152,6 +152,11 @@ impl LspClient {
             "capabilities": {
                 "workspace": {
                     "symbol": {},
+                    // Commands of the server's may change the text: they
+                    // ask us to (`workspace/applyEdit`).
+                    "applyEdit": true,
+                    "workspaceEdit": { "documentChanges": true },
+                    "executeCommand": {},
                     // "Ask for the hints again": analysis has caught up.
                     "inlayHint": { "refreshSupport": true },
                 },
@@ -469,10 +474,20 @@ impl LspClient {
     }
 
     /// Answer a request the *server* made (a message with both `id` and
-    /// `method`). We implement none of them, but a server may wait for the
-    /// answer, so each gets an empty one.
-    pub fn respond_empty(&mut self, id: &Value) {
-        let _ = self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": null }));
+    /// `method`) with `result` — `null` for those we do nothing about: a
+    /// server may wait for the answer.
+    pub fn respond(&mut self, id: &Value, result: Value) {
+        let _ = self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    /// Have the server run a command of its own (one a code action named).
+    /// Nothing is made of the answer: what the command changes, the server
+    /// asks us to change.
+    pub fn execute_command(&mut self, command: &str, arguments: &Value) -> Option<i64> {
+        self.send_request(
+            "workspace/executeCommand",
+            json!({ "command": command, "arguments": arguments }),
+        )
     }
 
     /// The document was written to its file.
@@ -584,6 +599,10 @@ pub struct CodeAction {
     pub title: String,
     /// The changes it makes, file by file (as URIs).
     pub edits: Vec<(String, Vec<TextEdit>)>,
+    /// What the server is to do then, if anything: a command of its own,
+    /// by name, and that command's arguments. (What it changes in the
+    /// text comes back as a `workspace/applyEdit` request.)
+    pub command: Option<(String, Value)>,
 }
 
 /// Something a file defines: a function, a type, a field.
@@ -780,23 +799,37 @@ pub fn parse_workspace_edit(result: &Value) -> Vec<(String, Vec<TextEdit>)> {
 }
 
 /// The actions in the `result` of a `textDocument/codeAction` response,
-/// the ones the server prefers first. Left out: actions that are
-/// disabled, and those that are not a set of changes but a command for
-/// the server to run.
+/// the ones the server prefers first. An entry is either an action —
+/// changes, a command for the server to run after them, or both — or
+/// just such a command. Left out: actions that are disabled, and those
+/// that are neither.
 pub fn parse_code_actions(result: &Value) -> Vec<CodeAction> {
+    let command_of = |command: &Value| {
+        let name = command["command"].as_str()?.to_string();
+        Some((name, command.get("arguments").cloned().unwrap_or(json!([]))))
+    };
     let mut actions: Vec<(bool, CodeAction)> = result
         .as_array()
         .into_iter()
         .flatten()
         .filter(|action| action.get("disabled").is_none())
         .filter_map(|action| {
-            let edits = parse_workspace_edit(action.get("edit")?);
+            let title = action.get("title")?.as_str()?.to_string();
+            // (A bare command has its name where an action has its command.)
+            let (edits, command) = if action["command"].is_string() {
+                (Vec::new(), command_of(action))
+            } else {
+                let edits = action.get("edit").map(parse_workspace_edit);
+                (edits.unwrap_or_default(), command_of(&action["command"]))
+            };
             let preferred = action["isPreferred"].as_bool().unwrap_or(false);
             let action = CodeAction {
-                title: action.get("title")?.as_str()?.to_string(),
+                title,
                 edits,
+                command,
             };
-            Some((preferred, action)).filter(|(_, action)| !action.edits.is_empty())
+            Some((preferred, action))
+                .filter(|(_, action)| !action.edits.is_empty() || action.command.is_some())
         })
         .collect();
     actions.sort_by_key(|(preferred, _)| !*preferred); // stable
@@ -1594,13 +1627,26 @@ mod tests {
         let actions = parse_code_actions(&json!([
             { "title": "Extract", "kind": "refactor.extract", "edit": edit },
             { "title": "Run", "command": { "command": "x.run", "title": "Run" } },
+            { "title": "Organize", "command": "x.organize", "arguments": ["file:///a.rs"] },
+            { "title": "Nothing", "kind": "refactor" },
+            { "title": "Both", "edit": edit, "command": { "command": "x.after", "title": "" } },
             { "title": "Import x", "kind": "quickfix", "edit": edit, "isPreferred": true },
             { "title": "Inline", "edit": edit, "disabled": { "reason": "no" } },
             { "title": "Empty", "edit": { "changes": {} } },
         ]));
         let titles: Vec<&str> = actions.iter().map(|a| a.title.as_str()).collect();
-        assert_eq!(titles, ["Import x", "Extract"]);
+        assert_eq!(titles, ["Import x", "Extract", "Run", "Organize", "Both"]);
         assert_eq!(actions[0].edits[0].1[0].new_text, "use x;\n");
+        assert_eq!(actions[0].command, None);
+        // A command for the server: of an action, or bare.
+        assert_eq!(actions[2].command, Some(("x.run".to_string(), json!([]))));
+        assert!(actions[2].edits.is_empty());
+        assert_eq!(
+            actions[3].command,
+            Some(("x.organize".to_string(), json!(["file:///a.rs"])))
+        );
+        assert_eq!(actions[4].edits.len(), 1);
+        assert_eq!(actions[4].command.as_ref().unwrap().0, "x.after");
         assert_eq!(parse_code_actions(&Value::Null), vec![]);
     }
 
