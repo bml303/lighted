@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- lighted's icon: a page of code in the dark, lit by its cursor. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2f3a"/>
+      <stop offset="1" stop-color="#16181e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffd866" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffd866" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#ground)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <!-- The light of the cursor. -->
+  <circle cx="76" cy="64" r="44" fill="url(#glow)"/>
+  <!-- Lines of code. -->
+  <g stroke-width="8" stroke-linecap="round" fill="none">
+    <path d="M30 38h22" stroke="#ff6188"/>
+    <path d="M62 38h34" stroke="#a9dc76"/>
+    <path d="M40 64h24" stroke="#78dce8"/>
+    <path d="M40 90h14" stroke="#ab9df2"/>
+    <path d="M64 90h26" stroke="#fcfcfa" stroke-opacity="0.75"/>
+  </g>
+  <!-- The cursor. -->
+  <rect x="72" y="50" width="8" height="28" rx="4" fill="#ffd866"/>
+</svg>
