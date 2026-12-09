@@ -19,7 +19,7 @@ use crate::view::style::lsp_char_to_byte;
 /// A completion request the server has not answered yet.
 pub(crate) struct PendingCompletion {
     /// The server asked, and the id its answer will carry.
-    server: &'static str,
+    server: String,
     id: i64,
     /// The document and the revision of its text the question was about.
     editor_id: u64,
@@ -63,7 +63,7 @@ impl Application {
         else {
             return;
         };
-        let (Some(server), Some(uri)) = (self.lsp_server, self.lsp_uri.as_deref()) else {
+        let (Some(server), Some(uri)) = (self.lsp_server.as_ref(), self.lsp_uri.as_deref()) else {
             return;
         };
         let is_open_in_server = editor
@@ -85,7 +85,7 @@ impl Application {
         let trigger = trigger.filter(|c| client.is_completion_trigger(*c));
         if let Some(id) = client.completion(uri, line, character, trigger) {
             self.completion_pending = Some(PendingCompletion {
-                server,
+                server: server.clone(),
                 id,
                 editor_id: editor.id,
                 revision: editor.revision(),
@@ -173,6 +173,7 @@ impl Application {
         };
         let is_trigger = typed.is_some_and(|c| {
             self.lsp_server
+                .as_ref()
                 .and_then(|server| self.lsp_clients.get(server))
                 .is_some_and(|client| client.is_completion_trigger(c))
         });

@@ -9,9 +9,11 @@ mod guard;
 pub(crate) mod input;
 mod keymap;
 mod language;
+mod navigate;
 mod palette;
 mod preview;
 mod search;
+mod settings;
 mod tabs;
 mod terminal;
 mod watch;
@@ -57,6 +59,9 @@ pub(crate) enum PendingAction {
     /// Close the tab holding the editor with this `Editor::id`.
     CloseTab(u64),
     Quit,
+    /// Switch the file tree to another folder (`Application::next_folder`),
+    /// which closes every tab.
+    OpenFolder,
 }
 
 /// The app: owns all documents (tabs) and the single window's GPU state.
@@ -69,12 +74,12 @@ pub(crate) struct Application {
     /// The running language servers, by program name: one per kind of
     /// server, started when a document first needs it (see
     /// `app::language`).
-    lsp_clients: HashMap<&'static str, lsp::LspClient>,
+    lsp_clients: HashMap<String, lsp::LspClient>,
     /// Servers that could not be started (not installed); not tried again.
     lsp_unavailable: HashSet<&'static str>,
     /// The one document that is open in a server: which server, and the
     /// document's URI.
-    lsp_server: Option<&'static str>,
+    lsp_server: Option<String>,
     lsp_uri: Option<String>,
     /// Highlighters for the code blocks of Markdown previews, by the file
     /// name standing for their language.
@@ -83,6 +88,13 @@ pub(crate) struct Application {
     terminal: Option<crate::terminal::Terminal>,
     /// The completion request that is waiting for its answer, if any.
     completion_pending: Option<completion::PendingCompletion>,
+    /// The hover and definition requests waiting for their answers, when
+    /// the mouse will have rested long enough to ask for a hover, and the
+    /// places "go back" returns to (see `app::navigate`).
+    hover_pending: Option<navigate::Pending>,
+    definition_pending: Option<navigate::Pending>,
+    hover_due: Option<std::time::Instant>,
+    places: Vec<(std::path::PathBuf, glyphon::Cursor)>,
     /// Document version counter for didChange (must increase monotonically).
     doc_version: i64,
     /// Watches the open files' directories for changes by other programs
@@ -114,6 +126,8 @@ pub(crate) struct Application {
     /// An action to finish once a Save As dialog succeeds — the user chose
     /// "save" in the prompt for a document that has no file yet.
     after_save_as: Option<PendingAction>,
+    /// The folder a pending `PendingAction::OpenFolder` will open.
+    next_folder: Option<std::path::PathBuf>,
     /// Key bindings: which chord runs which command.
     keymap: Keymap,
     /// Set when the app should exit; acted on in `about_to_wait`, which has
@@ -151,6 +165,10 @@ impl Application {
             lsp_server: None,
             lsp_uri: None,
             completion_pending: None,
+            hover_pending: None,
+            definition_pending: None,
+            hover_due: None,
+            places: Vec::new(),
             terminal: None,
             preview_highlighters: HashMap::new(),
             doc_version: 1,
@@ -164,6 +182,7 @@ impl Application {
             initial_root,
             prompt: None,
             after_save_as: None,
+            next_folder: None,
             // Replaced by the user's keymap once the window is up (see
             // `resumed`), where problems with the file can be shown.
             keymap: Keymap::default_keymap(),
@@ -198,6 +217,8 @@ impl winit::application::ApplicationHandler for Application {
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
+        // Zoom and word wrap as they were last time.
+        self.load_settings();
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }
@@ -235,6 +256,8 @@ impl winit::application::ApplicationHandler for Application {
         self.sync_terminal_size();
         // A previewed document may have been edited.
         self.sync_previews();
+        // The mouse may have rested on a symbol for long enough.
+        self.hover_timer(event_loop);
     }
 
     fn window_event(
@@ -301,10 +324,12 @@ impl winit::application::ApplicationHandler for Application {
                         state.window.request_redraw();
                     }
                 }
+                self.hover_mouse_moved(x, y);
             }
 
             // The mouse left the window: nothing is hovered any more.
             WindowEvent::CursorLeft { .. } => {
+                self.close_hover();
                 if let Some(state) = self.window_state.as_mut()
                     && state.update_menu_hover(-1.0, -1.0)
                 {
@@ -378,6 +403,16 @@ impl winit::application::ApplicationHandler for Application {
                         (0.0, d_lines * 4.0 * state.char_width)
                     } else {
                         (d_lines, sideways)
+                    };
+                    // Over the hover popup it scrolls that; anywhere else
+                    // the popup has had its moment.
+                    if state.last_mouse.is_some_and(|(x, y)| state.in_hover(x, y)) {
+                        state.scroll_hover(d_lines);
+                        return;
+                    }
+                    self.close_hover();
+                    let Some(state) = self.window_state.as_mut() else {
+                        return;
                     };
                     // Over the terminal it scrolls back through its output.
                     if state

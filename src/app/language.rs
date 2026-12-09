@@ -47,14 +47,17 @@ impl Application {
         // Start the server on first need. The wake closure lets the reader
         // thread nudge the event loop when async results arrive. A server
         // that cannot be started (not installed) is not tried again.
-        if !self.lsp_clients.contains_key(server.program) {
+        // A server analyzes one workspace, so there is one per kind of
+        // server and workspace: a file of another project gets its own.
+        let root = workspace_root(std::path::Path::new(source), server.root_markers);
+        let key = format!("{} {}", server.program, root.display());
+        if !self.lsp_clients.contains_key(&key) {
             if self.lsp_unavailable.contains(server.program) {
                 return;
             }
             let Some(proxy) = self.lsp_wakeup.clone() else {
                 return; // window not up yet; try again on the next sync
             };
-            let root = workspace_root(std::path::Path::new(source), server.root_markers);
             let client = lsp::LspClient::spawn(
                 server.program,
                 server.args,
@@ -66,7 +69,7 @@ impl Application {
             );
             match client {
                 Some(client) => {
-                    self.lsp_clients.insert(server.program, client);
+                    self.lsp_clients.insert(key.clone(), client);
                 }
                 None => {
                     eprintln!(
@@ -84,14 +87,15 @@ impl Application {
         if let Some(old_uri) = self.lsp_uri.take()
             && let Some(client) = self
                 .lsp_server
+                .as_ref()
                 .and_then(|old| self.lsp_clients.get_mut(old))
         {
             client.did_close(&old_uri);
         }
-        if let Some(client) = self.lsp_clients.get_mut(server.program) {
+        if let Some(client) = self.lsp_clients.get_mut(&key) {
             client.did_open(&uri, server.language_id, &editor.text());
         }
-        self.lsp_server = Some(server.program);
+        self.lsp_server = Some(key);
         self.lsp_revision = editor.revision();
         self.lsp_uri = Some(uri);
         self.doc_version = 1;
@@ -104,6 +108,7 @@ impl Application {
     pub(crate) fn notify_doc_change(&mut self) {
         let Some(client) = self
             .lsp_server
+            .as_ref()
             .and_then(|server| self.lsp_clients.get_mut(server))
         else {
             return;
@@ -144,7 +149,10 @@ impl Application {
         let messages: Vec<_> = self
             .lsp_clients
             .iter_mut()
-            .flat_map(|(server, client)| client.drain().into_iter().map(|msg| (*server, msg)))
+            .flat_map(|(server, client)| {
+                let messages = client.drain();
+                messages.into_iter().map(move |msg| (server.clone(), msg))
+            })
             .collect();
         let mut redraw = false;
         for (server, msg) in messages {
@@ -152,14 +160,16 @@ impl Application {
                 // A request from the server: we implement none, but it may
                 // be waiting for an answer.
                 (Some(id), Some(_)) => {
-                    if let Some(client) = self.lsp_clients.get_mut(server) {
+                    if let Some(client) = self.lsp_clients.get_mut(&server) {
                         client.respond_empty(id);
                     }
                     continue;
                 }
                 // The answer to a request of ours.
                 (Some(_), None) => {
-                    self.completion_response(server, &msg);
+                    let _ = self.completion_response(&server, &msg)
+                        || self.hover_response(&server, &msg)
+                        || self.definition_response(&server, &msg);
                     continue;
                 }
                 _ => {}

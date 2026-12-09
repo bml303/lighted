@@ -24,7 +24,12 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 
 /// One preview line as a cosmic-text line: prose in a proportional font,
 /// code in the monospace one, headings bigger.
-fn preview_line(line: &Line, theme: &Theme, font_size: f32, line_height: f32) -> BufferLine {
+pub(crate) fn preview_line(
+    line: &Line,
+    theme: &Theme,
+    font_size: f32,
+    line_height: f32,
+) -> BufferLine {
     let color = |rgb: Rgb| Color::rgb(rgb.0, rgb.1, rgb.2);
     let base = Attrs::new()
         .family(Family::SansSerif)

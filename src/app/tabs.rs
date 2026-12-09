@@ -248,8 +248,48 @@ impl Application {
         }
     }
 
-    /// Make `path` the root of the file tree and show it.
+    /// Open the folder `path` in the file tree. Moving on from another
+    /// folder closes every tab first — they belong to the project being
+    /// left — after asking about unsaved changes.
     pub(crate) fn open_folder(&mut self, path: std::path::PathBuf) {
+        let leaving = self
+            .window_state
+            .as_ref()
+            .and_then(|s| s.sidebar_root.as_ref())
+            .is_some_and(|old| *old != path);
+        if leaving {
+            self.next_folder = Some(path);
+            self.perform_unless_unsaved(PendingAction::OpenFolder);
+        } else {
+            self.show_folder(path);
+        }
+    }
+
+    /// Close every tab, whatever is unsaved, leaving one empty document
+    /// in one pane; the language servers go too.
+    pub(crate) fn close_all_tabs(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        while state.views.len() > 1 {
+            state.remove_view(state.views.len() - 1);
+        }
+        self.editors = vec![Editor::new_empty()];
+        state.views[0].doc = 0;
+        state.reset_view(0, &self.editors[0]);
+        state.active = 0;
+        // The servers were analyzing the project being left. (Dropping a
+        // client stops its server.)
+        self.lsp_clients.clear();
+        self.lsp_server = None;
+        self.lsp_uri = None;
+        self.definition_pending = None;
+        self.places.clear();
+        self.sync_active_tab();
+    }
+
+    /// Make `path` the root of the file tree and show it.
+    pub(crate) fn show_folder(&mut self, path: std::path::PathBuf) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -272,6 +312,7 @@ impl Application {
     /// touched. Called after any tab change.
     pub(crate) fn sync_active_tab(&mut self) {
         self.close_completion(); // it belonged to the previous document
+        self.close_hover();
         let Some(state) = self.window_state.as_mut() else {
             return;
         };

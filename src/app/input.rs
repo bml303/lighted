@@ -31,6 +31,15 @@ impl Application {
         let PhysicalKey::Code(key_code) = key_event.physical_key else {
             return;
         };
+        // Typing ends the hover popup; holding a modifier (on the way to
+        // Ctrl+click, say) does not.
+        use KeyCode::{AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight};
+        if !matches!(
+            key_code,
+            AltLeft | AltRight | ControlLeft | ControlRight | ShiftLeft | ShiftRight
+        ) {
+            self.close_hover();
+        }
         // Any key press dismisses a status-bar notice.
         if let Some(state) = self.window_state.as_mut()
             && state.notice.take().is_some()
@@ -141,6 +150,7 @@ impl Application {
         // A click answers the unsaved-changes prompt with "cancel" and
         // dismisses any status-bar notice, then acts as a normal click.
         self.end_prompt();
+        self.close_hover();
         // The command palette takes the click while it is open.
         if self.palette_click(mx, my) {
             return;
@@ -315,10 +325,12 @@ impl Application {
             find.focused = false;
         }
         let shift = state.modifiers.shift_key();
+        // Ctrl+click goes to the definition of what was clicked.
+        let follow = clicks == 1 && state.modifiers.control_key() && !shift;
         // A single press starts a drag selection; it ends on button release.
         // (Double/triple clicks select a word/line and don't drag, so mouse
         // jitter can't shrink that selection.)
-        state.selecting = clicks == 1;
+        state.selecting = clicks == 1 && !follow;
         let (ox, oy) = state.text_origin();
         if let Some(hit) = state.views[state.active].text_buffer.hit(mx - ox, my - oy) {
             // Drop the hit's affinity: it must not leak into editor state.
@@ -356,6 +368,9 @@ impl Application {
             );
         }
         state.window.request_redraw();
+        if follow {
+            self.goto_definition();
+        }
     }
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
@@ -374,6 +389,7 @@ impl Application {
         );
         let on = if state.word_wrap { "on" } else { "off" };
         self.notify(format!("Word wrap {on}"));
+        self.save_settings();
     }
 
     /// Zoom the whole window in or out by `delta` steps, or back to 100%
@@ -395,6 +411,7 @@ impl Application {
             .shape_until_cursor(&mut state.font_system, cursor, false);
         let percent = (state.ui_scale * 100.0).round();
         self.notify(format!("Zoom {percent}%"));
+        self.save_settings();
     }
 
     /// Run a command — the single entry point for everything the menu bar
@@ -473,6 +490,9 @@ impl Application {
             Command::FindFile => self.toggle_file_finder(),
             Command::FindInFiles => self.toggle_project_search(),
             Command::Complete => self.request_completion(None),
+            Command::ShowHover => self.hover_at_cursor(),
+            Command::GotoDefinition => self.goto_definition(),
+            Command::GoBack => self.go_back(),
             Command::OpenKeymap => self.open_keymap_file(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),

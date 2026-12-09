@@ -17,11 +17,17 @@ pub(crate) fn keymap_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("LIGHTED_KEYMAP").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
+    Some(config_dir()?.join("keymap.json"))
+}
+
+/// The app's folder in the user's config directory (`$XDG_CONFIG_HOME`,
+/// falling back to `~/.config`).
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(config.join("lighted").join("keymap.json"))
+    Some(config.join("lighted"))
 }
 
 /// The default bindings with the user's keymap file applied on top, plus a
