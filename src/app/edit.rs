@@ -130,6 +130,27 @@ impl Application {
         self.notify_doc_change();
     }
 
+    /// Ctrl+/: comment the selected lines out, or back in, with the marks
+    /// of the document's language.
+    pub(crate) fn toggle_comment(&mut self) {
+        let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
+            return;
+        };
+        let editor = &mut self.editors[doc];
+        let marks = editor
+            .source
+            .as_deref()
+            .and_then(crate::language::for_path)
+            .and_then(|language| crate::language::comment_marks(language.name));
+        let Some((open, close)) = marks else {
+            self.notify("No comments known for this kind of file".to_string());
+            return;
+        };
+        editor.clear_extras(); // the main cursor's lines
+        editor.toggle_comment(open, close);
+        self.sync_active_after_edit();
+    }
+
     /// Alt+Up / Alt+Down: move the cursor's line up or down.
     pub(crate) fn move_line(&mut self, delta: i32) {
         let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {

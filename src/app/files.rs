@@ -38,6 +38,65 @@ impl Application {
         }
     }
 
+    /// Write every document with unsaved changes to its file. Untitled
+    /// documents stay as they are: each would need a name first.
+    pub(crate) fn save_all(&mut self) {
+        let active = self.window_state.as_ref().map(|s| s.active_doc());
+        let (mut saved, mut untitled, mut failed) = (0, 0, None);
+        let mut config = Vec::new();
+        for doc in 0..self.editors.len() {
+            if !self.editors[doc].dirty || self.editors[doc].read_only {
+                continue;
+            }
+            let Some(source) = self.editors[doc].source.clone() else {
+                untitled += 1;
+                continue;
+            };
+            if Some(doc) == active && self.settings.format_on_save {
+                self.format_active(false);
+            }
+            match self.editors[doc].save_to(std::path::Path::new(&source)) {
+                Ok(()) => {
+                    saved += 1;
+                    config.push(source);
+                }
+                Err(err) => failed = Some(format!("Could not save {source}: {err}")),
+            }
+            if let Some(state) = self.window_state.as_mut() {
+                let lines = crate::view::doc::changed_lines(&self.editors[doc]);
+                for view in state.views_of(doc) {
+                    state.views[view].gutter_lines = lines.clone();
+                }
+            }
+        }
+        if let (Some(state), Some(active)) = (self.window_state.as_mut(), active) {
+            state.rebuild_tabs(&self.editors);
+            state.update_title(&self.editors[active]);
+            state.window.request_redraw();
+        }
+        self.notify_doc_change(); // servers hear of the saves
+        // Saving the keymap or the settings file applies it.
+        if config.iter().any(|source| Self::is_keymap_file(source)) {
+            self.reload_keymap(true);
+        }
+        if config.iter().any(|source| Self::is_settings_file(source)) {
+            self.load_settings(true);
+        }
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let mut notice = match (saved, failed) {
+            (_, Some(failure)) => failure,
+            (0, None) => "Nothing to save".to_string(),
+            (n, None) => format!("Saved {n} file{}", plural(n)),
+        };
+        if untitled > 0 {
+            notice.push_str(&format!(
+                "; {untitled} untitled document{} not saved",
+                plural(untitled)
+            ));
+        }
+        self.notify(notice);
+    }
+
     /// Show a native file dialog. It runs on its own thread — a blocking
     /// dialog on the UI thread would freeze the window — and its result
     /// comes back through `dialog_rx`, with the event loop woken to collect
