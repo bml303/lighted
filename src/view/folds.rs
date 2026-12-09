@@ -145,7 +145,7 @@ impl Folds {
 }
 
 /// How far `line` is indented, or `None` for a blank line.
-fn indent(line: &str) -> Option<usize> {
+pub(crate) fn indent(line: &str) -> Option<usize> {
     let text = line.trim_start();
     (!text.is_empty()).then(|| line.len() - text.len())
 }

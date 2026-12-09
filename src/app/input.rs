@@ -397,6 +397,13 @@ impl Application {
         // (Double/triple clicks select a word/line and don't drag, so mouse
         // jitter can't shrink that selection.)
         state.selecting = clicks == 1 && !follow;
+        // A click on a line stuck at the top goes to it.
+        if let Some(line) = state.sticky_line_at(state.active, mx, my) {
+            state.selecting = false;
+            self.remember_place();
+            self.select_in_active(line, 0, 0);
+            return;
+        }
         // A click on the dots that stand for folded lines brings them back.
         if let Some(header) = state.fold_mark_at(state.active, mx, my) {
             state.selecting = false;

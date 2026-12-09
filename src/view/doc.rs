@@ -86,6 +86,12 @@ pub(crate) struct DocView {
     pub(crate) hint_top: f32,
     /// The lines folded away (see `view::folds`).
     pub(crate) folds: Folds,
+    /// The lines stuck at the top (see `view::sticky`), their text, and
+    /// what they were worked out for: the rows at the top, and the text's
+    /// revision.
+    pub(crate) sticky_lines: Vec<usize>,
+    pub(crate) sticky_buffer: Buffer,
+    pub(crate) sticky_key: (Vec<usize>, u64),
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -308,6 +314,12 @@ impl WindowState {
             hint_key: String::new(),
             hint_top: 0.0,
             folds,
+            sticky_lines: Vec::new(),
+            sticky_buffer: crate::view::sticky::sticky_buffer(
+                &mut self.font_system,
+                Metrics::new(self.font_size, self.line_height),
+            ),
+            sticky_key: (Vec::new(), u64::MAX),
         }
     }
 

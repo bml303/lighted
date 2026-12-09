@@ -90,6 +90,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   - `terminal_shell` — the program the terminal runs. Default: your login shell.
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
+  - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. When the app writes the file, its entries end up in alphabetical order.
 
 **Multiple cursors:**
@@ -149,6 +150,10 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
 - Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
+
+**Sticky scroll:**
+- The lines the top of a pane is inside of — the function, the `impl`, the module, told by indentation — stay in sight at its top while their bodies scroll by, up to five of them, on a slightly lighter ground with a line under it. A click on one goes to it (**Alt+-** comes back). The cursor never ends up under them: moving it there scrolls.
+- `"sticky_scroll": false` in the settings turns it off. Previews and diffs have none.
 
 **Folding:**
 - **F9** folds the block the cursor is in: the lines under the cursor's line that are indented further — a function's body, a block, a list — or, if there are none, the block that line is part of. Three dots after the line stand for what is hidden; a closing `}` stays in sight. F9 again folds the next block out.
@@ -264,6 +269,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
+  - `sticky.rs` — sticky scroll: which lines the top of a view is inside of, and their text.
   - `folds.rs` — code folding: which lines a view hides (as empty lines of no height in its buffer, so lines still map 1:1), what a block is, and the marks.
   - `menu.rs`, `hover.rs`, `hints.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
@@ -473,6 +479,8 @@ Phase 3 is delivered in sub-phases:
   in one list; next / previous problem.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
+- ~~**Phase 9j — sticky scroll**~~ ✅ done: the enclosing headers stay
+  at the top of a pane.
 - ~~**Phase 9i — session polish**~~ ✅ done: window size, terminal,
   untitled documents, periodic save.
 - ~~**Phase 9h — server commands**~~ ✅ done: quick fixes that are a
