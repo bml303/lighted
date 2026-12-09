@@ -100,7 +100,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -114,6 +114,12 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side
 - A pane closes when its last tab is closed or moved away. The mouse wheel and the scrollbar work on the pane under the mouse, focused or not.
 - Closing a tab asks about unsaved changes only when it is the last one showing that document.
+
+**Terminal:**
+- **Ctrl+`** opens a terminal panel below the documents and gives it the keyboard; pressed again there, it hides the panel (the shell keeps running). It runs your login shell — the one set with `chsh` — in the project folder.
+- While the terminal has the keyboard, keys go to the shell (Ctrl+C, arrows, Tab …). The editor keeps only: Ctrl+`, the palette, go to file, find in files, zoom, Ctrl+Tab and quit. **Ctrl+Shift+V** pastes. Click into a document to type there again, into the panel to return.
+- The mouse wheel scrolls back through earlier output; drag the panel's top edge to resize it. The panel closes when the shell exits.
+- Colors (16, 256 and true color), bold, italic and full-screen programs (`vim`, `htop`, `less`) work. Not yet: selecting and copying text, mouse support inside programs, more than one terminal.
 
 **Word wrap:**
 - **Alt+Z** turns word wrap off and on for all documents (on by default). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
@@ -141,6 +147,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
+- `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
@@ -152,6 +159,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
+  - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
   - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
@@ -164,7 +172,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.
-  - `menu.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `menu.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -218,6 +226,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.
 - Sideways scrolling (word wrap off) is cosmic-text's `scroll.horizontal`, which it maintains to keep the cursor in view but applies nowhere. `text_origin_of` subtracts it, so everything positioned relative to the text — glyphs, selections, underlines, clicks — follows; what sticks out of the text area is clipped (`clip_to_text`).
+- The terminal panel takes its height from the document area (`doc_bottom`). A thread reads the shell's output and wakes the event loop; the screen is re-drawn as one text buffer line per row, with cell backgrounds and the cursor as rectangles. The screen is resized to the panel once per event-loop pass.
 - Tabs are views, not documents: a `DocView` names the document it shows (`doc`, an index into the editors), and a document can have several — the same file in two panes. The editor's cursor belongs to the view that last had the keyboard; the others keep their own and carry it through edits using the change log (`map_pos`). Views that are not active catch up with their document once per event-loop pass.
 - Panes (`view/panes.rs`): each pane lists the views that are its tabs and the one it shows; panes share the document area in equal columns. `active` stays the one document with the keyboard, and the focused pane is simply the one holding it. Each frame draws every pane's current view — text, line numbers, selection, diagnostics, scrollbar — clipped to the pane; only the active one gets a cursor.
 - A Markdown preview is an ordinary read-only document whose text is the laid-out Markdown; its view's buffer gets fonts and sizes from the layout's styles instead of colors from a highlighter. Selection, search and scrolling therefore work as everywhere else.
@@ -333,9 +342,11 @@ Phase 3 is delivered in sub-phases:
   its own tabs.
 - ~~**Phase 8c — Markdown preview**~~ ✅ done: a live preview in the
   pane next to the source.
+- ~~**Phase 8d — terminal**~~ ✅ done: a shell in a panel below the
+  documents.
 - **Next:** LSP hover and go-to-definition, embedded languages (injections), multiple
   cursors, settings.
-- **Later — ecosystem:** snippets, own WASM plugin API, embedded terminal,
+- **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 
 ## Plugin strategy (decision record)

@@ -18,6 +18,7 @@ pub(crate) mod search;
 pub(crate) mod sidebar;
 pub(crate) mod style;
 mod tabs;
+pub(crate) mod terminal;
 pub(crate) mod zoom;
 
 use std::sync::Arc;
@@ -94,6 +95,8 @@ pub(crate) struct WindowState {
     /// run on to the right and the text scrolls sideways (see
     /// `view::scroll`). Previews always wrap.
     pub(crate) word_wrap: bool,
+    /// The terminal panel below the documents (see `view::terminal`).
+    pub(crate) terminal: terminal::TerminalView,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -302,6 +305,10 @@ impl WindowState {
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
         let completion_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
+        let terminal_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE * 1.25),
+        );
         // Dropdown items are rebuilt when a menu opens (empty until then).
         let dropdown_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
@@ -351,6 +358,7 @@ impl WindowState {
             sidebar_focused: false,
             sidebar_selected: 0,
             ui_scale: 1.0,
+            terminal: terminal::TerminalView::new(terminal_buffer),
             word_wrap: true,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,
@@ -464,7 +472,13 @@ impl WindowState {
     /// (menu + tab bars) and the bottom status bar. Also the cosmic-text
     /// buffer's viewport height, which drives scroll clamping and shaping.
     pub(crate) fn doc_viewport_height(&self) -> f32 {
-        (self.height() - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT).max(1.0)
+        (self.height() - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT - self.terminal_space()).max(1.0)
+    }
+
+    /// Where the document area ends: at the status bar, or at the terminal
+    /// panel when that is open.
+    pub(crate) fn doc_bottom(&self) -> f32 {
+        TOP_BAR_HEIGHT + self.doc_viewport_height()
     }
 
     /// Height available to the document *text*: the document area minus the
