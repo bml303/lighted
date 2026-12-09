@@ -218,6 +218,7 @@ impl Application {
                         || self.references_response(&server, &msg)
                         || self.rename_response(&server, &msg)
                         || self.actions_response(&server, &msg)
+                        || self.symbols_response(&server, &msg)
                         || self.signature_response(&server, &msg);
                     continue;
                 }

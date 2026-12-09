@@ -55,6 +55,8 @@ pub(crate) const MENUS: &[MenuDef] = &[
         title: "Go",
         items: &[
             Command::FindFile,
+            Command::GotoSymbol,
+            Command::GotoProjectSymbol,
             Command::GotoDefinition,
             Command::GoBack,
             Command::FindReferences,

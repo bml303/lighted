@@ -50,6 +50,27 @@ pub(crate) enum PaletteMode {
     /// What the language server offers to do at the cursor (see
     /// `app::symbols`), by title.
     Actions { titles: Vec<String> },
+    /// What the file or — with `project` — the project defines (see
+    /// `app::outline`). A file's symbols are all there and the query
+    /// narrows them down; a project's are looked up by the server, anew
+    /// for every query.
+    Symbols {
+        symbols: Vec<SymbolRow>,
+        project: bool,
+    },
+}
+
+/// A symbol to go to.
+pub(crate) struct SymbolRow {
+    pub(crate) name: String,
+    /// The row as listed: what it is, its name, where it belongs.
+    pub(crate) label: String,
+    pub(crate) path: std::path::PathBuf,
+    /// 0-based line, and where on it the name starts and ends, in UTF-16
+    /// units (the line's text is not known until the file is open).
+    pub(crate) line: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// A stretch of a line of a file.
@@ -79,6 +100,14 @@ pub(crate) enum PaletteChoice {
     Rename(String),
     /// The action at this index of the list offered.
     Action(usize),
+    /// A symbol: its file and line, and the name's place on the line in
+    /// UTF-16 units.
+    Symbol {
+        path: std::path::PathBuf,
+        line: usize,
+        start: usize,
+        end: usize,
+    },
 }
 
 /// The palette while it is open.
@@ -174,6 +203,21 @@ impl WindowState {
                     .collect()
             }
             PaletteMode::Rename { .. } => Vec::new(),
+            PaletteMode::Symbols { symbols, project } => {
+                if *project {
+                    (0..symbols.len()).collect() // the server did the matching
+                } else {
+                    let mut scored: Vec<(i32, usize)> = symbols
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, symbol)| {
+                            fuzzy_score(&palette.query, &symbol.name).map(|score| (score, i))
+                        })
+                        .collect();
+                    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
+                    scored.into_iter().map(|(_, i)| i).collect()
+                }
+            }
             PaletteMode::Actions { titles } => {
                 // (Unlike commands, in the server's order.)
                 (0..titles.len())
@@ -246,6 +290,15 @@ impl WindowState {
             }
             PaletteMode::Rename { .. } => return None,
             PaletteMode::Actions { .. } => PaletteChoice::Action(index),
+            PaletteMode::Symbols { symbols, .. } => {
+                let symbol = symbols.get(index)?;
+                PaletteChoice::Symbol {
+                    path: symbol.path.clone(),
+                    line: symbol.line,
+                    start: symbol.start,
+                    end: symbol.end,
+                }
+            }
         })
     }
 
@@ -298,6 +351,10 @@ impl WindowState {
                 PaletteMode::References { .. } => "\n  no matching places",
                 PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
                 PaletteMode::Actions { .. } => "\n  no matching actions",
+                PaletteMode::Symbols { project: true, .. } if empty_query => {
+                    "\n  type to search what the project defines"
+                }
+                PaletteMode::Symbols { .. } => "\n  no matching symbols",
             });
         }
         for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
@@ -333,6 +390,9 @@ impl WindowState {
                 PaletteMode::Rename { .. } => {}
                 PaletteMode::Actions { titles } => {
                     text.extend(titles[*index].chars().take(columns));
+                }
+                PaletteMode::Symbols { symbols, .. } => {
+                    text.extend(symbols[*index].label.chars().take(columns));
                 }
             }
         }

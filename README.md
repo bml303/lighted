@@ -104,6 +104,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   - Open documents are changed in their tabs, as one undo step each. A document that had no unsaved changes is saved again right away, so the project's files agree with each other; one that had unsaved changes stays unsaved.
   - Files that are not open are changed on disk.
   - Unsaved changes in other tabs are no obstacle: the language server knows every open document as it is in its tab.
+- **Ctrl+R** lists what the file defines — functions, types, fields, each with what it belongs to — in the order they appear; typing narrows the list, Enter goes there. **Ctrl+T** searches what the whole project defines: the language server does the matching, anew as you type, and each entry says which file it is in. **Alt+-** comes back from either.
 - **Ctrl+.** lists what the language server offers to do at the cursor or about the selection: fixes for the problems reported there (add the missing import, apply the compiler's suggestion) and rewrites (extract a variable, fill in match arms). Typing narrows the list, Enter makes the change — one undo step, nothing is saved. Offers that are not a change to the text but a command for the server are left out.
 - **Ctrl+Shift+I** formats the document through the language server (Rust: rustfmt), as one undo step; with the setting `format_on_save` every save does. If the server cannot format (a syntax error, say) the status bar says so, and a save still saves.
 - Typing `(` or `,` in a call shows the function's signature above the cursor, the parameter being typed in bold, with the first paragraph of its documentation. It follows the cursor from parameter to parameter and closes when the cursor leaves the call, on Escape or on a click. **Ctrl+Shift+Space** shows it at any time.
@@ -133,7 +134,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -167,7 +168,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Menu bar:**
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
-- **Go** — Go to File… / Go to Definition / Go Back / Find References / Show Hover / Show Signature / Next Tab / Previous Tab
+- **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
 
@@ -196,6 +197,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
   - `format.rs` — formatting through the language server, on request and on save.
+  - `outline.rs` — go to symbol, in the file and in the project.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
@@ -284,6 +286,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Requests *from* the server get an empty answer, so a server waiting on one doesn't stall.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.
 - Every open document of a language with a server is open in that server (`didOpen`), is kept current there whichever tab is showing (`didChange`), and is closed there with its tab (`didClose`). Saving sends `didSave`, which is what makes rust-analyzer run `cargo check` again.
+- Go to symbol asks for a file's symbols once (`textDocument/documentSymbol`, a tree that is flattened) and filters them in the palette; the project's symbols (`workspace/symbol`) are asked for again with every change of the query, and an answer to a query that has since changed is dropped.
 - Quick fixes (`textDocument/codeAction`) are asked for with the diagnostics at the cursor, exactly as the server sent them, and come back as titled `WorkspaceEdit`s — the same thing a rename answers with, so one function makes the changes of both.
 - Formatting (`textDocument/formatting`) is the one answer that is waited for (up to two seconds, `LspClient::wait_for`): a save must not happen before it. Servers are given a document's text with its final line break, as the file has it; the editor's lines do not include it, so edits reaching past the last line are translated (`document_edits`).
 - `publishDiagnostics` is stored per-editor (LSP UTF-16 offsets converted to byte indices at render time) and drawn as severity-colored underlines via the rect pipeline; the message under the cursor appears in a bottom status bar.
@@ -399,7 +402,10 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 8i — references, rename, signatures**~~ ✅ done: where a
   name is used, renaming it everywhere, and the signature of the call
   being typed.
-- **Next:** more from the language server (code actions, formatting, document symbols).
+- ~~**Phase 8j — more from the language server**~~ ✅ done: every open
+  document is open in its server; formatting (also on save), quick
+  fixes, go to symbol in the file and the project.
+- **Next:** session restore; Save All, toggle line comment, bracket matching.
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 

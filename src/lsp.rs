@@ -145,7 +145,9 @@ impl LspClient {
             "processId": std::process::id(),
             "rootUri": root_uri,
             "capabilities": {
+                "workspace": { "symbol": {} },
                 "textDocument": {
+                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "synchronization": { "didSave": true },
                     "publishDiagnostics": { "relatedInformation": true },
                     // Plain text only: we don't expand snippets.
@@ -368,6 +370,21 @@ impl LspClient {
         )
     }
 
+    /// Ask for everything a document defines: functions, types, fields.
+    /// `parse_symbols` reads the answer.
+    pub fn document_symbols(&mut self, uri: &str) -> Option<i64> {
+        self.send_request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+    }
+
+    /// Ask for what the project defines whose name matches `query`.
+    /// `parse_symbols` reads the answer.
+    pub fn workspace_symbols(&mut self, query: &str) -> Option<i64> {
+        self.send_request("workspace/symbol", json!({ "query": query }))
+    }
+
     /// Wait for the answer to request `id`, for as long as `timeout`.
     /// For the few questions whose answer the user is waiting for with
     /// nothing else to do (formatting before a save). Other messages that
@@ -535,6 +552,18 @@ pub struct CodeAction {
     pub edits: Vec<(String, Vec<TextEdit>)>,
 }
 
+/// Something a file defines: a function, a type, a field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Symbol {
+    pub name: String,
+    /// What it is, in a word (`function`, `struct`).
+    pub kind: &'static str,
+    /// What it is part of (a type, a module), if anything.
+    pub container: Option<String>,
+    /// Where its name is.
+    pub location: Location,
+}
+
 /// The call the cursor is in the arguments of.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signature {
@@ -693,6 +722,80 @@ pub fn parse_code_actions(result: &Value) -> Vec<CodeAction> {
         .collect();
     actions.sort_by_key(|(preferred, _)| !*preferred); // stable
     actions.into_iter().map(|(_, action)| action).collect()
+}
+
+/// A `SymbolKind` in a word.
+fn symbol_kind(kind: u64) -> &'static str {
+    match kind {
+        1 => "file",
+        2 => "module",
+        3 => "namespace",
+        4 => "package",
+        5 => "class",
+        6 => "method",
+        7 => "property",
+        8 => "field",
+        9 => "constructor",
+        10 => "enum",
+        11 => "interface",
+        12 => "function",
+        13 => "variable",
+        14 => "constant",
+        19 => "object",
+        20 => "key",
+        22 => "variant",
+        23 => "struct",
+        24 => "event",
+        25 => "operator",
+        26 => "type",
+        _ => "symbol",
+    }
+}
+
+/// The symbols in the `result` of a `textDocument/documentSymbol` or
+/// `workspace/symbol` response, in the server's order. `uri` is the
+/// document that was asked about: the tree of `DocumentSymbol`s a server
+/// may answer with (flattened here, each child after its parent) does not
+/// name it. The other form is a flat list with a location each.
+pub fn parse_symbols(result: &Value, uri: &str) -> Vec<Symbol> {
+    fn add(value: &Value, uri: &str, container: Option<&str>, out: &mut Vec<Symbol>) {
+        let Some(name) = value.get("name").and_then(Value::as_str) else {
+            return;
+        };
+        let kind = symbol_kind(value["kind"].as_u64().unwrap_or(0));
+        let range = value
+            .get("selectionRange")
+            .or_else(|| value.get("range"))
+            .or_else(|| value["location"].get("range"));
+        let start = range
+            .and_then(|range| position(range.get("start")?))
+            .unwrap_or((0, 0));
+        let end = range
+            .and_then(|range| position(range.get("end")?))
+            .unwrap_or(start);
+        out.push(Symbol {
+            name: name.to_string(),
+            kind,
+            container: container
+                .or_else(|| value["containerName"].as_str())
+                .filter(|c| !c.is_empty())
+                .map(String::from),
+            location: Location {
+                uri: value["location"]["uri"].as_str().unwrap_or(uri).to_string(),
+                line: start.0,
+                character: start.1,
+                end,
+            },
+        });
+        for child in value["children"].as_array().into_iter().flatten() {
+            add(child, uri, Some(name), out);
+        }
+    }
+    let mut out = Vec::new();
+    for value in result.as_array().into_iter().flatten() {
+        add(value, uri, None, &mut out);
+    }
+    out
 }
 
 /// The signature in the `result` of a `textDocument/signatureHelp`
@@ -1258,6 +1361,20 @@ mod tests {
         let actions = answer(&mut |c| c.code_actions(&uri, (6, 8), (6, 9), &[]), &|r| {
             !parse_code_actions(r).is_empty()
         });
+        let outline = answer(&mut |c| c.document_symbols(&uri), &|r| {
+            !parse_symbols(r, &uri).is_empty()
+        });
+        let outline = parse_symbols(&outline, &uri);
+        let names: Vec<&str> = outline.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["double", "main"]);
+        assert_eq!((outline[0].kind, outline[0].location.line), ("function", 1));
+        let found = answer(&mut |c| c.workspace_symbols("doub"), &|r| {
+            !parse_symbols(r, "").is_empty()
+        });
+        let found = parse_symbols(&found, "");
+        eprintln!("{found:?}");
+        assert_eq!(found[0].name, "double");
+        assert_eq!(found[0].location.uri, uri);
         let actions = parse_code_actions(&actions);
         eprintln!("{actions:?}");
         assert!(!actions.is_empty(), "no actions with changes");
@@ -1381,6 +1498,64 @@ mod tests {
         assert_eq!(titles, ["Import x", "Extract"]);
         assert_eq!(actions[0].edits[0].1[0].new_text, "use x;\n");
         assert_eq!(parse_code_actions(&Value::Null), vec![]);
+    }
+
+    #[test]
+    fn symbols_are_read_as_a_tree_and_as_a_list() {
+        let range = |line: u64, from: u64, to: u64| {
+            json!({
+                "start": { "line": line, "character": from },
+                "end": { "line": line, "character": to },
+            })
+        };
+        let tree = json!([{
+            "name": "Settings", "kind": 23,
+            "range": range(0, 0, 40), "selectionRange": range(0, 11, 19),
+            "children": [{
+                "name": "zoom", "kind": 8,
+                "range": range(1, 4, 13), "selectionRange": range(1, 4, 8),
+            }],
+        }]);
+        let symbols = parse_symbols(&tree, "file:///a.rs");
+        let shown: Vec<_> = symbols
+            .iter()
+            .map(|s| {
+                (
+                    s.kind,
+                    s.name.as_str(),
+                    s.container.as_deref(),
+                    s.location.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("struct", "Settings", None, 0),
+                ("field", "zoom", Some("Settings"), 1)
+            ]
+        );
+        assert_eq!(symbols[0].location.uri, "file:///a.rs");
+        assert_eq!(
+            (symbols[0].location.character, symbols[0].location.end),
+            (11, (0, 19))
+        );
+
+        let list = json!([
+            { "name": "parse", "kind": 12, "containerName": "settings",
+              "location": { "uri": "file:///b.rs", "range": range(7, 3, 8) } },
+            { "name": "odd", "kind": 99, "location": { "uri": "file:///c.rs" } },
+        ]);
+        let symbols = parse_symbols(&list, "file:///a.rs");
+        assert_eq!(symbols[0].kind, "function");
+        assert_eq!(symbols[0].container.as_deref(), Some("settings"));
+        assert_eq!(symbols[0].location.uri, "file:///b.rs");
+        assert_eq!(
+            (symbols[0].location.line, symbols[0].location.character),
+            (7, 3)
+        );
+        assert_eq!((symbols[1].kind, symbols[1].location.line), ("symbol", 0));
+        assert_eq!(parse_symbols(&Value::Null, ""), vec![]);
     }
 
     #[test]
