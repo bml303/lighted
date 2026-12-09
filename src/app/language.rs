@@ -256,6 +256,11 @@ impl Application {
                 continue;
             };
             let diags = lsp::parse_diagnostics(params);
+            if diags.is_empty() {
+                self.problems.remove(uri);
+            } else {
+                self.problems.insert(uri.to_string(), diags.clone());
+            }
             // Find the editor this URI belongs to and update it.
             for editor in &mut self.editors {
                 let matches = editor

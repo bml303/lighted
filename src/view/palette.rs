@@ -58,6 +58,12 @@ pub(crate) enum PaletteMode {
         symbols: Vec<SymbolRow>,
         project: bool,
     },
+    /// The project's problems (see `app::problems`); the query narrows
+    /// them down. `summary` says how many there are.
+    Problems {
+        rows: Vec<SymbolRow>,
+        summary: String,
+    },
     /// Asking for a commit message: the query is the message, and `what`
     /// (a line of its own, indented) says what Enter will commit.
     Commit { what: String },
@@ -216,6 +222,12 @@ impl WindowState {
                     .collect()
             }
             PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => Vec::new(),
+            PaletteMode::Problems { rows, .. } => {
+                let query = palette.query.to_lowercase();
+                (0..rows.len())
+                    .filter(|i| query.is_empty() || rows[*i].label.to_lowercase().contains(&query))
+                    .collect()
+            }
             PaletteMode::Branches { names, .. } => {
                 let mut scored: Vec<(i32, usize)> = names
                     .iter()
@@ -331,6 +343,15 @@ impl WindowState {
                 name: names.get(index)?.clone(),
                 create: false,
             },
+            PaletteMode::Problems { rows, .. } => {
+                let row = rows.get(index)?;
+                PaletteChoice::Symbol {
+                    path: row.path.clone(),
+                    line: row.line,
+                    start: row.start,
+                    end: row.end,
+                }
+            }
             PaletteMode::Actions { .. } => PaletteChoice::Action(index),
             PaletteMode::Symbols { symbols, .. } => {
                 let symbol = symbols.get(index)?;
@@ -381,6 +402,9 @@ impl WindowState {
             PaletteMode::References { places } => {
                 text.push_str(&format!("    used in {} places", places.len()));
             }
+            PaletteMode::Problems { summary, .. } => {
+                text.push_str(&format!("    {summary}"));
+            }
             _ => {}
         }
         if palette.matches.is_empty() {
@@ -393,6 +417,7 @@ impl WindowState {
                 PaletteMode::References { .. } => "\n  no matching places",
                 PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
                 PaletteMode::Commit { what } => what.as_str(),
+                PaletteMode::Problems { .. } => "\n  no matching problems",
                 PaletteMode::Branches { .. } if empty_query => "\n  no branches",
                 PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
                 PaletteMode::Actions { .. } => "\n  no matching actions",
@@ -441,6 +466,9 @@ impl WindowState {
                 }
                 PaletteMode::Actions { titles } => {
                     text.extend(titles[*index].chars().take(columns));
+                }
+                PaletteMode::Problems { rows, .. } => {
+                    text.extend(rows[*index].label.chars().take(columns));
                 }
                 PaletteMode::Symbols { symbols, .. } => {
                     text.extend(symbols[*index].label.chars().take(columns));

@@ -113,6 +113,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   - Unsaved changes in other tabs are no obstacle: the language server knows every open document as it is in its tab.
 - **Ctrl+R** lists what the file defines — functions, types, fields, each with what it belongs to — in the order they appear; typing narrows the list, Enter goes there. **Ctrl+T** searches what the whole project defines: the language server does the matching, anew as you type, and each entry says which file it is in. **Alt+-** comes back from either.
 - **Ctrl+.** lists what the language server offers to do at the cursor or about the selection: fixes for the problems reported there (add the missing import, apply the compiler's suggestion) and rewrites (extract a variable, fill in match arms). Typing narrows the list, Enter makes the change — one undo step, nothing is saved. Offers that are not a change to the text but a command for the server are left out.
+- **Ctrl+Shift+M** lists the project's problems — everything the language servers report, also for files that are not open: errors first, then warnings, then notes, as `file:line  message`, with the totals next to the query. Type to narrow the list down (by file name or message); Enter goes there, **Alt+-** comes back.
+- **F8** / **Shift+F8** go to the next / previous problem in the active file, from the cursor and around; its message shows in the status bar.
 - **Inlay hints**: what the language server knows but the text does not say is shown dimmed between the characters — the type of a variable (`let x: u8 = …`), the name of a parameter (`twice(count: 4)`). They are not part of the text: the cursor steps over them, and they are neither selected nor copied. They follow the text as you type and are brought up to date when the server answers. Hints longer than 48 characters are cut short. Turn them off with the setting `inlay_hints`.
 - **Ctrl+Shift+I** formats the document through the language server (Rust: rustfmt), as one undo step; with the setting `format_on_save` every save does. If the server cannot format (a syntax error, say) the status bar says so, and a save still saves.
 - Typing `(` or `,` in a call shows the function's signature above the cursor, the parameter being typed in bold, with the first paragraph of its documentation. It follows the cursor from parameter to parameter and closes when the cursor leaves the call, on Escape or on a click. **Ctrl+Shift+Space** shows it at any time.
@@ -142,7 +144,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -188,7 +190,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
 - **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch…
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
-- **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Show Hover / Show Signature / Next Tab / Previous Tab
+- **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
 
@@ -220,6 +222,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `format.rs` — formatting through the language server, on request and on save.
   - `outline.rs` — go to symbol, in the file and in the project.
   - `hints.rs` — asking the language servers for inlay hints.
+  - `problems.rs` — the list of the project's problems, and stepping through the active file's.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting the shell, showing the panel, and sending keys to it.
   - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
@@ -440,6 +443,8 @@ Phase 3 is delivered in sub-phases:
   last commit in a tab.
 - ~~**Phase 9c — inlay hints**~~ ✅ done: types and parameter names
   from the language server, drawn between the characters of a line.
+- ~~**Phase 9d — problems**~~ ✅ done: every diagnostic of the project
+  in one list; next / previous problem.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
 - **Next:** go to matching bracket, snippets, a debugger, or the plugin API.

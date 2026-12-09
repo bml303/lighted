@@ -207,6 +207,10 @@ impl Application {
                 self.toggle_project_search();
                 return true;
             }
+            Some(Command::ShowProblems) => {
+                self.toggle_problems();
+                return true;
+            }
             _ => {}
         }
         if ctrl || alt {

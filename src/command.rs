@@ -83,6 +83,9 @@ pub(crate) enum Command {
     StageAll,
     Commit,
     SwitchBranch,
+    ShowProblems,
+    NextProblem,
+    PrevProblem,
 }
 
 impl Command {
@@ -154,6 +157,9 @@ impl Command {
         Command::StageAll,
         Command::Commit,
         Command::SwitchBranch,
+        Command::ShowProblems,
+        Command::NextProblem,
+        Command::PrevProblem,
     ];
 
     /// The command's identifier in a keymap file: its variant name in
@@ -244,6 +250,9 @@ impl Command {
             Command::StageAll => "Stage All Changes",
             Command::Commit => "Commit…",
             Command::SwitchBranch => "Switch Branch…",
+            Command::ShowProblems => "Problems…",
+            Command::NextProblem => "Go to Next Problem",
+            Command::PrevProblem => "Go to Previous Problem",
         }
     }
 }
@@ -488,6 +497,9 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-d", Command::SelectNextOccurrence),
     ("ctrl-shift-d", Command::ShowDiff),
     ("ctrl-shift-g", Command::ShowChanges),
+    ("ctrl-shift-m", Command::ShowProblems),
+    ("f8", Command::NextProblem),
+    ("shift-f8", Command::PrevProblem),
 ];
 
 /// Maps chords to commands.
