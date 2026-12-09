@@ -271,6 +271,17 @@ impl WindowState {
             }
         }
 
+        // The bracket at the cursor and the one it pairs with.
+        let bracket_rects: Vec<_> = self
+            .bracket_pair(&editors[self.active_doc()])
+            .into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .flat_map(|at| {
+                let end = Cursor::new(at.line, at.index + 1);
+                self.selection_rects(self.active, at, end)
+            })
+            .collect();
+
         // Build the vertex buffer. Draw order matters:
         //   [tab bar + selections]  -> behind the text
         //   [cursor]                -> in front of the text
@@ -413,6 +424,15 @@ impl WindowState {
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
+        }
+
+        // The bracket pair at the cursor: a tint and a line underneath.
+        let mut bracket_color = rgba(self.theme.foreground);
+        for (rx, ry, rw, rh) in &bracket_rects {
+            bracket_color[3] = 0.16;
+            push_rect(&mut vertices, *rx, *ry, *rw, *rh, bracket_color);
+            bracket_color[3] = 0.7;
+            push_rect(&mut vertices, *rx, ry + rh - 1.0, *rw, 1.0, bracket_color);
         }
 
         // Find matches (Phase 5c): a translucent band behind every match.
@@ -782,6 +802,33 @@ impl WindowState {
     /// Selection highlight rectangles of view `idx` in screen space, for a
     /// selection from `anchor` to `cursor`. Each entry is (x, y, w, h).
     /// Empty if nothing is selected.
+    /// The bracket next to the cursor of the active view — the one after
+    /// it, else the one before — and the bracket it pairs with. `None`
+    /// while there is a selection, and in a preview.
+    fn bracket_pair(&self, editor: &Editor) -> Option<(Cursor, Cursor)> {
+        let view = &self.views[self.active];
+        if view.preview_code.is_some() || editor.has_selection() || !editor.extras.is_empty() {
+            return None;
+        }
+        let (line, index) = (editor.cursor.line, editor.cursor.index);
+        let text = editor.lines().get(line)?;
+        let is_bracket = |at: usize| {
+            text.as_bytes()
+                .get(at)
+                .is_some_and(|b| b"()[]{}".contains(b))
+        };
+        let at = [Some(index), index.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find(|at| is_bracket(*at))?;
+        // (The syntax tree may be a keystroke behind the text.)
+        if view.revision != editor.revision() {
+            return None;
+        }
+        let (other_line, other_index) = view.highlighter.matching_bracket(line, at)?;
+        Some((Cursor::new(line, at), Cursor::new(other_line, other_index)))
+    }
+
     pub(crate) fn selection_rects(
         &self,
         idx: usize,

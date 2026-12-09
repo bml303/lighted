@@ -1303,6 +1303,69 @@ impl Editor {
         start.line..=last
     }
 
+    /// Comment out the lines the selection touches (or the cursor's
+    /// line) — or, if all of them are comments already, make them code
+    /// again. `open` starts a comment; `close` ends one, in languages
+    /// where a comment has to end (empty otherwise). Blank lines among
+    /// others are left alone. One undo step.
+    pub fn toggle_comment(&mut self, open: &str, close: &str) {
+        let range = self.selected_line_range();
+        let mut rows: Vec<usize> = range
+            .clone()
+            .filter(|i| !self.lines[*i].trim().is_empty())
+            .collect();
+        if rows.is_empty() {
+            rows.push(*range.start());
+        }
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let is_comment = |line: &str| {
+            let text = line.trim();
+            text.len() >= open.len() + close.len()
+                && text.starts_with(open)
+                && text.ends_with(close)
+        };
+        let uncomment = rows.iter().all(|i| is_comment(&self.lines[*i]));
+        // Comment marks line up at the least indented line.
+        let column = rows
+            .iter()
+            .map(|i| indent(&self.lines[*i]))
+            .min()
+            .unwrap_or(0);
+
+        self.push_undo(None);
+        // The cursor follows the edits the way extra cursors do.
+        self.extras = vec![(self.cursor, self.anchor)];
+        for &i in &rows {
+            let line = self.lines[i].clone();
+            let end = line.trim_end().len();
+            if uncomment {
+                // The marks go, with the space that set them off.
+                if !close.is_empty() {
+                    let mut from = end - close.len();
+                    if line[..from].ends_with(' ') {
+                        from -= 1;
+                    }
+                    self.splice(Pos::new(i, from), Pos::new(i, end), "");
+                }
+                let from = indent(&line);
+                let mut to = from + open.len();
+                if line[to..].starts_with(' ') {
+                    to += 1;
+                }
+                self.splice(Pos::new(i, from), Pos::new(i, to), "");
+            } else {
+                if !close.is_empty() {
+                    self.splice(Pos::new(i, end), Pos::new(i, end), &format!(" {close}"));
+                }
+                let at = Pos::new(i, column.min(indent(&line)));
+                self.splice(at, at, &format!("{open} "));
+            }
+        }
+        if let Some(cursor) = self.extras.pop() {
+            (self.cursor, self.anchor) = cursor;
+        }
+    }
+
     /// Tab. With a multi-line selection, indent every selected line one
     /// level. Otherwise insert whitespace up to the next indent stop
     /// (replacing a single-line selection, like typing would).
@@ -1891,6 +1954,71 @@ mod tests {
             &["let foo = 1;", "", "// sum", "foo + foo", "end"]
         );
         assert_eq!(e.apply_edits(&[]), 0);
+    }
+
+    #[test]
+    fn lines_are_commented_out_and_back() {
+        let mut e = Editor::new_empty();
+        e.paste("fn f() {\n    a();\n\n        b();\n}");
+        // The cursor's line.
+        e.cursor = Cursor::new(1, 6);
+        e.anchor = e.cursor;
+        e.toggle_comment("//", "");
+        assert_eq!(e.lines()[1], "    // a();");
+        assert_eq!(e.cursor.index, 9); // still between `a` and `(`
+        e.toggle_comment("//", "");
+        assert_eq!(e.lines()[1], "    a();");
+        assert_eq!(e.cursor.index, 6);
+        // Several lines: marks line up, blank lines are left alone.
+        e.anchor = Cursor::new(1, 0);
+        e.cursor = Cursor::new(3, 3);
+        e.toggle_comment("//", "");
+        assert_eq!(
+            e.lines(),
+            &["fn f() {", "    // a();", "", "    //     b();", "}"]
+        );
+        // A mix of comments and code is commented out once more…
+        e.anchor = Cursor::new(0, 0);
+        e.toggle_comment("//", "");
+        assert_eq!(e.lines()[0], "// fn f() {");
+        assert_eq!(e.lines()[1], "//     // a();");
+        // …and one undo step takes that back.
+        assert!(e.undo());
+        assert_eq!(
+            e.lines(),
+            &["fn f() {", "    // a();", "", "    //     b();", "}"]
+        );
+        e.anchor = Cursor::new(1, 0);
+        e.cursor = Cursor::new(3, 3);
+        e.toggle_comment("//", "");
+        assert_eq!(
+            e.lines(),
+            &["fn f() {", "    a();", "", "        b();", "}"]
+        );
+        // A mark without a space after it is a comment, too.
+        let mut e = Editor::new_empty();
+        e.paste("#x");
+        e.toggle_comment("#", "");
+        assert_eq!(e.lines(), &["x"]);
+    }
+
+    #[test]
+    fn comments_that_have_to_end_get_both_marks() {
+        let mut e = Editor::new_empty();
+        e.paste("  <p>hi</p>\n");
+        e.cursor = Cursor::new(0, 0);
+        e.anchor = e.cursor;
+        e.toggle_comment("<!--", "-->");
+        assert_eq!(e.lines()[0], "  <!-- <p>hi</p> -->");
+        e.toggle_comment("<!--", "-->");
+        assert_eq!(e.lines()[0], "  <p>hi</p>");
+        // An empty line.
+        e.cursor = Cursor::new(1, 0);
+        e.anchor = e.cursor;
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines()[1], "/*  */");
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines()[1], "");
     }
 
     #[test]

@@ -483,6 +483,7 @@ impl Application {
                     | Command::FormatDocument
                     | Command::CodeActions
                     | Command::DeleteWordLeft
+                    | Command::ToggleComment
                     | Command::MoveLineUp
                     | Command::MoveLineDown
             )
@@ -509,6 +510,7 @@ impl Application {
             Command::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
             Command::Save => self.save_active(),
             Command::SaveAs => self.request_dialog(DialogKind::SaveAs),
+            Command::SaveAll => self.save_all(),
             Command::Quit => self.request_quit(),
             Command::Undo => self.undo_active(),
             Command::Redo => self.redo_active(),
@@ -553,6 +555,7 @@ impl Application {
             Command::WordRight => self.layout_motion(Motion::RightWord),
             Command::DocumentStart => self.layout_motion(Motion::BufferStart),
             Command::DocumentEnd => self.layout_motion(Motion::BufferEnd),
+            Command::ToggleComment => self.toggle_comment(),
             Command::MoveLineUp => self.move_line(-1),
             Command::MoveLineDown => self.move_line(1),
             Command::AddCursorAbove => self.add_cursor_vertically(Motion::Up),

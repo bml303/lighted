@@ -60,6 +60,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Enter** — new line, keeping the current indentation (one level deeper after `{`, `(` or `[`)
 - **Brackets and quotes** — typing `(`, `[`, `{`, `"` or a backtick also inserts the closer (and `'` outside Rust files); typing the closer steps over it; with a selection the opener wraps it; Backspace inside an empty pair removes both
 - **Alt+↑ / Alt+↓** — move the current line up or down
+- **Ctrl+/** — comment the selected lines (or the cursor's line) out, or back in if they all are comments: `//`, `#`, `<!-- -->` or `/* */`, depending on the language. Blank lines are skipped, and the marks line up at the least indented line.
+- The bracket next to the cursor — `()`, `[]`, `{}` — and the one it pairs with are tinted and underlined. Pairs are found in the syntax tree, so a bracket in a string or a comment pairs with nothing; in files of no known language, and in code embedded in another language, nothing is marked.
 
 **Find in file:**
 - **Ctrl+F** — open the find bar (shown in the status bar); a single-line selection becomes the query
@@ -93,7 +95,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 
 **File shortcuts:**
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree. Moving on from another folder closes all tabs first (they belong to the project being left), after asking about unsaved changes.
-- **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as
+- **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as; **Ctrl+Alt+S** — save all documents with unsaved changes (untitled ones are left for you to name)
 
 **Completion** (in files whose language server is running, see *Languages*):
 - Suggestions appear as you type a word, or after a trigger character such as `.` or `::`; **Ctrl+Space** asks for them explicitly. **↑/↓** select, **Enter** or **Tab** insert, **Esc** closes; clicking an entry inserts it. Typing on narrows the list.
@@ -138,7 +140,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
+- Command names: `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Tab shortcuts:**
@@ -170,8 +172,8 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Not shown: images (their alt text stands in), and HTML, which appears as written.
 
 **Menu bar:**
-- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
+- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Quit (`Ctrl+Q`)
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
@@ -412,7 +414,9 @@ Phase 3 is delivered in sub-phases:
   fixes, go to symbol in the file and the project.
 - ~~**Phase 8k — session restore**~~ ✅ done: folder, files, panes
   and positions come back at the next start.
-- **Next:** Save All, toggle line comment, bracket matching.
+- ~~**Phase 8l — editing basics**~~ ✅ done: Save All, toggle line
+  comment, bracket matching.
+- **Next:** go to matching bracket, snippets, a debugger, or the plugin API.
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 

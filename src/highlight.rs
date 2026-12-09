@@ -205,6 +205,39 @@ impl Highlighter {
         self.spans.get(row).map_or(&[], Vec::as_slice)
     }
 
+    /// Where the bracket is that pairs with the one at byte `column` of
+    /// line `row`, as a line and a byte column — going by the syntax
+    /// tree, so brackets in strings and comments pair with nothing.
+    /// (Not in embedded code: only the document's own language is asked.)
+    pub fn matching_bracket(&self, row: usize, column: usize) -> Option<(usize, usize)> {
+        let tree = self.tree.as_ref()?;
+        let (start, end) = (Point::new(row, column), Point::new(row, column + 1));
+        let node = tree.root_node().descendant_for_point_range(start, end)?;
+        if node.start_position() != start || node.end_position() != end {
+            return None;
+        }
+        let (partner, opens) = match node.kind() {
+            "(" => (")", true),
+            "[" => ("]", true),
+            "{" => ("}", true),
+            ")" => ("(", false),
+            "]" => ("[", false),
+            "}" => ("{", false),
+            _ => return None,
+        };
+        // The pair are children of the same node: its first and last of
+        // their kinds.
+        let parent = node.parent()?;
+        let mut cursor = parent.walk();
+        let mut partners = parent.children(&mut cursor).filter(|c| c.kind() == partner);
+        let other = if opens {
+            partners.last().filter(|c| c.start_position() > start)
+        } else {
+            partners.next().filter(|c| c.start_position() < start)
+        }?;
+        Some((other.start_position().row, other.start_position().column))
+    }
+
     /// Parse and highlight `lines` from scratch.
     pub fn reset(&mut self, lines: &[String]) {
         self.tree = None;
@@ -958,6 +991,33 @@ mod tests {
         for (name, source) in samples {
             assert!(!spans_of(Some(name), source).is_empty(), "{name}: no spans");
         }
+    }
+
+    #[test]
+    fn brackets_pair_by_the_syntax_tree() {
+        let theme = Theme::default();
+        let mut h = Highlighter::new(Some("x.rs"), &theme);
+        let lines: Vec<String> = ["fn f(a: [u8; 2]) {", "    g(\"(\", a[0]); // )", "}"]
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        h.reset(&lines);
+        // Parameters, the array type, the body (over lines), both ways.
+        assert_eq!(h.matching_bracket(0, 4), Some((0, 15)));
+        assert_eq!(h.matching_bracket(0, 15), Some((0, 4)));
+        assert_eq!(h.matching_bracket(0, 8), Some((0, 14)));
+        assert_eq!(h.matching_bracket(0, 17), Some((2, 0)));
+        assert_eq!(h.matching_bracket(2, 0), Some((0, 17)));
+        // The call's, not the one in the string or the comment.
+        assert_eq!(h.matching_bracket(1, 5), Some((1, 15)));
+        assert_eq!(h.matching_bracket(1, 7), None);
+        assert_eq!(h.matching_bracket(1, 21), None);
+        // Not a bracket; no such place; no language.
+        assert_eq!(h.matching_bracket(0, 0), None);
+        assert_eq!(h.matching_bracket(9, 0), None);
+        let mut plain = Highlighter::new(None, &theme);
+        plain.reset(&lines);
+        assert_eq!(plain.matching_bracket(0, 4), None);
     }
 
     #[test]

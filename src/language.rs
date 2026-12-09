@@ -278,6 +278,19 @@ pub(crate) fn path_for_tag(tag: &str) -> Option<String> {
     }
 }
 
+/// How a line is commented out in the language called `name`: what goes
+/// before it and — in languages that only have comments with an end —
+/// after it. `None` for languages without comments.
+pub(crate) fn comment_marks(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "rust" | "javascript" | "typescript" | "tsx" | "go" | "c" | "cpp" => ("//", ""),
+        "python" | "bash" | "toml" | "yaml" => ("#", ""),
+        "html" | "markdown" => ("<!--", "-->"),
+        "css" => ("/*", "*/"),
+        _ => return None,
+    })
+}
+
 /// The language a tag names — what follows a Markdown code block's
 /// opening fence, or what an injection query says: a language's name, one
 /// of its extensions, or a common other name for it.
