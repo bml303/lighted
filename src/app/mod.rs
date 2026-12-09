@@ -154,6 +154,17 @@ pub(crate) struct Application {
     /// on quit what is open then (see `app::session`).
     restore_session: bool,
     keep_session: bool,
+    /// The last session was opened in this run (or there was none to).
+    session_restored: bool,
+    /// When the session was last written, and what was.
+    session_saved_at: std::time::Instant,
+    session_written: String,
+    /// The window's size before it was maximized, as far as known: what
+    /// the session had.
+    session_window: Option<(u32, u32)>,
+    /// The documents without a file that an earlier session holds and
+    /// this run did not open (see `save_session`), once looked up.
+    session_carried: Option<Vec<session::Tab>>,
 
     /// Unsaved-changes guard (Phase 5e): the action waiting for the user's
     /// answer to the prompt shown in the status bar.
@@ -232,6 +243,11 @@ impl Application {
             dialog_open: false,
             // A run started to look at one file is no session to keep.
             keep_session: restore_session || initial_root.is_some(),
+            session_restored: false,
+            session_saved_at: std::time::Instant::now(),
+            session_written: String::new(),
+            session_window: None,
+            session_carried: None,
             restore_session,
             initial_root,
             prompt: None,
@@ -254,8 +270,13 @@ impl winit::application::ApplicationHandler for Application {
         }
 
         let title = format!("lighted — {}", self.editors[0].title());
+        // As large as it was last time.
+        let (size, maximized) = session::stored_window();
+        self.session_window = size;
+        let (width, height) = size.unwrap_or((900, 620));
         let attributes = Window::default_attributes()
-            .with_inner_size(LogicalSize::new(900.0, 620.0))
+            .with_inner_size(LogicalSize::new(width as f64, height as f64))
+            .with_maximized(maximized)
             // Below this the chrome (menu, tabs, sidebar, status bar) leaves
             // no usable document area.
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
@@ -309,6 +330,9 @@ impl winit::application::ApplicationHandler for Application {
         }
         // Tabs or the file tree's folder may have changed.
         self.sync_watches();
+        // (The event loop sleeps until something happens — or it is
+        // time to write the session again.)
+        let next_save = self.save_session_now_and_then();
         // A document edited in one tab may be showing in another.
         if let Some(state) = self.window_state.as_mut() {
             state.sync_background_views(&self.editors);
@@ -318,7 +342,7 @@ impl winit::application::ApplicationHandler for Application {
         // A previewed document may have been edited.
         self.sync_previews();
         // The mouse may have rested on a symbol for long enough.
-        self.hover_timer(event_loop);
+        self.hover_timer(event_loop, next_save);
     }
 
     fn window_event(
