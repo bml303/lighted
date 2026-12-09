@@ -14,6 +14,9 @@ impl Application {
             self.request_dialog(DialogKind::SaveAs);
             return;
         };
+        if self.settings.format_on_save {
+            self.format_active(false);
+        }
         if let Err(err) = self.editors[doc].save_to(std::path::Path::new(&source)) {
             self.notify(format!("Could not save {source}: {err}"));
             return;

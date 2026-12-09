@@ -32,6 +32,17 @@ pub(crate) struct OpenDocument {
     dirty: bool,
 }
 
+/// `editor`'s text as its file holds it once saved: with a line break
+/// after the last line. (That is the text servers are given, so that
+/// what they say about the end of the file is true of the file.)
+fn server_text(editor: &crate::editor::Editor) -> String {
+    let mut text = editor.text();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
+}
+
 /// The URI a server knows `editor`'s file by, if it is a file.
 fn uri_of(editor: &crate::editor::Editor) -> Option<String> {
     let source = editor.source.as_deref()?;
@@ -132,7 +143,7 @@ impl Application {
             }
         }
         if let Some(client) = self.lsp_clients.get_mut(&key) {
-            client.did_open(&uri, server.language_id, &editor.text());
+            client.did_open(&uri, server.language_id, &server_text(editor));
         }
         self.lsp_open.insert(
             editor.id,
@@ -165,7 +176,7 @@ impl Application {
                     Some(changes) if client.incremental_sync() => {
                         client.did_change_ranges(&open.uri, open.version, changes);
                     }
-                    _ => client.did_change(&open.uri, open.version, &editor.text()),
+                    _ => client.did_change(&open.uri, open.version, &server_text(editor)),
                 }
                 open.revision = editor.revision();
             }

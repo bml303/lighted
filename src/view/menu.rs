@@ -44,6 +44,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::AddCursorAbove,
             Command::AddCursorBelow,
             Command::RenameSymbol,
+            Command::FormatDocument,
             Command::Find,
             Command::Replace,
             Command::FindInFiles,

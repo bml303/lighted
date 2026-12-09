@@ -51,6 +51,43 @@ fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
     out
 }
 
+/// A server's `edits` as edits of a document with the lines `lines`.
+///
+/// The server knows the text with a line break after the last line (see
+/// `app::language`), a document is its lines without it. So an edit that
+/// reaches beyond the last line is about that line break, and is turned
+/// into one that leaves the document as the file should be, less its
+/// final line break.
+pub(super) fn document_edits(lines: &[String], edits: &[TextEdit]) -> Vec<(Pos, Pos, String)> {
+    let last = lines.len() - 1;
+    let end = Pos::new(last, lines[last].len());
+    let pos = |(line, character): (usize, usize)| match lines.get(line) {
+        Some(text) => Pos::new(line, lsp_char_to_byte(text, character)),
+        None => end,
+    };
+    edits
+        .iter()
+        .map(|edit| {
+            let (mut from, to) = (pos(edit.start), pos(edit.end));
+            let mut text = edit.new_text.clone();
+            if edit.end.0 > last {
+                if edit.start.0 > last {
+                    // Added after the final line break.
+                    text.insert(0, '\n');
+                }
+                if text.ends_with('\n') {
+                    text.pop();
+                } else if text.is_empty() && from.index == 0 && from.line > 0 {
+                    // Whole lines removed at the end: the break before
+                    // them goes instead of the one after.
+                    from = Pos::new(from.line - 1, lines[from.line - 1].len());
+                }
+            }
+            (from, to, text)
+        })
+        .collect()
+}
+
 /// The first paragraph of `markdown`.
 fn first_paragraph(markdown: &str) -> &str {
     let text = markdown.trim();
@@ -290,15 +327,7 @@ impl Application {
                 Target::Open(doc) => {
                     let editor = &mut self.editors[doc];
                     let was_saved = !editor.dirty;
-                    let lines = editor.lines();
-                    let pos = |(line, character): (usize, usize)| match lines.get(line) {
-                        Some(text) => Pos::new(line, lsp_char_to_byte(text, character)),
-                        None => Pos::new(lines.len() - 1, lines[lines.len() - 1].len()),
-                    };
-                    let edits: Vec<(Pos, Pos, String)> = edits
-                        .into_iter()
-                        .map(|edit| (pos(edit.start), pos(edit.end), edit.new_text))
-                        .collect();
+                    let edits = document_edits(editor.lines(), &edits);
                     editor.apply_edits(&edits);
                     if was_saved
                         && let Some(source) = editor.source.clone()
@@ -490,6 +519,32 @@ mod tests {
             .map(|line| line.text.as_str())
             .collect();
         assert_eq!(code, ["  fn f(", "      a: i32,", "  )"]);
+    }
+
+    #[test]
+    fn edits_beyond_the_last_line_keep_the_document_without_its_final_break() {
+        // What the file should be after `edits` to "{text}\n", and what
+        // the document then is: the same, less the final line break.
+        let check = |text: &str, edits: &[TextEdit]| {
+            let file = apply_text_edits(&format!("{text}\n"), edits);
+            let mut editor = crate::editor::Editor::new_empty();
+            editor.paste(text);
+            let edits = document_edits(editor.lines(), edits);
+            editor.apply_edits(&edits);
+            let wanted = file.strip_suffix('\n').unwrap_or(&file);
+            assert_eq!(editor.text(), wanted, "{text:?}");
+        };
+        // Within the text.
+        check("a\nb", &[edit((0, 0), (0, 1), "x")]);
+        // Blank lines at the end removed.
+        check("a\n\n", &[edit((1, 0), (3, 0), "")]);
+        check("a\n\n", &[edit((0, 1), (3, 0), "\n")]);
+        // Text added after the last line, with and without a break.
+        check("a", &[edit((1, 0), (1, 0), "b\n")]);
+        check("a", &[edit((1, 0), (1, 0), "b\nc\n")]);
+        // The whole text replaced.
+        check("a\nb", &[edit((0, 0), (2, 0), "x\ny\n")]);
+        check("a\nb", &[edit((1, 0), (2, 0), "c\n")]);
     }
 
     #[test]
