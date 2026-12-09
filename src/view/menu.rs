@@ -43,6 +43,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::SelectNextOccurrence,
             Command::AddCursorAbove,
             Command::AddCursorBelow,
+            Command::CodeActions,
             Command::RenameSymbol,
             Command::FormatDocument,
             Command::Find,

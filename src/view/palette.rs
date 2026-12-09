@@ -47,6 +47,9 @@ pub(crate) enum PaletteMode {
     /// Asking for the new name of the symbol called `from`: the query is
     /// that name, and there is nothing to list.
     Rename { from: String },
+    /// What the language server offers to do at the cursor (see
+    /// `app::symbols`), by title.
+    Actions { titles: Vec<String> },
 }
 
 /// A stretch of a line of a file.
@@ -74,6 +77,8 @@ pub(crate) enum PaletteChoice {
     },
     /// The new name typed for a symbol.
     Rename(String),
+    /// The action at this index of the list offered.
+    Action(usize),
 }
 
 /// The palette while it is open.
@@ -169,6 +174,12 @@ impl WindowState {
                     .collect()
             }
             PaletteMode::Rename { .. } => Vec::new(),
+            PaletteMode::Actions { titles } => {
+                // (Unlike commands, in the server's order.)
+                (0..titles.len())
+                    .filter(|i| fuzzy_score(&palette.query, &titles[*i]).is_some())
+                    .collect()
+            }
         };
         palette.selected = 0;
         palette.top = 0;
@@ -234,6 +245,7 @@ impl WindowState {
                 }
             }
             PaletteMode::Rename { .. } => return None,
+            PaletteMode::Actions { .. } => PaletteChoice::Action(index),
         })
     }
 
@@ -285,6 +297,7 @@ impl WindowState {
                 PaletteMode::Search { .. } => "\n  no matching lines",
                 PaletteMode::References { .. } => "\n  no matching places",
                 PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
+                PaletteMode::Actions { .. } => "\n  no matching actions",
             });
         }
         for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
@@ -318,6 +331,9 @@ impl WindowState {
                     ));
                 }
                 PaletteMode::Rename { .. } => {}
+                PaletteMode::Actions { titles } => {
+                    text.extend(titles[*index].chars().take(columns));
+                }
             }
         }
         let mut buffer = Buffer::new(
