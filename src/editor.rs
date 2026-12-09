@@ -295,26 +295,24 @@ fn next_id() -> u64 {
 impl Editor {
     /// Load a file or create an empty editor with a welcome message.
     pub fn load(path: Option<&std::path::Path>) -> Self {
+        // A file that is not there yet is a new one: empty, and saving
+        // makes it. One that is there but cannot be read as text (no
+        // permission, not UTF-8) is not opened: what shows instead says
+        // so, belongs to no file and cannot be edited — saving it over
+        // the file would destroy that.
+        let mut unreadable = false;
         let (source, text) = match path {
-            Some(p) => {
-                let content = fs::read_to_string(p)
-                    .unwrap_or_else(|_| format!("Error: could not read {}", p.display()));
-                (Some(p.display().to_string()), content)
-            }
-            None => (
-                None,
-                "Welcome to lighted Phase 3!\n\n\
-                 This is a native, GPU-rendered editor built with:\n\
-                 • winit (window)\n\
-                 • wgpu (GPU)\n\
-                 • glyphon (text rendering via cosmic-text)\n\
-                 • tree-sitter (syntax highlighting)\n\n\
-                 Try typing, moving the cursor with arrow keys, and selecting\n\
-                 text with Shift+arrow keys. Open a .rs file to see syntax\n\
-                 highlighting in action.\n\n\
-                 This is a learning spike, not a finished editor.\n"
-                    .to_string(),
-            ),
+            Some(p) => match fs::read_to_string(p) {
+                Ok(content) => (Some(p.display().to_string()), content),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    (Some(p.display().to_string()), String::new())
+                }
+                Err(err) => {
+                    unreadable = true;
+                    (None, format!("Could not read {}: {err}\n", p.display()))
+                }
+            },
+            None => (None, String::new()),
         };
 
         let lines = split_lines(&text);
@@ -335,7 +333,7 @@ impl Editor {
             revision: 0,
             changes: Vec::new(),
             disk_hash,
-            read_only: false,
+            read_only: unreadable,
             preview: None,
             diff: None,
             snippet: None,
@@ -2304,6 +2302,30 @@ mod tests {
             assert!(e.undo(), "op {op}");
             assert_eq!(e.lines(), &["hello world"], "op {op}");
         }
+    }
+
+    #[test]
+    fn a_missing_file_is_new_and_an_unreadable_one_is_not_opened() {
+        let dir = std::env::temp_dir().join(format!("lighted-load-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Not there yet: empty, named, to be made by saving.
+        let new = Editor::load(Some(&dir.join("new.txt")));
+        assert_eq!(new.text(), "");
+        assert!(
+            new.source
+                .as_deref()
+                .is_some_and(|s| s.ends_with("new.txt"))
+        );
+        assert!(!new.read_only && !new.dirty);
+        // Not text: what shows says so, and cannot end up in the file.
+        let binary = dir.join("binary");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        let unreadable = Editor::load(Some(&binary));
+        assert!(unreadable.text().starts_with("Could not read "));
+        assert!(unreadable.source.is_none() && unreadable.read_only);
+        // No file at all: an empty document.
+        assert_eq!(Editor::load(None).text(), "");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

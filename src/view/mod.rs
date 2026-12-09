@@ -229,7 +229,7 @@ impl WindowState {
         event_loop: &ActiveEventLoop,
         editor: &Editor,
         theme: &Theme,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let physical = window.inner_size();
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -238,15 +238,20 @@ impl WindowState {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
-            .expect("no GPU adapter available");
+            .map_err(|err| {
+                format!(
+                    "no graphics adapter found: {err}\n\
+                     (It draws with the GPU: Vulkan or OpenGL drivers are needed.)"
+                )
+            })?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
-            .expect("failed to open device");
+            .map_err(|err| format!("cannot use the graphics adapter: {err}"))?;
 
         let surface = instance
             .create_surface(window.clone())
-            .expect("failed to create surface");
+            .map_err(|err| format!("cannot draw to the window: {err}"))?;
         // Color pipeline decision (Phase 4b): we use a *non-sRGB* surface
         // (`Bgra8Unorm`) plus glyphon's `ColorMode::Web` (no color conversion).
         // With an `*Srgb` surface the GPU applies the sRGB OETF to every
@@ -446,7 +451,7 @@ impl WindowState {
         state.add_view(editor, 0);
         // Populate the sidebar's entries + shaped buffer (open by default).
         state.rebuild_sidebar();
-        state
+        Ok(state)
     }
 
     /// Top-left corner of the document text area, in physical pixels.
