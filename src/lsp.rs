@@ -139,6 +139,7 @@ impl LspClient {
             "rootUri": root_uri,
             "capabilities": {
                 "textDocument": {
+                    "synchronization": { "didSave": true },
                     "publishDiagnostics": { "relatedInformation": true },
                     // Plain text only: we don't expand snippets.
                     "completion": {
@@ -349,6 +350,15 @@ impl LspClient {
     /// answer, so each gets an empty one.
     pub fn respond_empty(&mut self, id: &Value) {
         let _ = self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": null }));
+    }
+
+    /// The document was written to its file.
+    pub fn did_save(&mut self, uri: &str) {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .ok();
     }
 
     /// Forget a document (called when its tab closes).

@@ -3,8 +3,7 @@
 //!
 //! Like completions, both are questions whose answers arrive later (see
 //! `drain_lsp`); an answer about text that has changed since is dropped.
-//! Only the active document is open in a server, so only it can be asked
-//! about.
+//! Questions are asked about the active document.
 
 use std::time::{Duration, Instant};
 

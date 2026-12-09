@@ -201,6 +201,7 @@ impl Application {
             } else {
                 // (Its views catch up in `sync_background_views`.)
                 state.rebuild_tabs(&self.editors);
+                self.notify_doc_change();
             }
         }
         self.notify(format!("{name} changed on disk; reloaded"));
