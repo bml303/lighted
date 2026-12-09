@@ -152,7 +152,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 **Panes** (the document area split into columns, each with its own tabs):
 - **Ctrl+\\** — split right: a new pane opens next to the focused one, showing the active document a second time at the same place. The two tabs scroll and move their cursors independently; an edit in one shows in the other at once.
 - **Alt+→ / Alt+←** — focus the next / previous pane; clicking into a pane focuses it too
-- **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side
+- **Alt+Shift+→ / Alt+Shift+←** — move the active tab to the pane on that side; moved right from the last pane, it gets a new pane of its own
 - A pane closes when its last tab is closed or moved away. The mouse wheel and the scrollbar work on the pane under the mouse, focused or not.
 - Closing a tab asks about unsaved changes only when it is the last one showing that document.
 
@@ -166,7 +166,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered, see *Settings*). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
 
 **Markdown preview:**
-- **Ctrl+Shift+V** in a Markdown file opens its preview in the pane to the right (a new pane, if there is none); again closes it. The preview follows the source as you type.
+- **Ctrl+Shift+V** in a Markdown file opens its preview in a tab of its own, next to the file's; again closes it and returns to the file. The preview follows the source as you type. To see both at once, move the preview to the pane on the right (**Alt+Shift+Right**; a new pane, if there is none).
 - Headings, bold and italic, links, inline code, lists and task lists, block quotes, rules, tables (aligned in columns) and code blocks, which are highlighted like files of their language.
 - The preview is read-only, but its text can be selected, copied and searched.
 - Not shown: images (their alt text stands in), and HTML, which appears as written.
@@ -394,8 +394,8 @@ Phase 3 is delivered in sub-phases:
   a popup under the cursor.
 - ~~**Phase 8b — split panes**~~ ✅ done: side-by-side panes, each with
   its own tabs.
-- ~~**Phase 8c — Markdown preview**~~ ✅ done: a live preview in the
-  pane next to the source.
+- ~~**Phase 8c — Markdown preview**~~ ✅ done: a live preview in a
+  tab next to the source's.
 - ~~**Phase 8d — terminal**~~ ✅ done: a shell in a panel below the
   documents.
 - ~~**Phase 8e — hover and go to definition**~~ ✅ done: what a name
