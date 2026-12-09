@@ -110,10 +110,11 @@ impl Application {
                 None => e.source.clone(),
             })
             .collect();
-        let tree_dirs = self
+        // (And the repository's `.git`, for what is done to it elsewhere.)
+        let tree_dirs: Vec<PathBuf> = self
             .window_state
             .as_ref()
-            .map(|s| s.sidebar_dirs())
+            .map(|s| s.git_dir.iter().cloned().chain(s.sidebar_dirs()).collect())
             .unwrap_or_default();
         if files.wanted_for.0 == sources && files.wanted_for.1 == tree_dirs {
             return;
@@ -160,11 +161,34 @@ impl Application {
             }
         }
 
+        // Something happened in `.git` (a commit, staging, another
+        // branch): everything that shows the repository's state is redone.
+        // Otherwise the diff tabs of changed files are, and the list of
+        // changes if it is showing.
+        let git_dir = self.window_state.as_ref().and_then(|s| s.git_dir.clone());
+        let in_git = |path: &PathBuf| {
+            // (Lock files come and go with every git command, ours too.)
+            path.extension().is_none_or(|ext| ext != "lock")
+                && path
+                    .parent()
+                    .is_some_and(|dir| Some(dir) == git_dir.as_deref())
+        };
+        if changed.iter().any(in_git) {
+            self.refresh_git();
+            return;
+        }
         if self.editors.iter().any(|editor| {
             let path = editor.diff.as_ref().map(|diff| &diff.path);
             path.is_some_and(|path| changed.contains(path))
         }) {
             self.refresh_diffs();
+        }
+        if let Some(state) = self.window_state.as_mut()
+            && state.sidebar_open
+            && state.sidebar_changes
+        {
+            state.rebuild_sidebar();
+            return;
         }
         let Some(state) = self.window_state.as_mut() else {
             return;

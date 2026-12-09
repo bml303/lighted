@@ -272,6 +272,16 @@ impl Application {
             return;
         }
 
+        // The branch name in the status bar: switch branches.
+        if self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.on_branch(mx, my))
+        {
+            self.branch_prompt();
+            return;
+        }
+
         // The terminal panel: a press on its top edge starts resizing it,
         // a click inside gives it the keyboard.
         if let Some(s) = self.window_state.as_mut() {
@@ -320,6 +330,13 @@ impl Application {
             if let Some(s) = self.window_state.as_mut() {
                 s.sidebar_focused = true;
                 s.sidebar_selected = row;
+                s.window.request_redraw();
+            }
+            // A row of the source-control list: a click acts on it, a
+            // double click stages the file (or takes it back).
+            if let Some(change) = entry.change {
+                self.change_row_picked(change, &entry.path, clicks >= 2);
+                return;
             }
             if entry.is_dir {
                 if let Some(s) = self.window_state.as_mut() {
@@ -566,6 +583,11 @@ impl Application {
             Command::AddCursorBelow => self.add_cursor_vertically(Motion::Down),
             Command::SelectNextOccurrence => self.select_next_occurrence(),
             Command::ShowDiff => self.show_diff_of_active(),
+            Command::ShowChanges => self.show_changes(),
+            Command::StageFile => self.stage_active(),
+            Command::StageAll => self.stage_all(),
+            Command::Commit => self.commit_prompt(),
+            Command::SwitchBranch => self.branch_prompt(),
         }
     }
 }

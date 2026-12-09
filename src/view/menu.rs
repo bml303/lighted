@@ -69,6 +69,17 @@ pub(crate) const MENUS: &[MenuDef] = &[
         ],
     },
     MenuDef {
+        title: "Git",
+        items: &[
+            Command::ShowChanges,
+            Command::ShowDiff,
+            Command::StageFile,
+            Command::StageAll,
+            Command::Commit,
+            Command::SwitchBranch,
+        ],
+    },
+    MenuDef {
         title: "View",
         items: &[
             Command::ShowPalette,
@@ -76,7 +87,6 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::ToggleTerminal,
             Command::ToggleWordWrap,
             Command::TogglePreview,
-            Command::ShowDiff,
             Command::SplitRight,
             Command::FocusNextPane,
             Command::MoveTabRight,

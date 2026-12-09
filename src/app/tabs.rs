@@ -373,6 +373,28 @@ impl Application {
         let entry = state.sidebar_entries.get(state.sidebar_selected).cloned();
         let last = state.sidebar_entries.len().saturating_sub(1);
         let page = state.sidebar_visible_rows().saturating_sub(1).max(1);
+        // In the source-control list Enter acts on the row and Space
+        // stages the file (or takes it back).
+        if let Some((change, path)) = entry
+            .as_ref()
+            .and_then(|entry| Some((entry.change?, entry.path.clone())))
+        {
+            match key_code {
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.change_row_picked(change, &path, false);
+                    return true;
+                }
+                KeyCode::Space => {
+                    self.change_row_picked(change, &path, true);
+                    return true;
+                }
+                KeyCode::ArrowLeft | KeyCode::ArrowRight => return true,
+                _ => {}
+            }
+        }
+        let Some(state) = self.window_state.as_mut() else {
+            return false;
+        };
         let is_open = |state: &crate::view::WindowState, entry: &SidebarEntry| {
             state.sidebar_expanded.contains(&entry.path)
         };

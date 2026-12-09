@@ -78,6 +78,11 @@ pub(crate) enum Command {
     AddCursorBelow,
     SelectNextOccurrence,
     ShowDiff,
+    ShowChanges,
+    StageFile,
+    StageAll,
+    Commit,
+    SwitchBranch,
 }
 
 impl Command {
@@ -144,6 +149,11 @@ impl Command {
         Command::AddCursorBelow,
         Command::SelectNextOccurrence,
         Command::ShowDiff,
+        Command::ShowChanges,
+        Command::StageFile,
+        Command::StageAll,
+        Command::Commit,
+        Command::SwitchBranch,
     ];
 
     /// The command's identifier in a keymap file: its variant name in
@@ -229,6 +239,11 @@ impl Command {
             Command::AddCursorBelow => "Add Cursor Below",
             Command::SelectNextOccurrence => "Select Next Occurrence",
             Command::ShowDiff => "Show Changes in File",
+            Command::ShowChanges => "Source Control",
+            Command::StageFile => "Stage or Unstage File",
+            Command::StageAll => "Stage All Changes",
+            Command::Commit => "Commit…",
+            Command::SwitchBranch => "Switch Branch…",
         }
     }
 }
@@ -472,6 +487,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("alt-shift-down", Command::AddCursorBelow),
     ("ctrl-d", Command::SelectNextOccurrence),
     ("ctrl-shift-d", Command::ShowDiff),
+    ("ctrl-shift-g", Command::ShowChanges),
 ];
 
 /// Maps chords to commands.

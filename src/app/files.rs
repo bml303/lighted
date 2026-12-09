@@ -28,7 +28,7 @@ impl Application {
             state.window.request_redraw();
         }
         self.notify_doc_change(); // servers hear of the save
-        self.refresh_diffs();
+        self.refresh_after_save();
         // Saving the keymap file applies it.
         if Self::is_keymap_file(&source) {
             self.reload_keymap(true);
@@ -76,7 +76,7 @@ impl Application {
             state.window.request_redraw();
         }
         self.notify_doc_change(); // servers hear of the saves
-        self.refresh_diffs();
+        self.refresh_after_save();
         // Saving the keymap or the settings file applies it.
         if config.iter().any(|source| Self::is_keymap_file(source)) {
             self.reload_keymap(true);

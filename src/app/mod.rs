@@ -15,6 +15,7 @@ mod navigate;
 mod outline;
 mod palette;
 mod preview;
+mod scm;
 mod search;
 mod session;
 mod settings;

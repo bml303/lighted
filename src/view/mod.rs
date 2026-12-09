@@ -98,6 +98,17 @@ pub(crate) struct WindowState {
     pub(crate) word_wrap: bool,
     /// The terminal panel below the documents (see `view::terminal`).
     pub(crate) terminal: terminal::TerminalView,
+    /// The sidebar lists the repository's changes, not the file tree
+    /// (see `app::scm`).
+    pub(crate) sidebar_changes: bool,
+    /// The branch checked out in the folder's repository ("" outside one),
+    /// its shaped text for the status bar and that text's width.
+    pub(crate) branch: String,
+    pub(crate) branch_buffer: Buffer,
+    pub(crate) branch_width: f32,
+    /// The repository's `.git` directory, watched for commits, staging
+    /// and branch switches done elsewhere.
+    pub(crate) git_dir: Option<std::path::PathBuf>,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -274,6 +285,11 @@ impl WindowState {
             Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0),
         );
 
+        let branch_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0),
+        );
+
         // --- main menu bar (Phase 4b) ---------------------------------------
         // One shaped buffer per title; menus are static, so this is built once.
         let menu_metrics = Metrics::new(MENU_FONT, MENU_FONT * 1.5);
@@ -366,6 +382,11 @@ impl WindowState {
             ui_scale: 1.0,
             terminal: terminal::TerminalView::new(terminal_buffer),
             word_wrap: true,
+            sidebar_changes: false,
+            branch: String::new(),
+            branch_buffer,
+            branch_width: 0.0,
+            git_dir: None,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,
             sidebar_top: 0,
