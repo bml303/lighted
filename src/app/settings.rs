@@ -22,6 +22,8 @@ pub(crate) struct Settings {
     /// The font of documents and the terminal. `None`: the system's
     /// monospace font.
     pub(crate) font_family: Option<String>,
+    /// Set text with the font's ligatures (`->` as an arrow).
+    pub(crate) font_ligatures: bool,
     pub(crate) font_size: f32,
     /// Spaces per indentation level (in documents not indented with tabs).
     pub(crate) indent_width: usize,
@@ -46,6 +48,7 @@ impl Default for Settings {
         Settings {
             theme: None,
             font_family: None,
+            font_ligatures: false,
             font_size: DEFAULT_FONT_SIZE,
             indent_width: 4,
             word_wrap: true,
@@ -66,6 +69,7 @@ impl Settings {
         let object = json!({
             "theme": self.theme,
             "font_family": self.font_family,
+            "font_ligatures": self.font_ligatures,
             "font_size": round(self.font_size),
             "indent_width": self.indent_width,
             "word_wrap": self.word_wrap,
@@ -119,6 +123,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
         let ok = match key.as_str() {
             "theme" => text().map(|name| settings.theme = Some(name)),
             "font_family" => text().map(|name| settings.font_family = Some(name)),
+            "font_ligatures" => value.as_bool().map(|on| settings.font_ligatures = on),
             "terminal_shell" => text().map(|shell| settings.terminal_shell = Some(shell)),
             "font_size" => number(MIN_FONT_SIZE as f64, MAX_FONT_SIZE as f64)
                 .map(|size| settings.font_size = size as f32),
@@ -219,6 +224,9 @@ impl Application {
         }
         if old.font_family != new.font_family {
             crate::view::style::set_document_font(new.font_family.as_deref());
+            restyle = true;
+        }
+        if crate::view::style::set_ligatures(new.font_ligatures) {
             restyle = true;
         }
         if restyle {
@@ -322,6 +330,7 @@ mod tests {
             Settings {
                 theme: Some("zedokai".to_string()),
                 font_family: Some("JetBrains Mono".to_string()),
+                font_ligatures: false,
                 font_size: 14.5,
                 indent_width: 2,
                 word_wrap: false,
@@ -400,6 +409,7 @@ mod tests {
         let settings = Settings {
             theme: Some("a".to_string()),
             font_family: Some("b".to_string()),
+            font_ligatures: true,
             font_size: 13.0,
             indent_width: 8,
             word_wrap: false,

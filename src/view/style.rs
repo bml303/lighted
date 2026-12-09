@@ -63,7 +63,50 @@ pub(crate) fn lsp_char_to_byte(line: &str, char_offset: usize) -> usize {
 /// lives, so a name, once set, is kept for good.)
 static DOCUMENT_FONT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
 
-/// Set that font family; `None` is the system's monospace font.
+/// The font that comes with the app (see `assets/fonts`): what text is
+/// set in unless the settings name another.
+pub(crate) const BUNDLED_FONT: &str = "Fira Code";
+
+/// Make the font that comes with the app known to `font_system`, and
+/// the one "monospace" means — so that the look does not depend on
+/// which fonts a system has, or whether it has any.
+pub(crate) fn load_bundled_font(font_system: &mut glyphon::FontSystem) {
+    let db = font_system.db_mut();
+    for face in [
+        &include_bytes!("../../assets/fonts/FiraCode-Regular.ttf")[..],
+        &include_bytes!("../../assets/fonts/FiraCode-Bold.ttf")[..],
+    ] {
+        db.load_font_data(face.to_vec());
+    }
+    db.set_monospace_family(BUNDLED_FONT);
+}
+
+/// Whether text is set with the font's ligatures (`->` as an arrow).
+static LIGATURES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turn ligatures on or off. True if that is a change.
+pub(crate) fn set_ligatures(on: bool) -> bool {
+    LIGATURES.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+/// The attributes of text in the document font: the family, and no
+/// ligatures unless they are asked for.
+pub(crate) fn document_attrs() -> Attrs<'static> {
+    let attrs = Attrs::new().family(document_family());
+    if LIGATURES.load(std::sync::atomic::Ordering::Relaxed) {
+        return attrs;
+    }
+    use glyphon::cosmic_text::{FeatureTag, FontFeatures};
+    let mut features = FontFeatures::new();
+    // (Coding fonts make theirs with contextual alternates.)
+    features
+        .disable(FeatureTag::CONTEXTUAL_ALTERNATES)
+        .disable(FeatureTag::STANDARD_LIGATURES)
+        .disable(FeatureTag::CONTEXTUAL_LIGATURES);
+    attrs.font_features(features)
+}
+
+/// Set that font family; `None` is the font that comes with the app.
 pub(crate) fn set_document_font(name: Option<&str>) {
     let Ok(mut font) = DOCUMENT_FONT.write() else {
         return;
@@ -83,7 +126,7 @@ pub(crate) fn document_family() -> Family<'static> {
 
 /// Base text attributes: the document font, the theme's foreground color.
 pub(crate) fn base_attrs(theme: &Theme) -> Attrs<'static> {
-    Attrs::new().family(document_family()).color(Color::rgb(
+    document_attrs().color(Color::rgb(
         theme.foreground.0,
         theme.foreground.1,
         theme.foreground.2,
@@ -100,4 +143,76 @@ pub(crate) fn line_attrs(spans: &[LineSpan], theme: &Theme) -> AttrsList {
         attrs.add_span(span.range.clone(), &base.clone().color(color));
     }
     attrs
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+    use glyphon::{Buffer, FontSystem, Metrics, Shaping, Weight};
+
+    /// The glyphs `text` is set with (their ids, and the font's), with
+    /// `attrs`.
+    fn glyphs(font_system: &mut FontSystem, text: &str, attrs: &Attrs) -> Vec<(u16, String)> {
+        let mut buffer = Buffer::new(font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(None, None);
+        buffer.set_text(text, attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(font_system, false);
+        let run = buffer.layout_runs().next().expect("a row");
+        run.glyphs
+            .iter()
+            .map(|glyph| {
+                let face = font_system.db().face(glyph.font_id).expect("the face");
+                (glyph.glyph_id, face.families[0].0.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_bundled_font_is_what_monospace_means() {
+        let mut font_system = FontSystem::new();
+        load_bundled_font(&mut font_system);
+        let monospace = Attrs::new().family(Family::Monospace);
+        for attrs in [monospace.clone(), monospace.clone().weight(Weight::BOLD)] {
+            let set = glyphs(&mut font_system, "fn main", &attrs);
+            assert_eq!(set.len(), 7);
+            assert!(
+                set.iter().all(|(_, family)| family == BUNDLED_FONT),
+                "{set:?}"
+            );
+        }
+        // Regular and bold are faces of their own.
+        let ids = |attrs: &Attrs, font_system: &mut FontSystem| {
+            let mut buffer = Buffer::new(font_system, Metrics::new(16.0, 20.0));
+            buffer.set_text("a", attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(font_system, false);
+            buffer.layout_runs().next().unwrap().glyphs[0].font_id
+        };
+        assert_ne!(
+            ids(&monospace, &mut font_system),
+            ids(&monospace.clone().weight(Weight::BOLD), &mut font_system)
+        );
+    }
+
+    #[test]
+    fn ligatures_are_off_unless_asked_for() {
+        let mut font_system = FontSystem::new();
+        load_bundled_font(&mut font_system);
+        let with = Attrs::new().family(Family::Monospace);
+        let without = document_attrs();
+        // `->` is an arrow with ligatures, a hyphen and a greater-than
+        // sign without; plain letters are the same either way.
+        assert_ne!(
+            glyphs(&mut font_system, "->", &with),
+            glyphs(&mut font_system, "->", &without)
+        );
+        let plain = glyphs(&mut font_system, "-", &with)
+            .into_iter()
+            .chain(glyphs(&mut font_system, ">", &with))
+            .collect::<Vec<_>>();
+        assert_eq!(glyphs(&mut font_system, "->", &without), plain);
+        assert_eq!(
+            glyphs(&mut font_system, "abc", &with),
+            glyphs(&mut font_system, "abc", &without)
+        );
+    }
 }
