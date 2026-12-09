@@ -158,11 +158,14 @@ impl Application {
     }
 
     /// Move the active tab to the pane left (−1) or right (+1) of its own.
+    /// Moved right from the last pane, it gets a new pane of its own.
     pub(crate) fn move_tab_to_pane(&mut self, dir: i32) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
-        if state.panes.move_to_neighbor(state.active, dir) {
+        if state.panes.move_to_neighbor(state.active, dir)
+            || (dir > 0 && state.panes.split(state.active))
+        {
             state.reflow_text();
             self.sync_active_tab();
         }

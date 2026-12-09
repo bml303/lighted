@@ -1,6 +1,5 @@
-//! The Markdown preview: a read-only tab, in the pane next to its source,
-//! that shows the source laid out (see `markdown`) and follows it as it is
-//! edited.
+//! The Markdown preview: a read-only tab, next to its source's, that shows
+//! the source laid out (see `markdown`) and follows it as it is edited.
 
 use crate::app::Application;
 use crate::editor::{Editor, PreviewOf};
@@ -13,8 +12,9 @@ use crate::theme::Theme;
 
 impl Application {
     /// Ctrl+Shift+V: open the preview of the active Markdown document in
-    /// the pane to the right (a new one, if there is none) — or close it,
-    /// if it is open. The keyboard stays with the source.
+    /// a tab of its own, in the same pane — or close it, if it is open,
+    /// and go back to the source. (Like any tab it can be moved to another
+    /// pane, to have it next to the source.)
     pub(crate) fn toggle_preview(&mut self) {
         let Some(active) = self.window_state.as_ref().map(|s| s.active) else {
             return;
@@ -38,7 +38,12 @@ impl Application {
                 .and_then(|doc| self.view_of(doc)),
         };
         if let Some(idx) = open {
+            // Back to the source, if that is still open.
+            let source_id = source.preview.as_ref().map_or(source.id, |p| p.source);
             self.force_close_tab_at(idx);
+            if let Some(doc) = self.editors.iter().position(|e| e.id == source_id) {
+                self.activate_doc(doc);
+            }
             return;
         }
         let is_markdown = source
@@ -61,13 +66,7 @@ impl Application {
         self.editors.push(preview);
         let doc = self.editors.len() - 1;
         if let Some(state) = self.window_state.as_mut() {
-            let new = state.add_view(&self.editors[doc], doc);
-            // Into the pane on the right; if there is none, one of its own.
-            if !state.panes.move_to_neighbor(new, 1) {
-                state.panes.split(new);
-            }
-            state.panes.show(active);
-            state.reflow_text();
+            state.active = state.add_view(&self.editors[doc], doc);
         }
         self.sync_previews();
         self.sync_active_tab();
