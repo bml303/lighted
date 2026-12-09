@@ -103,12 +103,12 @@ pub(crate) fn max_scroll_line(
     let mut used = 0;
     let mut first = n_lines; // first line of the last page (exclusive so far)
     for rows in rows_from_end {
-        if used + rows.max(1) > visible {
+        if used + rows > visible {
             // This line no longer fits. If nothing fit at all (the last
             // line alone is taller than the viewport), it still goes on top.
             return first.min(n_lines.saturating_sub(1));
         }
-        used += rows.max(1);
+        used += rows;
         first -= 1;
         if first == 0 {
             break;

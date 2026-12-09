@@ -466,6 +466,17 @@ impl WindowState {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
         }
 
+        // Where lines are folded away: three dots in a box.
+        let mut fold_color = rgba(self.theme.foreground);
+        for &(_, v) in &shown {
+            for mark in self.fold_marks(v) {
+                for (i, (rx, ry, rw, rh)) in mark.into_iter().enumerate() {
+                    fold_color[3] = if i == 0 { 0.14 } else { 0.75 };
+                    push_rect(&mut vertices, rx, ry, rw, rh, fold_color);
+                }
+            }
+        }
+
         // The bracket pair at the cursor: a tint and a line underneath.
         let mut bracket_color = rgba(self.theme.foreground);
         for (rx, ry, rw, rh) in &bracket_rects {
@@ -492,6 +503,9 @@ impl WindowState {
             let (ox, oy) = (self.text_left_of(v), TOP_BAR_HEIGHT + PADDING);
             let view = &self.views[v];
             for &line in &view.gutter_lines {
+                if view.folds.hidden(line) {
+                    continue;
+                }
                 let Some((_, line_top)) = view.text_buffer.cursor_position(&Cursor::new(line, 0))
                 else {
                     continue; // not shaped (culled by scroll) — skip
@@ -930,6 +944,9 @@ impl WindowState {
             let start_line = d.start_line.min(max_line);
             let end_line = d.end_line.min(max_line);
             for line in start_line..=end_line {
+                if self.views[idx].folds.hidden(line) {
+                    continue;
+                }
                 let text = &editor.lines()[line];
                 // First/last line of a multi-line diagnostic is partial;
                 // middle lines are underlined in full.

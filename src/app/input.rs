@@ -397,6 +397,13 @@ impl Application {
         // (Double/triple clicks select a word/line and don't drag, so mouse
         // jitter can't shrink that selection.)
         state.selecting = clicks == 1 && !follow;
+        // A click on the dots that stand for folded lines brings them back.
+        if let Some(header) = state.fold_mark_at(state.active, mx, my) {
+            state.selecting = false;
+            let editor = &self.editors[state.active_doc()];
+            state.unfold_header(state.active, header, editor);
+            return;
+        }
         let (ox, oy) = state.text_origin();
         if let Some(hit) = state.views[state.active].text_buffer.hit(mx - ox, my - oy) {
             // Drop the hit's affinity: it must not leak into editor state.
@@ -442,6 +449,35 @@ impl Application {
 
     /// Run a menu action (shared by dropdown clicks and Ctrl+Q).
     /// Alt+Z: long lines wrap, or run on to the right.
+    /// Fold the block the cursor is in, or (`close` false) open the fold
+    /// of its line — or do so for `all` there are.
+    fn fold(&mut self, close: bool, all: bool) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let editor = &mut self.editors[state.active_doc()];
+        let done = match (close, all) {
+            (true, false) => state.fold_at_cursor(editor),
+            (true, true) => state.fold_all(editor),
+            (false, false) => state.unfold_at_cursor(editor),
+            (false, true) => state.unfold_all(editor),
+        };
+        if done {
+            // Keep the cursor on screen in the new layout.
+            state.sync_text_buffer(editor);
+            state.window.request_redraw();
+        } else {
+            self.notify(
+                match (close, all) {
+                    (true, _) => "Nothing to fold here",
+                    (false, false) => "No fold on this line",
+                    (false, true) => "Nothing is folded",
+                }
+                .to_string(),
+            );
+        }
+    }
+
     fn toggle_word_wrap(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
             return;
@@ -600,6 +636,10 @@ impl Application {
             Command::ShowProblems => self.toggle_problems(),
             Command::NextProblem => self.step_problem(true),
             Command::PrevProblem => self.step_problem(false),
+            Command::Fold => self.fold(true, false),
+            Command::Unfold => self.fold(false, false),
+            Command::FoldAll => self.fold(true, true),
+            Command::UnfoldAll => self.fold(false, true),
         }
     }
 }

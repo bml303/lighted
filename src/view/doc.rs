@@ -20,6 +20,7 @@ use crate::git;
 use crate::highlight::Highlighter;
 use crate::theme::Theme;
 use crate::view::WindowState;
+use crate::view::folds::{Folds, hidden_line};
 use crate::view::hints::Hints;
 use crate::view::layout::{LINE_NUMBER_GAP, LINE_NUMBER_MIN_DIGITS};
 use crate::view::style::line_attrs;
@@ -83,6 +84,8 @@ pub(crate) struct DocView {
     pub(crate) hint_buffer: Buffer,
     pub(crate) hint_key: String,
     pub(crate) hint_top: f32,
+    /// The lines folded away (see `view::folds`).
+    pub(crate) folds: Folds,
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -132,6 +135,23 @@ fn buffer_line(
     )
 }
 
+/// Document line `row` as the view shows it: a line of no height if it
+/// is folded away.
+pub(crate) fn document_line(
+    text: &str,
+    highlighter: &Highlighter,
+    row: usize,
+    theme: &Theme,
+    hints: &Hints,
+    folds: &Folds,
+) -> BufferLine {
+    if folds.hidden(row) {
+        hidden_line()
+    } else {
+        buffer_line(text, highlighter, row, theme, hints)
+    }
+}
+
 /// Make sure `buffer` notices that its lines were changed directly: it
 /// only looks at them again once one of its own setters has run, so the
 /// scroll position is set away and back.
@@ -157,13 +177,14 @@ pub(crate) fn set_document_text(
     editor: &Editor,
     theme: &Theme,
     hints: &Hints,
+    folds: &Folds,
 ) {
     highlighter.reset(editor.lines());
     buffer.lines = editor
         .lines()
         .iter()
         .enumerate()
-        .map(|(row, text)| buffer_line(text, highlighter, row, theme, hints))
+        .map(|(row, text)| document_line(text, highlighter, row, theme, hints, folds))
         .collect();
     mark_changed(buffer);
 }
@@ -179,11 +200,14 @@ pub(crate) fn update_document_text(
     theme: &Theme,
     changes: &[Change],
     hints: &mut Hints,
+    folds: &mut Folds,
 ) {
     let Some(edited) = line_change(changes) else {
         return;
     };
     hints.follow(changes);
+    // (Folds with an edited line among those they hide open.)
+    let opened = folds.follow_all(changes);
     let lines = editor.lines();
     let rows = highlighter.update(changes, lines);
 
@@ -193,18 +217,27 @@ pub(crate) fn update_document_text(
     let keep = edited.first + old_len.min(new_len);
     buffer.lines.splice(
         keep..edited.old_end,
-        (keep..edited.new_end).map(|row| buffer_line(&lines[row], highlighter, row, theme, hints)),
+        (keep..edited.new_end)
+            .map(|row| document_line(&lines[row], highlighter, row, theme, hints, folds)),
     );
     debug_assert_eq!(buffer.lines.len(), lines.len());
 
     // …then refresh every line that may look different. `set_text` leaves a
     // line alone when neither its text nor its colors changed.
     for row in rows.into_iter().flatten() {
+        if folds.hidden(row) {
+            continue;
+        }
         buffer.lines[row].set_text(
             &lines[row],
             LineEnding::default(),
             row_attrs(&lines[row], highlighter, row, theme, hints),
         );
+    }
+    for (header, last) in opened {
+        for row in header + 1..=last.min(lines.len() - 1) {
+            buffer.lines[row] = document_line(&lines[row], highlighter, row, theme, hints, folds);
+        }
     }
     mark_changed(buffer);
 }
@@ -240,12 +273,14 @@ impl WindowState {
 
         let mut highlighter = Highlighter::new(editor.syntax_path(), &self.theme);
         let hints = Hints::default();
+        let folds = Folds::default();
         set_document_text(
             &mut text_buffer,
             &mut highlighter,
             editor,
             &self.theme,
             &hints,
+            &folds,
         );
         text_buffer.shape_until_scroll(&mut self.font_system, false);
 
@@ -272,6 +307,7 @@ impl WindowState {
             hint_buffer,
             hint_key: String::new(),
             hint_top: 0.0,
+            folds,
         }
     }
 
@@ -477,11 +513,14 @@ impl WindowState {
                 &self.theme,
                 changes,
                 &mut view.hints,
+                &mut view.folds,
             ),
             None => {
-                // (Hints for a text there is no way back to are void.)
+                // (Hints for a text there is no way back to are void, and
+                // so are folds.)
                 if !from_scratch {
                     view.hints = Hints::default();
+                    view.folds = Folds::default();
                 }
                 set_document_text(
                     &mut view.text_buffer,
@@ -489,6 +528,7 @@ impl WindowState {
                     editor,
                     &self.theme,
                     &view.hints,
+                    &view.folds,
                 )
             }
         }
@@ -521,6 +561,7 @@ mod tests {
             &editor,
             &theme,
             &Hints::default(),
+            &Folds::default(),
         );
         // This is the call that used to panic ("invalid cursor") when the
         // document ended with an empty line.
@@ -566,6 +607,7 @@ mod tests {
             &editor,
             &theme,
             &Hints::default(),
+            &Folds::default(),
         );
         buffer.shape_until_scroll(&mut font_system, false);
 
@@ -610,6 +652,7 @@ mod tests {
                 &theme,
                 changes,
                 &mut hints,
+                &mut Folds::default(),
             );
             // Must not panic, wherever the cursor ended up.
             let cursor = Cursor::new(editor.cursor.line, editor.cursor.index);
@@ -623,6 +666,7 @@ mod tests {
                 &editor,
                 &theme,
                 &Hints::default(),
+                &Folds::default(),
             );
             assert_eq!(buffer.lines.len(), fresh.lines.len(), "edit {i}");
             for (row, (line, expected)) in buffer.lines.iter().zip(&fresh.lines).enumerate() {
@@ -659,6 +703,7 @@ mod tests {
             &editor,
             &theme,
             &Hints::default(),
+            &Folds::default(),
         );
         buffer.shape_until_scroll(&mut font_system, false);
         let rounds = 20;
@@ -672,6 +717,7 @@ mod tests {
                 &editor,
                 &theme,
                 &Hints::default(),
+                &Folds::default(),
             );
             buffer.shape_until_scroll(&mut font_system, false);
         }
@@ -690,6 +736,7 @@ mod tests {
                 &theme,
                 changes,
                 &mut hints,
+                &mut Folds::default(),
             );
             buffer.shape_until_scroll(&mut font_system, false);
         }
@@ -725,5 +772,95 @@ mod tests {
         assert!((x - scrolled - 200.0).abs() < 1.0, "{x} {scrolled}");
         buffer.shape_until_cursor(&mut font_system, Cursor::new(0, 0), false);
         assert_eq!(buffer.scroll().horizontal, 0.0);
+    }
+    #[test]
+    fn folded_lines_take_no_room_and_follow_edits() {
+        use glyphon::cosmic_text::Motion;
+        let theme = Theme::default();
+        let mut editor = Editor::new_empty();
+        editor.paste("fn a() {\n    one();\n    two();\n}\nfn b() {\n    three();\n}");
+        let mut font_system = FontSystem::new();
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(Some(400.0), Some(200.0));
+        let mut highlighter = Highlighter::new(None, &theme);
+        let mut hints = Hints::default();
+        let mut folds = Folds::default();
+        folds.add([(0, 2)]);
+        set_document_text(
+            &mut buffer,
+            &mut highlighter,
+            &editor,
+            &theme,
+            &hints,
+            &folds,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+        let shown = |buffer: &Buffer| -> Vec<(usize, f32)> {
+            buffer
+                .layout_runs()
+                .filter(|run| run.line_height > 0.0)
+                .map(|run| (run.line_i, run.line_top))
+                .collect()
+        };
+        assert_eq!(buffer.lines.len(), 7);
+        assert_eq!(
+            shown(&buffer),
+            [(0, 0.0), (3, 20.0), (4, 40.0), (5, 60.0), (6, 80.0)]
+        );
+        // A click below the header lands on the line after the fold.
+        assert_eq!(buffer.hit(5.0, 30.0).map(|hit| hit.line), Some(3));
+        // From the edge of the fold, a step up or down leaves it.
+        let step = |buffer: &mut Buffer, font_system: &mut FontSystem, line, motion| {
+            buffer
+                .cursor_motion(font_system, Cursor::new(line, 0), None, motion)
+                .map(|(cursor, _)| cursor.line)
+        };
+        assert_eq!(step(&mut buffer, &mut font_system, 1, Motion::Up), Some(0));
+        assert_eq!(
+            step(&mut buffer, &mut font_system, 2, Motion::Down),
+            Some(3)
+        );
+
+        // Typing below the fold leaves it; the lines stay hidden.
+        let revision = editor.revision();
+        editor.set_cursor(5, 4, false);
+        editor.type_text("x");
+        editor.set_cursor(0, 8, false);
+        editor.type_text(" ");
+        let changes = editor.changes_since(revision).unwrap().to_vec();
+        update_document_text(
+            &mut buffer,
+            &mut highlighter,
+            &editor,
+            &theme,
+            &changes,
+            &mut hints,
+            &mut folds,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+        assert!(folds.hidden(1) && folds.hidden(2));
+        assert_eq!(shown(&buffer).len(), 5);
+        assert_eq!(buffer.lines[1].text(), "");
+
+        // An edit among the hidden lines opens the fold.
+        let revision = editor.revision();
+        editor.set_cursor(2, 0, false);
+        editor.type_text("\n");
+        let changes = editor.changes_since(revision).unwrap().to_vec();
+        update_document_text(
+            &mut buffer,
+            &mut highlighter,
+            &editor,
+            &theme,
+            &changes,
+            &mut hints,
+            &mut folds,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+        assert!(folds.is_empty());
+        assert_eq!(shown(&buffer).len(), 8);
+        for (row, line) in editor.lines().iter().enumerate() {
+            assert_eq!(buffer.lines[row].text(), line);
+        }
     }
 }

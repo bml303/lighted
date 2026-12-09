@@ -5,6 +5,7 @@
 
 pub(crate) mod completion;
 pub(crate) mod doc;
+pub(crate) mod folds;
 pub(crate) mod hints;
 pub(crate) mod hover;
 pub(crate) mod layout;
@@ -553,6 +554,7 @@ impl WindowState {
 
     /// Sync just the cursor/anchor rendering state (no text re-sync).
     pub(crate) fn sync_cursor(&mut self, editor: &Editor) {
+        self.reveal_cursors(editor);
         self.cursor_line = editor.cursor.line;
         self.cursor_index = editor.cursor.index;
         self.anchor_line = editor.anchor.line;
@@ -655,14 +657,42 @@ impl WindowState {
         motion: glyphon::cosmic_text::Motion,
         extend: bool,
     ) -> bool {
-        let Some((new_cursor, _)) = self.views[self.active].text_buffer.cursor_motion(
-            &mut self.font_system,
-            editor.cursor,
-            None,
-            motion,
-        ) else {
+        use glyphon::cosmic_text::Motion;
+        let view = &mut self.views[self.active];
+        let Some((mut new_cursor, x)) =
+            view.text_buffer
+                .cursor_motion(&mut self.font_system, editor.cursor, None, motion)
+        else {
             return false;
         };
+        // Into lines folded away: on to the other side of them.
+        if let Some((first, last)) = view.folds.span(new_cursor.line) {
+            let after = last + 1 < editor.lines().len();
+            let from = match motion {
+                Motion::Down | Motion::PageDown if after => Some((last, Motion::Down)),
+                Motion::Up | Motion::PageUp | Motion::PageDown => Some((first, Motion::Up)),
+                Motion::Down => return false,
+                _ => None,
+            };
+            new_cursor = match (from, motion) {
+                // (From their edge, a line on, at the same place across.)
+                (Some((line, step)), _) => {
+                    let edge = Cursor::new(line, 0);
+                    let moved =
+                        view.text_buffer
+                            .cursor_motion(&mut self.font_system, edge, x, step);
+                    match moved {
+                        Some((cursor, _)) => cursor,
+                        None => return false,
+                    }
+                }
+                (None, Motion::Left) => Cursor::new(first - 1, editor.lines()[first - 1].len()),
+                (None, Motion::Right) if after => Cursor::new(last + 1, 0),
+                (None, Motion::Right) => return false,
+                // (Anything else opens them: see `reveal_cursors`.)
+                (None, _) => new_cursor,
+            };
+        }
         // Normalize affinity (see layout_motion): only (line, index) matter.
         editor.cursor = Cursor::new(new_cursor.line, new_cursor.index);
         if !extend {
