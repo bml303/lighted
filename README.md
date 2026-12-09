@@ -107,6 +107,7 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Ctrl+N** — new tab
 - **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle the tabs of the focused pane
+- A **single click** on a file in the tree opens it in a *preliminary* tab, its title in italics: the next file clicked takes that tab over, so browsing does not pile up tabs. A **double click** on the file or on the tab — or editing the file — makes the tab a lasting one. Files opened any other way (Ctrl+P, dialogs, search results, Enter in the tree) get lasting tabs.
 
 **Panes** (the document area split into columns, each with its own tabs):
 - **Ctrl+\\** — split right: a new pane opens next to the focused one, showing the active document a second time at the same place. The two tabs scroll and move their cursors independently; an edit in one shows in the other at once.

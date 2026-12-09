@@ -168,9 +168,31 @@ impl Application {
         }
     }
 
-    /// Open a file from the sidebar: switch to its tab if already open,
-    /// otherwise open it in a new tab.
+    /// Open a file: switch to its tab if already open, otherwise open it
+    /// in a new tab. Either way the tab is a lasting one.
     pub(crate) fn open_file(&mut self, path: std::path::PathBuf) {
+        self.open_file_as(path, false);
+    }
+
+    /// Open a file to look at it, in a preliminary tab: one that the next
+    /// file opened this way replaces (see `DocView::transient`). A file
+    /// that is already open is just shown.
+    pub(crate) fn open_file_transient(&mut self, path: std::path::PathBuf) {
+        self.open_file_as(path, true);
+    }
+
+    /// Make the active tab a lasting one.
+    pub(crate) fn keep_active_tab(&mut self) {
+        if let Some(state) = self.window_state.as_mut()
+            && state.views[state.active].transient
+        {
+            state.views[state.active].transient = false;
+            state.rebuild_tabs(&self.editors);
+            state.window.request_redraw();
+        }
+    }
+
+    fn open_file_as(&mut self, path: std::path::PathBuf, transient: bool) {
         // Compare canonical paths, so `src/main.rs` from the command line
         // and `/abs/…/src/main.rs` from a dialog are the same document.
         // Opening a file means wanting to see it: typing goes there.
@@ -186,10 +208,44 @@ impl Application {
         };
         if let Some(doc) = self.editors.iter().position(same_file) {
             self.activate_doc(doc);
+            if !transient {
+                self.keep_active_tab();
+            }
             return;
         }
+        // The focused pane's preliminary tab, which a new one replaces:
+        // the view, and where among the pane's tabs it is.
+        let replaced = self
+            .window_state
+            .as_ref()
+            .filter(|_| transient)
+            .and_then(|s| {
+                let tabs = &s.panes.list[s.focused_pane()].tabs;
+                let at = tabs.iter().position(|v| s.views[*v].transient)?;
+                Some((tabs[at], at))
+            });
         self.editors.push(Editor::load(Some(path.as_path())));
         self.show_new_document();
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        state.views[state.active].transient = transient;
+        match replaced {
+            Some((old, at)) => {
+                self.force_close_tab_at(old);
+                // The new tab takes the old one's place in the tab bar.
+                if let Some(state) = self.window_state.as_mut() {
+                    let pane = state.focused_pane();
+                    let tabs = &mut state.panes.list[pane].tabs;
+                    if let Some(from) = tabs.iter().position(|v| *v == state.active) {
+                        let tab = tabs.remove(from);
+                        tabs.insert(at.min(tabs.len()), tab);
+                    }
+                    state.window.request_redraw();
+                }
+            }
+            None => state.rebuild_tabs(&self.editors),
+        }
     }
 
     /// Make `path` the root of the file tree and show it.

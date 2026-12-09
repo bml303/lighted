@@ -33,6 +33,11 @@ pub(crate) struct DocView {
     /// The editor's cursor is this view's (see the module docs). True for
     /// at most one view of a document.
     pub(crate) holds_cursor: bool,
+    /// A preliminary tab (title in italics): opened by a single click in
+    /// the file tree, to look at a file. The next file opened that way
+    /// takes its place. Editing the document, or a double click on the
+    /// file or the tab, makes the tab a lasting one.
+    pub(crate) transient: bool,
     /// The document's shaped text. Also owns the scroll position.
     pub(crate) text_buffer: Buffer,
     /// Syntax highlighter (tree-sitter) for the document's language. Holds
@@ -206,6 +211,7 @@ impl WindowState {
             cursor: editor.cursor,
             anchor: editor.anchor,
             holds_cursor: !self.views.iter().any(|view| view.doc == doc),
+            transient: false,
             text_buffer,
             highlighter,
             revision: editor.revision(),
