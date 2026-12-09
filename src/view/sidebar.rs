@@ -38,6 +38,86 @@ pub(crate) struct SidebarEntry {
     pub(crate) depth: usize,
     /// The file's git state, if it has one worth showing.
     state: Option<git::FileState>,
+    /// Set for the rows of the source-control list (see `ChangeRow`).
+    pub(crate) change: Option<ChangeRow>,
+}
+
+/// A row of the source-control list, which the sidebar shows in place of
+/// the file tree (see `app::scm`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ChangeRow {
+    /// The branch checked out: picking it switches branches.
+    Branch,
+    /// Picking it commits.
+    Commit,
+    /// The heading of the staged or of the other changes.
+    Heading { staged: bool },
+    /// A changed file, with its status letter.
+    File { staged: bool, code: char },
+    /// Something to say (nothing to do).
+    Note,
+}
+
+/// The rows of the source-control list for the repository at `repo`, on
+/// `branch`: the staged changes, then the others.
+fn change_rows(repo: &Path, branch: &str) -> Vec<SidebarEntry> {
+    let row = |name: String, path: PathBuf, change| SidebarEntry {
+        name,
+        path,
+        is_dir: false,
+        depth: 0,
+        state: None,
+        change: Some(change),
+    };
+    let changes = git::changes(repo);
+    let mut rows = vec![row(
+        format!("⎇ {branch}"),
+        repo.to_path_buf(),
+        ChangeRow::Branch,
+    )];
+    if changes.is_empty() {
+        rows.push(row(
+            "No changes".into(),
+            repo.to_path_buf(),
+            ChangeRow::Note,
+        ));
+        return rows;
+    }
+    rows.push(row(
+        "✓ Commit…".into(),
+        repo.to_path_buf(),
+        ChangeRow::Commit,
+    ));
+    for staged in [true, false] {
+        let files: Vec<(&git::Change, char)> = changes
+            .iter()
+            .filter_map(|change| {
+                let code = if staged {
+                    change.staged
+                } else {
+                    change.unstaged
+                };
+                Some((change, code?))
+            })
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let title = if staged { "Staged" } else { "Changes" };
+        rows.push(row(
+            format!("{title} ({})", files.len()),
+            repo.to_path_buf(),
+            ChangeRow::Heading { staged },
+        ));
+        for (change, code) in files {
+            rows.push(row(
+                change.path.clone(),
+                repo.join(&change.path),
+                ChangeRow::File { staged, code },
+            ));
+        }
+    }
+    rows
 }
 
 /// The entries of `dir`: directories first, then files, each group sorted
@@ -82,6 +162,7 @@ fn list_tree(
             is_dir,
             depth,
             state: None,
+            change: None,
         });
         if open {
             list_tree(&path, depth + 1, expanded, rows);
@@ -107,6 +188,43 @@ pub(crate) fn dirs_leading_to(root: &Path, file: &Path) -> Vec<PathBuf> {
 }
 
 impl WindowState {
+    /// Show `branch` at the right end of the status bar (nothing, if it is
+    /// empty).
+    pub(crate) fn set_branch(&mut self, branch: String) {
+        if branch == self.branch {
+            return;
+        }
+        self.branch = branch;
+        let label = format!("⎇ {}", self.branch);
+        self.branch_buffer.set_size(None, None);
+        self.branch_buffer.set_text(
+            &label,
+            &Attrs::new().family(Family::Monospace),
+            Shaping::Advanced,
+            None,
+        );
+        self.branch_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        self.branch_width = self
+            .branch_buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0, f32::max);
+        self.window.request_redraw();
+    }
+
+    /// Where the branch name is in the status bar: its left edge. `None`
+    /// outside a repository.
+    pub(crate) fn branch_left(&self) -> Option<f32> {
+        (!self.branch.is_empty()).then(|| self.width() - PADDING - self.branch_width)
+    }
+
+    /// Is `(x, y)` on the branch name in the status bar?
+    pub(crate) fn on_branch(&self, x: f32, y: f32) -> bool {
+        y >= self.height() - STATUS_BAR_HEIGHT
+            && self.branch_left().is_some_and(|left| x >= left - PADDING)
+    }
+
     /// How many rows fit in the sidebar.
     pub(crate) fn sidebar_visible_rows(&self) -> usize {
         let height = self.height() - TOP_BAR_HEIGHT - PADDING - STATUS_BAR_HEIGHT;
@@ -195,29 +313,56 @@ impl WindowState {
         let selected = self
             .sidebar_entries
             .get(self.sidebar_selected)
-            .map(|entry| entry.path.clone());
+            .map(|entry| (entry.path.clone(), entry.change));
 
         let mut entries = Vec::new();
-        if let Some(root) = self.sidebar_root.as_ref() {
+        // The branch, for the status bar and the source-control list.
+        let repo = self.sidebar_root.as_deref().and_then(git::repo_root);
+        let branch = repo.as_deref().and_then(git::branch).unwrap_or_default();
+        self.set_branch(branch);
+        self.git_dir = repo
+            .as_deref()
+            .map(|repo| repo.join(".git"))
+            .filter(|dir| dir.is_dir());
+        if self.sidebar_changes {
+            entries = match repo.as_deref() {
+                Some(repo) => change_rows(repo, &self.branch),
+                None => vec![SidebarEntry {
+                    name: "Not a git repository".into(),
+                    path: PathBuf::new(),
+                    is_dir: false,
+                    depth: 0,
+                    state: None,
+                    change: Some(ChangeRow::Note),
+                }],
+            };
+        } else if let Some(root) = self.sidebar_root.as_ref() {
             // Directories that no longer exist stop being "expanded".
             self.sidebar_expanded.retain(|dir| dir.is_dir());
             list_tree(root, 0, &self.sidebar_expanded, &mut entries);
 
             // Git state per file (Phase 3e), for the row colors.
-            if let Some(repo) = git::repo_root(root) {
-                let states = git::statuses(&repo);
+            if let Some(repo) = repo.as_deref() {
+                let states = git::statuses(repo);
                 for entry in &mut entries {
                     entry.state = entry
                         .path
-                        .strip_prefix(&repo)
+                        .strip_prefix(repo)
                         .ok()
                         .and_then(|rel| states.get(rel.to_string_lossy().as_ref()).copied());
                 }
             }
         }
+        // (In the source-control list a file that changed sides is no
+        // longer "the same entry": the selection then stays where it is,
+        // on the row that took its place.)
         self.sidebar_entries = entries;
         self.sidebar_selected = selected
-            .and_then(|path| self.sidebar_entries.iter().position(|e| e.path == path))
+            .and_then(|(path, change)| {
+                self.sidebar_entries
+                    .iter()
+                    .position(|e| e.path == path && e.change == change)
+            })
             .unwrap_or_else(|| {
                 self.sidebar_selected
                     .min(self.sidebar_entries.len().saturating_sub(1))
@@ -247,16 +392,27 @@ impl WindowState {
                     (false, _) => "  ",
                 };
                 let color = match entry.state {
+                    _ if entry.change.is_some() => match entry.change {
+                        Some(ChangeRow::File {
+                            code: '?' | 'A', ..
+                        }) => rgb(self.theme.created),
+                        Some(ChangeRow::File { code: 'D', .. }) => rgb(self.theme.deleted),
+                        Some(ChangeRow::File { .. }) => rgb(self.theme.modified),
+                        Some(ChangeRow::Note) => rgb(self.theme.hint),
+                        _ => rgb(self.theme.foreground),
+                    },
                     Some(git::FileState::Untracked) => rgb(self.theme.created),
                     Some(git::FileState::Modified)
                     | Some(git::FileState::Added)
                     | Some(git::FileState::Renamed) => rgb(self.theme.modified),
                     _ => rgb(self.theme.foreground),
                 };
-                (
-                    format!("{}{marker}{}\n", "  ".repeat(entry.depth), entry.name),
-                    color,
-                )
+                let text = match entry.change {
+                    Some(ChangeRow::File { code, .. }) => format!("  {code} {}\n", entry.name),
+                    Some(_) => format!("{}\n", entry.name),
+                    None => format!("{}{marker}{}\n", "  ".repeat(entry.depth), entry.name),
+                };
+                (text, color)
             })
             .collect();
 
@@ -330,6 +486,48 @@ mod tests {
         // A directory expanded inside a closed one stays hidden.
         assert_eq!(rows(&["src/deep"]).len(), 6);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_source_control_list_has_staged_changes_first() {
+        let repo = crate::git::tests::scratch_repo("rows");
+        let listed = |repo: &Path| -> Vec<(String, ChangeRow)> {
+            change_rows(repo, "main")
+                .into_iter()
+                .map(|row| (row.name, row.change.unwrap()))
+                .collect()
+        };
+        assert_eq!(
+            listed(&repo),
+            [
+                ("⎇ main".to_string(), ChangeRow::Branch),
+                ("No changes".to_string(), ChangeRow::Note),
+            ]
+        );
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "new\n").unwrap();
+        git::stage(&repo, &["b.txt"]).unwrap();
+        std::fs::write(repo.join("b.txt"), "new, and changed\n").unwrap();
+        let file = |staged, code| ChangeRow::File { staged, code };
+        assert_eq!(
+            listed(&repo),
+            [
+                ("⎇ main".to_string(), ChangeRow::Branch),
+                ("✓ Commit…".to_string(), ChangeRow::Commit),
+                (
+                    "Staged (1)".to_string(),
+                    ChangeRow::Heading { staged: true }
+                ),
+                ("b.txt".to_string(), file(true, 'A')),
+                (
+                    "Changes (2)".to_string(),
+                    ChangeRow::Heading { staged: false }
+                ),
+                ("a.txt".to_string(), file(false, 'M')),
+                ("b.txt".to_string(), file(false, 'M')),
+            ]
+        );
+        std::fs::remove_dir_all(&repo).ok();
     }
 
     #[test]

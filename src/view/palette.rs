@@ -58,6 +58,12 @@ pub(crate) enum PaletteMode {
         symbols: Vec<SymbolRow>,
         project: bool,
     },
+    /// Asking for a commit message: the query is the message, and `what`
+    /// (a line of its own, indented) says what Enter will commit.
+    Commit { what: String },
+    /// The repository's branches, to switch to one. A name that matches
+    /// none creates a branch.
+    Branches { names: Vec<String>, current: String },
 }
 
 /// A symbol to go to.
@@ -100,6 +106,13 @@ pub(crate) enum PaletteChoice {
     Rename(String),
     /// The action at this index of the list offered.
     Action(usize),
+    /// The message typed for a commit.
+    Commit(String),
+    /// The branch to switch to — one to create first, with `create`.
+    Branch {
+        name: String,
+        create: bool,
+    },
     /// A symbol: its file and line, and the name's place on the line in
     /// UTF-16 units.
     Symbol {
@@ -202,7 +215,18 @@ impl WindowState {
                     })
                     .collect()
             }
-            PaletteMode::Rename { .. } => Vec::new(),
+            PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => Vec::new(),
+            PaletteMode::Branches { names, .. } => {
+                let mut scored: Vec<(i32, usize)> = names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| {
+                        fuzzy_score(&palette.query, name).map(|score| (score, i))
+                    })
+                    .collect();
+                scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
+                scored.into_iter().map(|(_, i)| i).collect()
+            }
             PaletteMode::Symbols { symbols, project } => {
                 if *project {
                     (0..symbols.len()).collect() // the server did the matching
@@ -266,6 +290,20 @@ impl WindowState {
             return (!name.is_empty() && name != from)
                 .then(|| PaletteChoice::Rename(name.to_string()));
         }
+        if let PaletteMode::Commit { .. } = &palette.mode {
+            let message = palette.query.trim();
+            return (!message.is_empty()).then(|| PaletteChoice::Commit(message.to_string()));
+        }
+        // A branch name that matches none is one to create.
+        if let PaletteMode::Branches { .. } = &palette.mode
+            && palette.matches.is_empty()
+        {
+            let name = palette.query.trim();
+            return (!name.is_empty()).then(|| PaletteChoice::Branch {
+                name: name.to_string(),
+                create: true,
+            });
+        }
         let index = *palette.matches.get(palette.selected)?;
         Some(match &palette.mode {
             PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
@@ -288,7 +326,11 @@ impl WindowState {
                     end: place.end,
                 }
             }
-            PaletteMode::Rename { .. } => return None,
+            PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => return None,
+            PaletteMode::Branches { names, .. } => PaletteChoice::Branch {
+                name: names.get(index)?.clone(),
+                create: false,
+            },
             PaletteMode::Actions { .. } => PaletteChoice::Action(index),
             PaletteMode::Symbols { symbols, .. } => {
                 let symbol = symbols.get(index)?;
@@ -350,6 +392,9 @@ impl WindowState {
                 PaletteMode::Search { .. } => "\n  no matching lines",
                 PaletteMode::References { .. } => "\n  no matching places",
                 PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
+                PaletteMode::Commit { what } => what.as_str(),
+                PaletteMode::Branches { .. } if empty_query => "\n  no branches",
+                PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
                 PaletteMode::Actions { .. } => "\n  no matching actions",
                 PaletteMode::Symbols { project: true, .. } if empty_query => {
                     "\n  type to search what the project defines"
@@ -387,7 +432,13 @@ impl WindowState {
                         columns,
                     ));
                 }
-                PaletteMode::Rename { .. } => {}
+                PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => {}
+                PaletteMode::Branches { names, current } => {
+                    text.extend(names[*index].chars().take(columns));
+                    if names[*index] == *current {
+                        text.push_str("  (current)");
+                    }
+                }
                 PaletteMode::Actions { titles } => {
                     text.extend(titles[*index].chars().take(columns));
                 }

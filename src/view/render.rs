@@ -228,6 +228,19 @@ impl WindowState {
             });
         }
 
+        // The branch, at the status bar's right end.
+        if let Some(left) = self.branch_left() {
+            areas.push(TextArea {
+                buffer: &self.branch_buffer,
+                left,
+                top: self.height() - STATUS_BAR_HEIGHT + 4.0,
+                scale: 1.0,
+                bounds,
+                default_color: rgb(self.theme.hint),
+                custom_glyphs: &[],
+            });
+        }
+
         // Everything above is laid out in logical pixels; the zoom factor
         // turns that into the physical pixels glyphon works in.
         for area in &mut areas {

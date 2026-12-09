@@ -21,6 +21,10 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(dir)
         .args(args)
+        // These are questions asked in the background: they must not
+        // take the index lock from a git the user is running (nor write
+        // to `.git`, which we watch).
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .ok()?;
     if !out.status.success() {
@@ -187,6 +191,125 @@ fn parse_hunks(diff: &str) -> Vec<usize> {
     lines
 }
 
+/// Run `git -C <dir> <args...>` for its effect. `Err` is what git said
+/// went wrong (the first line of it).
+fn run(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|err| format!("git could not be run: {err}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = if said.trim().is_empty() {
+        String::from_utf8_lossy(&out.stdout)
+    } else {
+        said
+    };
+    let line = said.lines().find(|line| !line.trim().is_empty());
+    Err(line.unwrap_or("git failed").trim().to_string())
+}
+
+/// A file with changes: its path in the repository and its two status
+/// letters — what is staged for the next commit, and what is not yet.
+/// (`?` in the second place: git does not track the file.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub staged: Option<char>,
+    pub unstaged: Option<char>,
+}
+
+/// Every file of the repository at `root` with changes, in git's order.
+pub fn changes(root: &Path) -> Vec<Change> {
+    let args = [
+        "-c",
+        "core.quotepath=off",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    ];
+    let out = git(root, &args).unwrap_or_default();
+    out.lines().filter_map(parse_change).collect()
+}
+
+/// One `git status --porcelain` line as a `Change`.
+fn parse_change(line: &str) -> Option<Change> {
+    if line.len() < 4 || !line.is_char_boundary(3) {
+        return None;
+    }
+    let (x, y) = (line.as_bytes()[0] as char, line.as_bytes()[1] as char);
+    let path = match line[3..].split_once(" -> ") {
+        Some((_, new)) => new,
+        None => &line[3..],
+    };
+    let path = path.trim().trim_matches('"').to_string();
+    let (staged, unstaged) = match (x, y) {
+        ('?', '?') => (None, Some('?')),
+        ('!', _) => return None, // ignored
+        (x, y) => (Some(x).filter(|x| *x != ' '), Some(y).filter(|y| *y != ' ')),
+    };
+    Some(Change {
+        path,
+        staged,
+        unstaged,
+    })
+}
+
+/// The branch checked out at `root` — or, with none (a detached HEAD),
+/// the commit's short hash.
+pub fn branch(root: &Path) -> Option<String> {
+    let name = git(root, &["branch", "--show-current"])?;
+    if !name.trim().is_empty() {
+        return Some(name.trim().to_string());
+    }
+    let hash = git(root, &["rev-parse", "--short", "HEAD"])?;
+    Some(hash.trim().to_string()).filter(|hash| !hash.is_empty())
+}
+
+/// The local branches of the repository at `root`.
+pub fn branches(root: &Path) -> Vec<String> {
+    git(root, &["branch", "--format=%(refname:short)"])
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|name| !name.is_empty() && !name.starts_with('('))
+        .collect()
+}
+
+/// Stage `paths` (relative to `root`) for the next commit.
+pub fn stage(root: &Path, paths: &[&str]) -> Result<(), String> {
+    run(root, &[&["add", "--all", "--"], paths].concat())
+}
+
+/// Take `paths` out of the next commit again; their changes stay.
+pub fn unstage(root: &Path, paths: &[&str]) -> Result<(), String> {
+    run(root, &[&["reset", "-q", "--"], paths].concat())
+}
+
+/// Stage every change in the repository.
+pub fn stage_all(root: &Path) -> Result<(), String> {
+    run(root, &["add", "--all"])
+}
+
+/// Commit what is staged.
+pub fn commit(root: &Path, message: &str) -> Result<(), String> {
+    run(root, &["commit", "-q", "-m", message])
+}
+
+/// Check out branch `name`, creating it first with `create`.
+pub fn switch(root: &Path, name: &str, create: bool) -> Result<(), String> {
+    if create {
+        run(root, &["switch", "-q", "-c", name])
+    } else {
+        run(root, &["switch", "-q", name])
+    }
+}
+
 /// What a line of a diff is: in both versions, only in the new one, or
 /// only in the old one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,7 +394,7 @@ fn parse_diff(diff: &str) -> Vec<DiffLine> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A repository in a fresh temporary directory, with one commit of
@@ -330,6 +453,55 @@ mod tests {
             ]
         );
         assert_eq!(changed_lines(&root, &rel), [1, 3]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn changes_are_staged_committed_and_branched() {
+        let dir = scratch_repo("scm");
+        assert_eq!(branch(&dir).as_deref(), Some("main"));
+        assert!(changes(&dir).is_empty());
+
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new file.txt"), "new\n").unwrap();
+        let change = |path: &str, staged, unstaged| Change {
+            path: path.to_string(),
+            staged,
+            unstaged,
+        };
+        assert_eq!(
+            changes(&dir),
+            [
+                change("a.txt", None, Some('M')),
+                change("new file.txt", None, Some('?')),
+            ]
+        );
+        stage(&dir, &["new file.txt"]).unwrap();
+        assert_eq!(changes(&dir)[1], change("new file.txt", Some('A'), None));
+        unstage(&dir, &["new file.txt"]).unwrap();
+        assert_eq!(changes(&dir)[1], change("new file.txt", None, Some('?')));
+
+        // Nothing staged: git refuses, and says so.
+        let config = [
+            "user.name=t",
+            "user.email=t@example.com",
+            "commit.gpgsign=false",
+        ];
+        for setting in config {
+            let (key, value) = setting.split_once('=').unwrap();
+            run(&dir, &["config", key, value]).unwrap();
+        }
+        assert!(commit(&dir, "nothing").is_err());
+        stage_all(&dir).unwrap();
+        commit(&dir, "second").unwrap();
+        assert!(changes(&dir).is_empty());
+
+        switch(&dir, "topic", true).unwrap();
+        assert_eq!(branch(&dir).as_deref(), Some("topic"));
+        assert_eq!(branches(&dir), ["main", "topic"]);
+        switch(&dir, "main", false).unwrap();
+        assert_eq!(branch(&dir).as_deref(), Some("main"));
+        assert!(switch(&dir, "nowhere", false).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
