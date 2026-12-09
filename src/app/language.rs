@@ -1,5 +1,6 @@
 //! Language-server glue: starting the server for a document and keeping it
-//! in sync. (The protocol client itself is `crate::lsp`.)
+//! in sync. Every document that is a file of a language with a server is
+//! open in that server, whichever tab is showing. (The protocol client itself is `crate::lsp`.)
 
 use crate::app::Application;
 use crate::language;
@@ -18,21 +19,73 @@ fn workspace_root(file: &std::path::Path, markers: &[&str]) -> std::path::PathBu
         .to_path_buf()
 }
 
+/// A document as a language server knows it.
+pub(crate) struct OpenDocument {
+    /// The server it is open in (a key of `lsp_clients`) and its URI.
+    server: String,
+    uri: String,
+    /// The version last sent (it must increase with every change), and
+    /// the revision of the text that was (see `Editor::revision`).
+    version: i64,
+    revision: u64,
+    /// Whether the text had unsaved changes then.
+    dirty: bool,
+}
+
+/// The URI a server knows `editor`'s file by, if it is a file.
+fn uri_of(editor: &crate::editor::Editor) -> Option<String> {
+    let source = editor.source.as_deref()?;
+    Some(lsp::path_to_uri(std::path::Path::new(source)))
+}
+
 impl Application {
-    /// Make sure the active document is open in the language server for
-    /// its language, starting that server if this is the first document
-    /// that needs it. One document is open at a time: the previous one is
-    /// closed, in whichever server had it. Called after every tab switch.
+    /// Make sure every document is open in the language server for its
+    /// language, starting servers as documents need them, and that
+    /// documents that are gone (or were saved under another name) are
+    /// closed there. Called after every tab change.
     pub(crate) fn ensure_lsp(&mut self) {
-        let Some(editor) = self
+        let gone: Vec<u64> = self
+            .lsp_open
+            .iter()
+            .filter(|(id, open)| {
+                !self
+                    .editors
+                    .iter()
+                    .any(|e| e.id == **id && uri_of(e).as_deref() == Some(open.uri.as_str()))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            if let Some(open) = self.lsp_open.remove(&id)
+                && let Some(client) = self.lsp_clients.get_mut(&open.server)
+            {
+                client.did_close(&open.uri);
+            }
+        }
+        for doc in 0..self.editors.len() {
+            self.open_in_server(doc);
+        }
+        // Questions are about the active document.
+        let active = self
             .window_state
             .as_ref()
             .and_then(|s| self.editors.get(s.active_doc()))
-        else {
-            return;
+            .and_then(|editor| self.lsp_open.get(&editor.id));
+        (self.lsp_server, self.lsp_uri) = match active {
+            Some(open) => (Some(open.server.clone()), Some(open.uri.clone())),
+            None => (None, None),
         };
+    }
+
+    /// Open document `doc` in the server for its language, if there is
+    /// one and it is not open yet.
+    fn open_in_server(&mut self, doc: usize) {
+        let editor = &self.editors[doc];
+        if self.lsp_open.contains_key(&editor.id) {
+            return;
+        }
         // Untitled documents and languages without a server have nothing
-        // to analyze; the previously opened document stays open.
+        // to analyze.
         let Some(source) = editor.source.as_deref() else {
             return;
         };
@@ -40,9 +93,6 @@ impl Application {
             return;
         };
         let uri = lsp::path_to_uri(std::path::Path::new(source));
-        if self.lsp_uri.as_deref() == Some(uri.as_str()) {
-            return; // already open
-        }
 
         // Start the server on first need. The wake closure lets the reader
         // thread nudge the event loop when async results arrive. A server
@@ -81,66 +131,50 @@ impl Application {
                 }
             }
         }
-
-        // Close the previous document so servers don't accumulate stale
-        // ones, then open this one.
-        if let Some(old_uri) = self.lsp_uri.take()
-            && let Some(client) = self
-                .lsp_server
-                .as_ref()
-                .and_then(|old| self.lsp_clients.get_mut(old))
-        {
-            client.did_close(&old_uri);
-        }
         if let Some(client) = self.lsp_clients.get_mut(&key) {
             client.did_open(&uri, server.language_id, &editor.text());
         }
-        self.lsp_server = Some(key);
-        self.lsp_revision = editor.revision();
-        self.lsp_uri = Some(uri);
-        self.doc_version = 1;
+        self.lsp_open.insert(
+            editor.id,
+            OpenDocument {
+                server: key,
+                uri,
+                version: 1,
+                revision: editor.revision(),
+                dirty: editor.dirty,
+            },
+        );
     }
 
-    /// Tell the server what changed in the active document since it last
+    /// Tell the servers what changed in their documents since they last
     /// heard: just the edits if the server takes them (and they are still
-    /// on record), otherwise the whole text. Does nothing when the text has
-    /// not changed, so it is safe to call after any key press.
+    /// on record), otherwise the whole text; and that a document was
+    /// saved. Does nothing when nothing has changed, so it is safe to call
+    /// after any key press.
     pub(crate) fn notify_doc_change(&mut self) {
-        let Some(client) = self
-            .lsp_server
-            .as_ref()
-            .and_then(|server| self.lsp_clients.get_mut(server))
-        else {
-            return;
-        };
-        let Some(uri) = self.lsp_uri.as_deref() else {
-            return;
-        };
-        // Only forward edits while the active tab is the document the
-        // server has open (guard against switching to an untitled tab).
-        let Some(editor) = self
-            .window_state
-            .as_ref()
-            .and_then(|s| self.editors.get(s.active_doc()))
-            .filter(|e| {
-                e.source
-                    .as_deref()
-                    .is_some_and(|s| lsp::path_to_uri(std::path::Path::new(s)) == uri)
-            })
-        else {
-            return;
-        };
-        if editor.revision() == self.lsp_revision {
-            return;
-        }
-        self.doc_version += 1;
-        match editor.changes_since(self.lsp_revision) {
-            Some(changes) if client.incremental_sync() => {
-                client.did_change_ranges(uri, self.doc_version, changes);
+        for editor in &self.editors {
+            let Some(open) = self.lsp_open.get_mut(&editor.id) else {
+                continue;
+            };
+            let Some(client) = self.lsp_clients.get_mut(&open.server) else {
+                continue;
+            };
+            if editor.revision() != open.revision {
+                open.version += 1;
+                match editor.changes_since(open.revision) {
+                    Some(changes) if client.incremental_sync() => {
+                        client.did_change_ranges(&open.uri, open.version, changes);
+                    }
+                    _ => client.did_change(&open.uri, open.version, &editor.text()),
+                }
+                open.revision = editor.revision();
             }
-            _ => client.did_change(uri, self.doc_version, &editor.text()),
+            // (Servers check the whole project when a file is saved.)
+            if open.dirty && !editor.dirty {
+                client.did_save(&open.uri);
+            }
+            open.dirty = editor.dirty;
         }
-        self.lsp_revision = editor.revision();
     }
 
     /// Drain everything the server sent (woken by `user_event`). Applies

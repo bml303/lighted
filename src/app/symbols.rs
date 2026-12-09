@@ -260,9 +260,12 @@ impl Application {
                 return true;
             };
             let target = match self.editor_of(&path) {
-                // The server knows other files as they are on disk: its
-                // changes would not fit a document with unsaved ones.
-                Some(doc) if doc != active && self.editors[doc].dirty => {
+                // A file the server does not have open it knows as it is
+                // on disk: its changes would not fit unsaved ones.
+                Some(doc)
+                    if self.editors[doc].dirty
+                        && !self.lsp_open.contains_key(&self.editors[doc].id) =>
+                {
                     let name = self.editors[doc].title();
                     self.notify(format!("Save {name} first: renaming changes it, too"));
                     return true;

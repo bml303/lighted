@@ -281,6 +281,7 @@ impl Application {
         // The servers were analyzing the project being left. (Dropping a
         // client stops its server.)
         self.lsp_clients.clear();
+        self.lsp_open.clear();
         self.lsp_server = None;
         self.lsp_uri = None;
         self.definition_pending = None;
@@ -327,7 +328,7 @@ impl Application {
         state.update_title(&self.editors[doc]);
         state.update_gutter(&self.editors[doc]);
         state.window.request_redraw();
-        // Keep the language server in sync with the active document.
+        // Keep the language servers in step with the open documents.
         self.ensure_lsp();
     }
 

@@ -24,6 +24,7 @@ impl Application {
             state.update_gutter(&self.editors[doc]);
             state.window.request_redraw();
         }
+        self.notify_doc_change(); // servers hear of the save
         // Saving the keymap file applies it.
         if Self::is_keymap_file(&source) {
             self.reload_keymap(true);

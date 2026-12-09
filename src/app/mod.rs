@@ -78,8 +78,10 @@ pub(crate) struct Application {
     lsp_clients: HashMap<String, lsp::LspClient>,
     /// Servers that could not be started (not installed); not tried again.
     lsp_unavailable: HashSet<&'static str>,
-    /// The one document that is open in a server: which server, and the
-    /// document's URI.
+    /// The documents that are open in a server, by `Editor::id` (see
+    /// `app::language`).
+    lsp_open: HashMap<u64, language::OpenDocument>,
+    /// The active document's server and URI, if it is open in one.
     lsp_server: Option<String>,
     lsp_uri: Option<String>,
     /// Highlighters for the code blocks of Markdown previews, by the file
@@ -106,14 +108,9 @@ pub(crate) struct Application {
     signature_asked: bool,
     hover_due: Option<std::time::Instant>,
     places: Vec<(std::path::PathBuf, glyphon::Cursor)>,
-    /// Document version counter for didChange (must increase monotonically).
-    doc_version: i64,
     /// Watches the open files' directories for changes by other programs
     /// (see `app::watch`). `None` if the platform offers no notification.
     watcher: Option<watch::FileWatcher>,
-    /// The revision of that document's text the server has (see
-    /// `Editor::revision`).
-    lsp_revision: u64,
     /// Wake-up handle so the LSP reader thread can trigger redraws when
     /// diagnostics arrive asynchronously.
     lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
@@ -175,6 +172,7 @@ impl Application {
             window_state: None,
             lsp_clients: HashMap::new(),
             lsp_unavailable: HashSet::new(),
+            lsp_open: HashMap::new(),
             lsp_server: None,
             lsp_uri: None,
             completion_pending: None,
@@ -189,9 +187,7 @@ impl Application {
             places: Vec::new(),
             terminal: None,
             preview_highlighters: HashMap::new(),
-            doc_version: 1,
             watcher,
-            lsp_revision: 0,
             lsp_wakeup: Some(wakeup),
             clipboard: None,
             dialog_tx,
