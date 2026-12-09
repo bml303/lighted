@@ -285,6 +285,8 @@ impl Application {
         // client stops its server.)
         self.lsp_clients.clear();
         self.lsp_open.clear();
+        self.problems.clear();
+        self.hints_pending.clear();
         self.lsp_server = None;
         self.lsp_uri = None;
         self.definition_pending = None;

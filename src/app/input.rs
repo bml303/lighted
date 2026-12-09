@@ -588,6 +588,9 @@ impl Application {
             Command::StageAll => self.stage_all(),
             Command::Commit => self.commit_prompt(),
             Command::SwitchBranch => self.branch_prompt(),
+            Command::ShowProblems => self.toggle_problems(),
+            Command::NextProblem => self.step_problem(true),
+            Command::PrevProblem => self.step_problem(false),
         }
     }
 }

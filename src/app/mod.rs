@@ -16,6 +16,7 @@ mod navigate;
 mod outline;
 mod palette;
 mod preview;
+mod problems;
 mod scm;
 mod search;
 mod session;
@@ -90,6 +91,9 @@ pub(crate) struct Application {
     /// The active document's server and URI, if it is open in one.
     lsp_server: Option<String>,
     lsp_uri: Option<String>,
+    /// What the servers have to say about each file, open or not, by
+    /// URI (see `app::problems`). Files with nothing wrong are left out.
+    problems: HashMap<String, Vec<lsp::Diagnostic>>,
     /// Highlighters for the code blocks of Markdown previews, by the file
     /// name standing for their language.
     preview_highlighters: HashMap<String, crate::highlight::Highlighter>,
@@ -199,6 +203,7 @@ impl Application {
             lsp_open: HashMap::new(),
             lsp_server: None,
             lsp_uri: None,
+            problems: HashMap::new(),
             completion_pending: None,
             hover_pending: None,
             definition_pending: None,
