@@ -223,7 +223,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 | HTML, CSS | `.html`, `.htm`, `.css` | — |
 | Markdown | `.md`, `.markdown` (block structure only: headings, lists, code fences) | — |
 
-Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded languages (a `<script>` in HTML, a code fence in Markdown, inline Markdown markup) are not highlighted yet: that needs layered parsing (tree-sitter injections).
+Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded languages are highlighted too: `<script>` and `<style>` in HTML, and in Markdown the fenced code blocks (by the language named after the fence), HTML blocks, front matter, and the inline markup (emphasis, links, code spans). The host language's injection query (the `injections` field of its entry) finds these parts; each is parsed by its own language's grammar as a layer over the main syntax tree, and kept up to date incrementally like it. Embedding goes one level deep.
 - Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
 - **Incremental:** the highlighter keeps the syntax tree and every line's spans. After an edit the old tree is told what moved (`Tree::edit`), the parser reuses everything the edit did not touch, and the query is re-run only over the edited lines plus the ranges tree-sitter reports as structurally changed (`changed_ranges`). An opening `/*` still re-colors the rest of the file, as it must. The parser and the query's text predicates read the editor's lines directly; the document is never joined into one string.
 - Spans are per line and become that line's cosmic-text `AttrsList` in `view/style.rs`.
@@ -355,7 +355,9 @@ Phase 3 is delivered in sub-phases:
   documents.
 - ~~**Phase 8e — hover and go to definition**~~ ✅ done: what a name
   is, where it is defined, and back.
-- **Next:** embedded languages (injections), multiple cursors, settings;
+- ~~**Phase 8f — embedded languages**~~ ✅ done: scripts and styles in
+  HTML, code blocks and inline markup in Markdown.
+- **Next:** multiple cursors, settings;
   more from the language server (find references, rename, signature help).
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.

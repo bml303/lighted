@@ -23,16 +23,28 @@
 //! everything after it (an opening `/*`) re-colors the rest of the file,
 //! which is as much work as it has to be.
 //!
+//! **Embedded languages.** Some documents contain others: a `<script>` in
+//! HTML is JavaScript, a fenced block in Markdown is whatever its first
+//! line says. The host language's *injection query* finds these parts;
+//! each becomes a `Layer` with a syntax tree of its own, parsed by the
+//! embedded language's grammar over just that part of the document (so
+//! its positions are document positions), and colored by that language's
+//! query. Layers are kept across edits like the main tree: one the edit
+//! did not touch is only moved, one it did is re-parsed incrementally.
+//! Embedding goes one level deep (the JavaScript in an HTML block of a
+//! Markdown file stays uncolored).
+//!
 //! The document is read straight from the editor's lines, both by the
 //! parser and by the query's text predicates; it is never joined into one
 //! string.
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
-use crate::editor::{Change, line_change};
+use crate::editor::{Change, Pos, line_change, map_pos};
 use crate::language;
 use crate::theme::{Rgb, Theme};
 
@@ -57,6 +69,102 @@ pub struct Highlighter {
     /// The spans of every line, in order and without overlaps. Empty (no
     /// entries at all) when there is no query.
     spans: Vec<Vec<LineSpan>>,
+    /// Finds the embedded parts; `None` if the language embeds nothing.
+    injections: Option<Query>,
+    /// The embedded parts, in document order.
+    layers: Vec<Layer>,
+    /// What it takes to color an embedded language, by language name,
+    /// loaded when first needed (`None`: it cannot be colored).
+    grammars: HashMap<&'static str, Option<Rc<Grammar>>>,
+    /// Parses the layers (each parse sets its language and ranges).
+    layer_parser: Parser,
+}
+
+/// A language's grammar and highlighting query.
+struct Grammar {
+    language: tree_sitter::Language,
+    query: Query,
+}
+
+/// A part of the document written in another language.
+struct Layer {
+    language: &'static str,
+    grammar: Rc<Grammar>,
+    /// Where the part starts and ends. (The text that is parsed — the
+    /// tree's included ranges — may leave out pieces in between, such as
+    /// the `>` before each line of a quoted code block.)
+    extent: (Point, Point),
+    /// The byte offset of the extent's start.
+    start_byte: usize,
+    /// Whether the host's colors stay where this language has none.
+    overlay: bool,
+    tree: Tree,
+    /// Where the tree thinks the part starts. An edit elsewhere moves the
+    /// part (`extent`, `start_byte`) but leaves the tree alone — there may
+    /// be thousands of them — until it is needed: see `Layer::settle`.
+    tree_start: (usize, Point),
+}
+
+impl Layer {
+    /// Move the tree to where the part is now. Since the tree was last
+    /// right, no edit has touched the part itself, so everything in it
+    /// has moved by as much as its start has.
+    fn settle(&mut self) {
+        let now = (self.start_byte, self.extent.0);
+        if self.tree_start != now {
+            self.tree.edit(&InputEdit {
+                start_byte: 0,
+                old_end_byte: self.tree_start.0,
+                new_end_byte: now.0,
+                start_position: Point::new(0, 0),
+                old_end_position: self.tree_start.1,
+                new_end_position: now.1,
+            });
+            self.tree_start = now;
+        }
+    }
+}
+
+/// A part of the document found by the injection query, not yet parsed.
+struct Region {
+    language: &'static language::Language,
+    extent: (Point, Point),
+    start_byte: usize,
+    ranges: Vec<tree_sitter::Range>,
+    overlay: bool,
+}
+
+/// The first highlighting query for `language` that compiles against its
+/// grammar: a Zed extension's (it may be written for another grammar
+/// version), then the bundled one.
+fn load_query(language: &language::Language, grammar: &tree_sitter::Language) -> Option<Query> {
+    let query = zed_query_source(language.name)
+        .into_iter()
+        .chain([language.highlights.concat()])
+        .find_map(|source| Query::new(grammar, &source).ok());
+    if query.is_none() {
+        eprintln!(
+            "lighted: no highlighting query compiled for {}",
+            language.name
+        );
+    }
+    query
+}
+
+fn input_edit(change: &Change) -> InputEdit {
+    InputEdit {
+        start_byte: change.start_byte,
+        old_end_byte: change.start_byte + change.removed_bytes,
+        new_end_byte: change.start_byte + change.inserted.len(),
+        start_position: Point::new(change.start.line, change.start.index),
+        old_end_position: Point::new(change.old_end.line, change.old_end.index),
+        new_end_position: Point::new(change.new_end.line, change.new_end.index),
+    }
+}
+
+/// The rows `from..=to` reach over, as a range.
+fn rows_between(from: Point, to: Point) -> Range<usize> {
+    from.row..to.row + 1
 }
 
 impl Highlighter {
@@ -66,24 +174,16 @@ impl Highlighter {
     pub fn new(path: Option<&str>, theme: &Theme) -> Self {
         let mut parser = Parser::new();
         let mut query = None;
+        let mut injections = None;
         if let Some(language) = path.and_then(language::for_path) {
             let grammar = (language.grammar)();
             // A grammar failure here would be a build-time bug; panic loudly.
             parser
                 .set_language(&grammar)
                 .expect("failed to set language");
-            // The first query that compiles against our grammar: a Zed
-            // extension's (it may be written for another grammar version),
-            // then the bundled one.
-            query = zed_query_source(language.name)
-                .into_iter()
-                .chain([language.highlights.concat()])
-                .find_map(|source| Query::new(&grammar, &source).ok());
-            if query.is_none() {
-                eprintln!(
-                    "lighted: no highlighting query compiled for {}",
-                    language.name
-                );
+            query = load_query(language, &grammar);
+            if query.is_some() && !language.injections.is_empty() {
+                injections = Query::new(&grammar, language.injections).ok();
             }
         }
 
@@ -93,6 +193,10 @@ impl Highlighter {
             syntax: theme.syntax.clone(),
             tree: None,
             spans: Vec::new(),
+            injections,
+            layers: Vec::new(),
+            grammars: HashMap::new(),
+            layer_parser: Parser::new(),
         }
     }
 
@@ -105,11 +209,13 @@ impl Highlighter {
     pub fn reset(&mut self, lines: &[String]) {
         self.tree = None;
         self.spans.clear();
+        self.layers.clear();
         if self.query.is_none() {
             return;
         }
         self.tree = parse(&mut self.parser, lines, None);
         self.spans.resize(lines.len(), Vec::new());
+        self.update_layers(lines, None);
         self.requery(lines, 0..lines.len());
     }
 
@@ -136,14 +242,7 @@ impl Highlighter {
 
         // Tell the old tree what moved, then let the parser reuse the rest.
         for change in changes {
-            old_tree.edit(&InputEdit {
-                start_byte: change.start_byte,
-                old_end_byte: change.start_byte + change.removed_bytes,
-                new_end_byte: change.start_byte + change.inserted.len(),
-                start_position: Point::new(change.start.line, change.start.index),
-                old_end_position: Point::new(change.old_end.line, change.old_end.index),
-                new_end_position: Point::new(change.new_end.line, change.new_end.index),
-            });
+            old_tree.edit(&input_edit(change));
         }
         let Some(tree) = parse(&mut self.parser, lines, Some(&old_tree)) else {
             self.reset(lines);
@@ -159,10 +258,16 @@ impl Highlighter {
             let end = (range.end_point.row + 1).min(lines.len());
             rows.push(range.start_point.row.min(end)..end);
         }
+        let mut rows = merge_ranges(rows);
+
+        // The embedded parts follow: where they are may have changed, and
+        // so may what is in them.
+        self.tree = Some(tree);
+        let in_layers = self.update_layers(lines, Some((changes, &rows)));
+        rows.extend(in_layers);
         let rows = merge_ranges(rows);
 
         // Keep the spans of the untouched lines, shifted to their new rows.
-        self.tree = Some(tree);
         self.spans.splice(
             edited.first..edited.old_end,
             std::iter::repeat_n(Vec::new(), edited.new_end - edited.first),
@@ -174,7 +279,161 @@ impl Highlighter {
         rows
     }
 
-    /// Recompute the spans of `rows` from the current tree.
+    /// What it takes to color `language` when it is embedded.
+    fn grammar(&mut self, language: &'static language::Language) -> Option<Rc<Grammar>> {
+        self.grammars
+            .entry(language.name)
+            .or_insert_with(|| {
+                let grammar = (language.grammar)();
+                let query = load_query(language, &grammar)?;
+                Some(Rc::new(Grammar {
+                    language: grammar,
+                    query,
+                }))
+            })
+            .clone()
+    }
+
+    /// Bring the layers in line with the main tree, which is up to date.
+    /// After an edit `changed` holds the changes and the rows the main
+    /// tree says look different (`None`: start from nothing). Returns the
+    /// rows whose colors may differ on account of the layers.
+    fn update_layers(
+        &mut self,
+        lines: &[String],
+        changed: Option<(&[Change], &[Range<usize>])>,
+    ) -> Vec<Range<usize>> {
+        let (Some(query), Some(tree)) = (self.injections.as_ref(), self.tree.as_ref()) else {
+            return Vec::new();
+        };
+        let last_row = lines.len().saturating_sub(1);
+        let mut affected = Vec::new();
+        let mut kept = Vec::new();
+        // Layers the changed rows reach: whether they are still there is
+        // for the query to say.
+        let mut doubtful: Vec<Layer> = Vec::new();
+        let mut regions = match changed {
+            None => find_regions(query, tree, lines, None),
+            Some((changes, rows)) => {
+                // A row more on either side: a change next to a part can
+                // be what ends it.
+                let reach: Vec<Range<Point>> = rows
+                    .iter()
+                    .map(|r| Point::new(r.start.saturating_sub(1), 0)..Point::new(r.end + 1, 0))
+                    .collect();
+                // Before the first change nothing moves.
+                let first = changes
+                    .iter()
+                    .map(|c| Point::new(c.start.line, c.start.index))
+                    .min()
+                    .unwrap_or(Point::new(0, 0));
+                for mut layer in std::mem::take(&mut self.layers) {
+                    // Where the part is now: it moves with the text.
+                    let moved = |point: Point| {
+                        let pos = changes
+                            .iter()
+                            .fold(Pos::new(point.row, point.column), map_pos);
+                        Point::new(pos.line, pos.index)
+                    };
+                    let (extent, start_byte) = if layer.extent.1 < first {
+                        (layer.extent, layer.start_byte)
+                    } else {
+                        let start_byte = changes.iter().fold(layer.start_byte, |byte, c| {
+                            let old_end = c.start_byte + c.removed_bytes;
+                            if byte <= c.start_byte {
+                                byte
+                            } else if byte < old_end {
+                                c.start_byte + c.inserted.len()
+                            } else {
+                                byte - c.removed_bytes + c.inserted.len()
+                            }
+                        });
+                        ((moved(layer.extent.0), moved(layer.extent.1)), start_byte)
+                    };
+                    let reached = reach.iter().any(|r| extent.1 > r.start && extent.0 < r.end);
+                    if reached {
+                        // Its tree is about to be compared and reused, so
+                        // it has to follow these changes exactly.
+                        layer.settle();
+                        for change in changes {
+                            layer.tree.edit(&input_edit(change));
+                        }
+                        layer.tree_start = (start_byte, extent.0);
+                    }
+                    (layer.extent, layer.start_byte) = (extent, start_byte);
+                    if reached {
+                        doubtful.push(layer);
+                    } else {
+                        kept.push(layer);
+                    }
+                }
+                let mut regions: Vec<Region> = reach
+                    .iter()
+                    .flat_map(|r| find_regions(query, tree, lines, Some(r.clone())))
+                    .collect();
+                // The query also reports parts it merely passed by.
+                regions.retain(|region| kept.iter().all(|l| l.extent.0 != region.extent.0));
+                regions
+            }
+        };
+        regions.sort_by_key(|region| region.extent.0);
+        regions.dedup_by_key(|region| region.extent.0);
+
+        for region in regions {
+            let Some(grammar) = self.grammar(region.language) else {
+                continue;
+            };
+            // The same part as before the edit? Then its old tree helps.
+            let before = doubtful
+                .iter()
+                .position(|l| l.language == region.language.name && l.extent.0 == region.extent.0)
+                .map(|i| doubtful.swap_remove(i));
+            let parser = &mut self.layer_parser;
+            let ready = parser.language().is_some_and(|l| *l == grammar.language)
+                || parser.set_language(&grammar.language).is_ok();
+            if !ready || parser.set_included_ranges(&region.ranges).is_err() {
+                continue;
+            }
+            let Some(tree) = parse(parser, lines, before.as_ref().map(|l| &l.tree)) else {
+                continue;
+            };
+            match &before {
+                Some(before) => {
+                    for range in before.tree.changed_ranges(&tree) {
+                        affected.push(rows_between(range.start_point, range.end_point));
+                    }
+                    // Rows that joined or left the part at its end.
+                    let (a, b) = (before.extent.1, region.extent.1);
+                    if a != b {
+                        affected.push(rows_between(a.min(b), a.max(b)));
+                    }
+                }
+                None => affected.push(rows_between(region.extent.0, region.extent.1)),
+            }
+            kept.push(Layer {
+                language: region.language.name,
+                grammar,
+                extent: region.extent,
+                start_byte: region.start_byte,
+                overlay: region.overlay,
+                tree,
+                tree_start: (region.start_byte, region.extent.0),
+            });
+        }
+        // What is left is no longer embedded: back to the host's colors.
+        for layer in doubtful {
+            affected.push(rows_between(layer.extent.0, layer.extent.1));
+        }
+        kept.sort_by_key(|layer| layer.extent.0);
+        self.layers = kept;
+        for range in &mut affected {
+            range.end = range.end.min(last_row + 1);
+            range.start = range.start.min(range.end);
+        }
+        affected
+    }
+
+    /// Recompute the spans of `rows` from the current trees.
     fn requery(&mut self, lines: &[String], rows: Range<usize>) {
         let (Some(query), Some(tree)) = (self.query.as_ref(), self.tree.as_ref()) else {
             return;
@@ -182,60 +441,247 @@ impl Highlighter {
         if rows.is_empty() {
             return;
         }
+        let captures = captures_in(query, tree, lines, &rows, &self.syntax);
+        let mut spans = line_spans(captures, lines, &rows);
 
-        // Every capture that touches the rows, as (start, end, color).
-        let mut cursor = QueryCursor::new();
-        cursor.set_point_range(Point::new(rows.start, 0)..Point::new(rows.end, 0));
-        let mut matches = cursor.matches(query, tree.root_node(), |node: Node| {
-            NodeText::new(lines, node)
-        });
-        let mut captures = Vec::new();
-        loop {
-            matches.advance();
-            let Some(mat) = matches.get() else { break };
-            for cap in mat.captures() {
-                let name = query
-                    .capture_names()
-                    .get(cap.index as usize)
-                    .copied()
-                    .unwrap_or("");
-                if let Some(color) = color_for(&self.syntax, name) {
-                    captures.push((cap.node.start_position(), cap.node.end_position(), color));
+        // Embedded parts are colored by their own language.
+        let (first, end) = (Point::new(rows.start, 0), Point::new(rows.end, 0));
+        // (The layers are in order: go straight to the first in reach.)
+        let from = self.layers.partition_point(|layer| layer.extent.1 <= first);
+        for layer in &mut self.layers[from..] {
+            if layer.extent.0 >= end {
+                break;
+            }
+            layer.settle();
+            // Only the rows the part is on (of thousands, maybe).
+            let all = rows.clone();
+            let rows = rows.start.max(layer.extent.0.row)..rows.end.min(layer.extent.1.row + 1);
+            let spans = &mut spans[rows.start - all.start..rows.end - all.start];
+            let captures = captures_in(
+                &layer.grammar.query,
+                &layer.tree,
+                lines,
+                &rows,
+                &self.syntax,
+            );
+            let own = line_spans(captures, lines, &rows);
+            // Make room: the whole part, or just where it has colors.
+            if layer.overlay {
+                for (host, own) in spans.iter_mut().zip(&own) {
+                    for span in own {
+                        cut(host, span.range.clone());
+                    }
+                }
+            } else {
+                for range in layer.tree.included_ranges() {
+                    let (from, to) = (range.start_point, range.end_point);
+                    for row in from.row.max(rows.start)..(to.row + 1).min(rows.end) {
+                        let start = if row == from.row { from.column } else { 0 };
+                        let end = if row == to.row { to.column } else { usize::MAX };
+                        cut(&mut spans[row - rows.start], start..end);
+                    }
+                }
+            }
+            for (host, own) in spans.iter_mut().zip(own) {
+                if !own.is_empty() {
+                    host.extend(own);
+                    host.sort_by_key(|span| span.range.start);
                 }
             }
         }
-
-        // Where captures nest, the outermost wins: order them by start,
-        // longer first on ties, and drop any that begin inside one already
-        // taken. (Syntax nodes never partially overlap.)
-        captures.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        for row in rows.clone() {
-            self.spans[row].clear();
+        for (row, spans) in rows.zip(spans) {
+            self.spans[row] = spans;
         }
-        let mut taken_until = Point::new(0, 0);
-        for (start, end, color) in captures {
-            if start < taken_until {
-                continue;
-            }
-            taken_until = end;
-            // Cut the capture into one span per line it covers.
-            for row in start.row.max(rows.start)..(end.row + 1).min(rows.end) {
-                let line = &lines[row];
-                let from = if row == start.row { start.column } else { 0 };
-                let to = if row == end.row {
-                    end.column.min(line.len())
-                } else {
-                    line.len()
-                };
-                if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
-                    self.spans[row].push(LineSpan {
-                        range: from..to,
-                        color,
-                    });
-                }
+    }
+}
+
+/// Every capture of `query` in `tree` that touches `rows` and has a color
+/// in `syntax`, as (start, end, color).
+fn captures_in(
+    query: &Query,
+    tree: &Tree,
+    lines: &[String],
+    rows: &Range<usize>,
+    syntax: &HashMap<String, Rgb>,
+) -> Vec<(Point, Point, Rgb)> {
+    let mut cursor = QueryCursor::new();
+    cursor.set_point_range(Point::new(rows.start, 0)..Point::new(rows.end, 0));
+    let mut matches = cursor.matches(query, tree.root_node(), |node: Node| {
+        NodeText::new(lines, node)
+    });
+    let mut captures = Vec::new();
+    loop {
+        matches.advance();
+        let Some(mat) = matches.get() else { break };
+        for cap in mat.captures() {
+            let name = query
+                .capture_names()
+                .get(cap.index as usize)
+                .copied()
+                .unwrap_or("");
+            if let Some(color) = color_for(syntax, name) {
+                captures.push((cap.node.start_position(), cap.node.end_position(), color));
             }
         }
     }
+    captures
+}
+
+/// Turn captures into the spans of each of `rows`, in order and without
+/// overlaps.
+fn line_spans(
+    mut captures: Vec<(Point, Point, Rgb)>,
+    lines: &[String],
+    rows: &Range<usize>,
+) -> Vec<Vec<LineSpan>> {
+    // Where captures nest, the outermost wins: order them by start,
+    // longer first on ties, and drop any that begin inside one already
+    // taken. (Syntax nodes never partially overlap.)
+    captures.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut spans = vec![Vec::new(); rows.len()];
+    let mut taken_until = Point::new(0, 0);
+    for (start, end, color) in captures {
+        if start < taken_until {
+            continue;
+        }
+        taken_until = end;
+        // Cut the capture into one span per line it covers.
+        for row in start.row.max(rows.start)..(end.row + 1).min(rows.end) {
+            let line = &lines[row];
+            let from = if row == start.row { start.column } else { 0 };
+            let to = if row == end.row {
+                end.column.min(line.len())
+            } else {
+                line.len()
+            };
+            if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
+                spans[row - rows.start].push(LineSpan {
+                    range: from..to,
+                    color,
+                });
+            }
+        }
+    }
+    spans
+}
+
+/// Remove `hole` from a line's spans: spans inside it go, spans reaching
+/// into it are shortened or split.
+fn cut(spans: &mut Vec<LineSpan>, hole: Range<usize>) {
+    if !spans
+        .iter()
+        .any(|s| s.range.start < hole.end && s.range.end > hole.start)
+    {
+        return;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 1);
+    for span in spans.drain(..) {
+        if span.range.end <= hole.start || span.range.start >= hole.end {
+            out.push(span);
+            continue;
+        }
+        if span.range.start < hole.start {
+            out.push(LineSpan {
+                range: span.range.start..hole.start,
+                color: span.color,
+            });
+        }
+        if span.range.end > hole.end {
+            out.push(LineSpan {
+                range: hole.end..span.range.end,
+                color: span.color,
+            });
+        }
+    }
+    *spans = out;
+}
+
+/// The embedded parts `query` finds in `tree` — all of them, or those
+/// within `within` — whose language is one we know.
+fn find_regions(
+    query: &Query,
+    tree: &Tree,
+    lines: &[String],
+    within: Option<Range<Point>>,
+) -> Vec<Region> {
+    let names = query.capture_names();
+    let mut cursor = QueryCursor::new();
+    if let Some(within) = within {
+        cursor.set_point_range(within);
+    }
+    let mut matches = cursor.matches(query, tree.root_node(), |node: Node| {
+        NodeText::new(lines, node)
+    });
+    let mut regions = Vec::new();
+    loop {
+        matches.advance();
+        let Some(mat) = matches.get() else { break };
+        let node_of = |name: &str| {
+            mat.captures()
+                .iter()
+                .find(|cap| names.get(cap.index as usize).copied() == Some(name))
+                .map(|cap| cap.node)
+        };
+        let Some(content) = node_of("injection.content") else {
+            continue;
+        };
+        let settings = query.property_settings(mat.pattern_index);
+        let setting = |key: &str| settings.iter().find(|p| &*p.key == key);
+        // The language: fixed by the pattern, or read from the document.
+        let tag = match setting("injection.language").and_then(|p| p.value.as_deref()) {
+            Some(tag) => tag.to_string(),
+            None => match node_of("injection.language") {
+                Some(node) => {
+                    let text: Vec<u8> = NodeText::new(lines, node).flatten().copied().collect();
+                    String::from_utf8_lossy(&text).into_owned()
+                }
+                None => continue,
+            },
+        };
+        let Some(language) = language::for_tag(&tag) else {
+            continue;
+        };
+        // The text to parse: the node's, without its named children's
+        // (they are the host's own markup within the part, like the `>`
+        // that starts each line of a quoted code block).
+        let mut ranges = Vec::new();
+        let mut from = (content.start_byte(), content.start_position());
+        let mut walk = content.walk();
+        let ends = content
+            .named_children(&mut walk)
+            .map(|child| {
+                (
+                    (child.start_byte(), child.start_position()),
+                    (child.end_byte(), child.end_position()),
+                )
+            })
+            .chain([(
+                (content.end_byte(), content.end_position()),
+                (content.end_byte(), content.end_position()),
+            )]);
+        for (until, next) in ends {
+            if until.0 > from.0 {
+                ranges.push(tree_sitter::Range {
+                    start_byte: from.0,
+                    end_byte: until.0,
+                    start_point: from.1,
+                    end_point: until.1,
+                });
+            }
+            from = next;
+        }
+        if ranges.is_empty() {
+            continue;
+        }
+        regions.push(Region {
+            language,
+            extent: (content.start_position(), content.end_position()),
+            start_byte: content.start_byte(),
+            ranges,
+            overlay: setting("injection.overlay").is_some(),
+        });
+    }
+    regions
 }
 
 /// Parse `lines` (joined by `\n`), reusing whatever `old_tree` — already
@@ -494,7 +940,7 @@ mod tests {
         let covered: Vec<&str> = samples
             .iter()
             .map(|(name, _)| language::for_path(name).unwrap().name)
-            .chain(["rust"])
+            .chain(["rust", "markdown_inline"])
             .collect();
         for language in language::LANGUAGES {
             assert!(
@@ -512,6 +958,56 @@ mod tests {
         for (name, source) in samples {
             assert!(!spans_of(Some(name), source).is_empty(), "{name}: no spans");
         }
+    }
+
+    #[test]
+    fn embedded_languages_get_their_own_colors() {
+        let theme = Theme::default();
+        let color = |scope: &str| color_for(&theme.syntax, scope).unwrap();
+        let has = |spans: &[(usize, String, Rgb)], text: &str, scope: &str| {
+            spans
+                .iter()
+                .any(|(_, t, c)| t == text && *c == color(scope))
+        };
+
+        // HTML: a script is JavaScript, a style sheet CSS.
+        let spans = spans_of(Some("page.html"), HTML);
+        assert!(has(&spans, "function", "keyword"), "{spans:?}");
+        assert!(has(&spans, "'three'", "string"), "{spans:?}");
+        assert!(has(&spans, "// c", "comment"), "{spans:?}");
+        assert!(has(&spans, "/* c */", "comment"), "{spans:?}");
+        assert!(has(&spans, "const", "keyword"), "{spans:?}");
+        // The host's own markup is still colored.
+        assert!(
+            spans.iter().any(|(row, text, _)| *row == 13 && text == "p"),
+            "{spans:?}"
+        );
+
+        // Markdown: code blocks by their label, also inside a quote.
+        let spans = spans_of(Some("notes.md"), MARKDOWN);
+        assert!(has(&spans, "fn", "keyword"), "{spans:?}");
+        assert!(has(&spans, "\"hi\"", "string"), "{spans:?}");
+        assert!(has(&spans, "def", "keyword"), "{spans:?}");
+        assert!(has(&spans, "let", "keyword"), "{spans:?}");
+        // Inline markup, and the heading around it keeps its color.
+        assert!(has(&spans, "`code`", "text.literal"), "{spans:?}");
+        assert!(has(&spans, "http://x.y", "text.uri"), "{spans:?}");
+        assert!(has(&spans, "A ", "text.title"), "{spans:?}");
+    }
+
+    #[test]
+    fn spans_are_cut_around_a_hole() {
+        let span = |range: Range<usize>| LineSpan {
+            range,
+            color: (1, 2, 3),
+        };
+        let mut spans = vec![span(0..4), span(5..9), span(10..12)];
+        cut(&mut spans, 2..6);
+        assert_eq!(spans, [span(0..2), span(6..9), span(10..12)]);
+        cut(&mut spans, 7..8);
+        assert_eq!(spans, [span(0..2), span(6..7), span(8..9), span(10..12)]);
+        cut(&mut spans, 0..usize::MAX);
+        assert!(spans.is_empty());
     }
 
     #[test]
@@ -610,8 +1106,6 @@ mod tests {
     /// step leaves exactly the spans a fresh highlighter computes.
     #[test]
     fn incremental_updates_match_a_fresh_highlight() {
-        let theme = Theme::default();
-        let source = include_str!("find.rs");
         let snippets = [
             "x",
             " ",
@@ -630,7 +1124,72 @@ mod tests {
             "'a'",
             "#[test]\n",
         ];
-        for seed in 0..12u64 {
+        edits_match_a_fresh_highlight("find.rs", include_str!("find.rs"), &snippets, 12);
+    }
+
+    const MARKDOWN: &str = "---\ntitle: x\n---\n\n# A *title* here\n\nSome `code` and **bold** text,\n\
+        with a [link](http://x.y).\n\n```rust\nfn main() {\n    let s = \"hi\"; // c\n}\n```\n\n\
+        > quoted *text*\n> ```py\n> def f(): return 1\n> ```\n\n- item `one`\n- item two\n\n\
+        <div class=\"x\">html</div>\n\n```\nplain\n```\n\n```js\nlet a = 'b';\n```\n\nThe end.\n";
+
+    const HTML: &str = "<!DOCTYPE html>\n<html>\n<head>\n<style>\np.x { color: red; }\n/* c */\n\
+        </style>\n<script>\nfunction f(x) { return 'three'; } // c\nlet a = 1;\n</script>\n</head>\n\
+        <body>\n<p class=\"x\">hi</p>\n<script>const b = \"two\";</script>\n</body>\n</html>\n";
+
+    /// The same for documents with embedded languages, where an edit can
+    /// also start, end, move or re-label an embedded part.
+    #[test]
+    fn incremental_updates_match_a_fresh_highlight_with_embedded_languages() {
+        let markdown = [
+            "x",
+            " ",
+            "*",
+            "`",
+            "```",
+            "```rust\n",
+            "```\n",
+            "\n",
+            "\n\n",
+            "# ",
+            "> ",
+            "fn f() {}\n",
+            "\"",
+            "/*",
+            "<b>",
+            "é",
+            "- ",
+            "py",
+            "[a](b)",
+        ];
+        edits_match_a_fresh_highlight("notes.md", MARKDOWN, &markdown, 6);
+        let html = [
+            "x",
+            " ",
+            "<",
+            ">",
+            "</script>",
+            "<script>",
+            "<style>",
+            "</style>",
+            "\n",
+            "'",
+            "\"",
+            "/*",
+            "*/",
+            "//",
+            "let s = 1;\n",
+            "{",
+            "}",
+            "é",
+            "<p>",
+            "function ",
+        ];
+        edits_match_a_fresh_highlight("page.html", HTML, &html, 6);
+    }
+
+    fn edits_match_a_fresh_highlight(name: &str, source: &str, snippets: &[&str], seeds: u64) {
+        let theme = Theme::default();
+        for seed in 0..seeds {
             let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
             let mut next = |bound: usize| {
                 state = state
@@ -640,7 +1199,7 @@ mod tests {
             };
             let mut editor = Editor::new_empty();
             editor.paste(source);
-            let mut h = Highlighter::new(Some("find.rs"), &theme);
+            let mut h = Highlighter::new(Some(name), &theme);
             h.reset(editor.lines());
             let mut seen = editor.revision();
 
@@ -681,14 +1240,14 @@ mod tests {
                 seen = editor.revision();
                 h.update(&changes, editor.lines());
 
-                let mut fresh = Highlighter::new(Some("find.rs"), &theme);
+                let mut fresh = Highlighter::new(Some(name), &theme);
                 fresh.reset(editor.lines());
                 assert_eq!(h.spans.len(), editor.lines().len());
                 for row in 0..editor.lines().len() {
                     assert_eq!(
                         h.line(row),
                         fresh.line(row),
-                        "seed {seed} step {step} row {row}: {:?}",
+                        "{name} seed {seed} step {step} row {row}: {:?}",
                         editor.lines()[row]
                     );
                 }
