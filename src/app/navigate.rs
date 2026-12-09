@@ -164,11 +164,12 @@ impl Application {
 
     /// Called whenever the event loop is about to sleep: if the mouse has
     /// rested long enough, ask about what is under it; if not yet, make
-    /// the loop wake up when it has.
-    pub(crate) fn hover_timer(&mut self, event_loop: &ActiveEventLoop) {
+    /// the loop wake up when it has. It wakes up at `wake` at the latest
+    /// (for whatever else is due).
+    pub(crate) fn hover_timer(&mut self, event_loop: &ActiveEventLoop, wake: Instant) {
         match self.hover_due {
             Some(due) if due > Instant::now() => {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+                event_loop.set_control_flow(ControlFlow::WaitUntil(due.min(wake)));
                 return;
             }
             Some(_) => {
@@ -183,7 +184,7 @@ impl Application {
             }
             None => {}
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 
     /// Ask about the symbol at the cursor (the keyboard's way to the popup).

@@ -35,7 +35,13 @@ impl Application {
     /// Carry out `action`, which loses every document's unsaved changes —
     /// or, if there are any, ask first.
     pub(crate) fn perform_unless_unsaved(&mut self, action: PendingAction) {
-        let dirty: Vec<&Editor> = self.editors.iter().filter(|e| e.dirty).collect();
+        // (Quitting loses nothing of the documents the session keeps.)
+        let quit = matches!(action, PendingAction::Quit);
+        let dirty: Vec<&Editor> = self
+            .editors
+            .iter()
+            .filter(|e| e.dirty && !(quit && self.lives_in_session(e)))
+            .collect();
         let what = match dirty.as_slice() {
             [] => {
                 self.perform(action);
@@ -117,7 +123,8 @@ impl Application {
             .enumerate()
             .filter(|(_, e)| match action {
                 PendingAction::CloseTab(id) => e.id == id,
-                PendingAction::Quit | PendingAction::OpenFolder => e.dirty,
+                PendingAction::Quit => e.dirty && !self.lives_in_session(e),
+                PendingAction::OpenFolder => e.dirty,
             })
             .map(|(i, _)| i)
             .collect();

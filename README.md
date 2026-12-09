@@ -72,8 +72,11 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
 **Session:**
-- Started without arguments, lighted opens what was open when it was last quit: the folder in the file tree, the files in their panes and tab order, each at its cursor and scroll position, and the tab that had the keyboard. Files that no longer exist are skipped; untitled documents and previews are not remembered; a file that was open in two panes comes back in the first.
+- Started without arguments, lighted opens what was open when it was last quit: the folder in the file tree, the files in their panes and tab order, each at its cursor and scroll position, and the tab that had the keyboard. Files that no longer exist are skipped; previews and diffs are not remembered; a file that was open in two panes comes back in the first.
 - The session is written on quit to `~/.config/lighted/session.json` (or the path in `$LIGHTED_SESSION`). A run started with a file as its argument does not restore it, and overwrites it only if a folder was opened in the meantime; one started with a folder opens just that folder, and is remembered on quit.
+- Also remembered: the window's size and whether it was maximized — the window opens like that at every start, with or without arguments — and whether the terminal panel was open and how tall, which comes back with the session.
+- **Documents without a file are kept whole.** Quitting does not ask about them: an untitled tab with text in it is back at the next start, unsaved as it was (closing such a tab, or opening another folder, still asks). A run that does not restore the session takes them along, so they are not lost.
+- While the app runs, the session is written again every half minute in which something about it changed — a crash or a killed session loses little.
 
 **Settings:**
 - **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.json` (or `$XDG_CONFIG_HOME/lighted/settings.json`, or the path in `$LIGHTED_SETTINGS`) with every setting in it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. `null` means the default.
@@ -234,7 +237,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `files.rs` — saving and the native Open / Save As dialogs.
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
-  - `session.rs` — remembering on quit what is open, and opening it again at the next start.
+  - `session.rs` — remembering what is open (on quit, and every half minute), the window's size, the terminal and the documents without a file, and bringing it all back at the next start.
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
@@ -470,6 +473,8 @@ Phase 3 is delivered in sub-phases:
   in one list; next / previous problem.
 - ~~**Phase 9b — source control**~~ ✅ done: changed files in the
   sidebar, staging, committing, branches.
+- ~~**Phase 9i — session polish**~~ ✅ done: window size, terminal,
+  untitled documents, periodic save.
 - ~~**Phase 9h — server commands**~~ ✅ done: quick fixes that are a
   command for the server to run.
 - ~~**Phase 9g — changes**~~ ✅ done: next / previous change, revert
