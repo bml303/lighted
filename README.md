@@ -29,7 +29,7 @@ attributes of that line — no extra render passes.
 ## Run it
 
 ```sh
-cargo run                  # shows a welcome message
+cargo run                  # opens what was open when you last quit
 cargo run -- path/to/file  # opens a file
 cargo run -- path/to/dir   # opens a folder in the file tree
 ```
@@ -68,6 +68,10 @@ cargo run -- path/to/dir   # opens a folder in the file tree
 - Lowercase queries ignore case; a query with an uppercase letter matches exactly
 - **Ctrl+H** — find bar with a replace field; **Tab** switches between the two fields
 - **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
+
+**Session:**
+- Started without arguments, lighted opens what was open when it was last quit: the folder in the file tree, the files in their panes and tab order, each at its cursor and scroll position, and the tab that had the keyboard. Files that no longer exist are skipped; untitled documents and previews are not remembered; a file that was open in two panes comes back in the first.
+- The session is written on quit to `~/.config/lighted/session.json` (or the path in `$LIGHTED_SESSION`). A run started with a file as its argument does not restore it, and overwrites it only if a folder was opened in the meantime; one started with a folder opens just that folder, and is remembered on quit.
 
 **Settings:**
 - **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.json` (or `$XDG_CONFIG_HOME/lighted/settings.json`, or the path in `$LIGHTED_SETTINGS`) with every setting in it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. `null` means the default.
@@ -193,6 +197,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `files.rs` — saving and the native Open / Save As dialogs.
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
+  - `session.rs` — remembering on quit what is open, and opening it again at the next start.
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
@@ -405,7 +410,9 @@ Phase 3 is delivered in sub-phases:
 - ~~**Phase 8j — more from the language server**~~ ✅ done: every open
   document is open in its server; formatting (also on save), quick
   fixes, go to symbol in the file and the project.
-- **Next:** session restore; Save All, toggle line comment, bracket matching.
+- ~~**Phase 8k — session restore**~~ ✅ done: folder, files, panes
+  and positions come back at the next start.
+- **Next:** Save All, toggle line comment, bracket matching.
 - **Later — ecosystem:** snippets, own WASM plugin API,
   and optionally real-time collaboration.
 

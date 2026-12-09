@@ -15,6 +15,7 @@ mod outline;
 mod palette;
 mod preview;
 mod search;
+mod session;
 mod settings;
 mod symbols;
 mod tabs;
@@ -137,6 +138,10 @@ pub(crate) struct Application {
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
+    /// Open what was open last time, once the window is up; and remember
+    /// on quit what is open then (see `app::session`).
+    restore_session: bool,
+    keep_session: bool,
 
     /// Unsaved-changes guard (Phase 5e): the action waiting for the user's
     /// answer to the prompt shown in the status bar.
@@ -158,12 +163,15 @@ pub(crate) struct Application {
 impl Application {
     /// Create the app with its first document. `wakeup` lets background
     /// threads (the LSP reader, file dialogs) wake the event loop;
-    /// `initial_root` is a folder given on the command line.
+    /// `initial_root` is a folder given on the command line;
+    /// `restore_session` says to open what was open last time (nothing
+    /// was given on the command line).
     pub(crate) fn new(
         editor: Editor,
         theme: Theme,
         wakeup: winit::event_loop::EventLoopProxy<()>,
         initial_root: Option<std::path::PathBuf>,
+        restore_session: bool,
     ) -> Self {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
         let watcher = {
@@ -206,6 +214,9 @@ impl Application {
             dialog_tx,
             dialog_rx,
             dialog_open: false,
+            // A run started to look at one file is no session to keep.
+            keep_session: restore_session || initial_root.is_some(),
+            restore_session,
             initial_root,
             prompt: None,
             after_save_as: None,
@@ -253,6 +264,9 @@ impl winit::application::ApplicationHandler for Application {
         }
         // Apply the user's keymap file (and report anything wrong with it).
         self.reload_keymap(false);
+        if std::mem::take(&mut self.restore_session) {
+            self.restore_session();
+        }
 
         // Open the LSP for the initial document (if it's a supported file).
         self.ensure_lsp();
