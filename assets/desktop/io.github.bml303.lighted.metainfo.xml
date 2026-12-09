@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bml303.lighted</id>
+  <name>lighted</name>
+  <summary>A native, GPU-rendered code editor</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.bml303">
+    <name>Beat M. Liechti</name>
+  </developer>
+  <description>
+    <p>
+      lighted is a code editor written in Rust that draws its text with the
+      GPU. It starts fast, stays out of the way and keeps to what an editor
+      is for.
+    </p>
+    <ul>
+      <li>Syntax highlighting with tree-sitter, colored by Zed themes</li>
+      <li>Language servers: diagnostics, completion, go to definition, rename, quick fixes, inlay hints</li>
+      <li>Split panes, tabs, a file tree, project-wide search and a command palette</li>
+      <li>Git: change markers, diffs, staging, commits, branches, blame</li>
+      <li>An integrated terminal, a Markdown preview, code folding and snippets</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.bml303.lighted.desktop</launchable>
+  <url type="homepage">https://github.com/bml303/lighted</url>
+  <url type="bugtracker">https://github.com/bml303/lighted/issues</url>
+  <url type="vcs-browser">https://github.com/bml303/lighted</url>
+  <categories>
+    <category>Development</category>
+    <category>TextEditor</category>
+  </categories>
+  <provides>
+    <binary>lighted</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.1" date="2026-12-09"/>
+  </releases>
+</component>

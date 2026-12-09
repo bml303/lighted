@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=lighted
+GenericName=Code Editor
+Comment=A native, GPU-rendered code editor
+Exec=lighted %F
+Icon=io.github.bml303.lighted
+Terminal=false
+Categories=Development;TextEditor;IDE;
+Keywords=editor;code;text;programming;rust;
+MimeType=text/plain;text/markdown;text/x-rust;text/x-python;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-go;text/javascript;application/json;application/toml;application/yaml;text/html;text/css;application/x-shellscript;inode/directory;
+StartupNotify=true
+StartupWMClass=io.github.bml303.lighted

@@ -44,6 +44,19 @@ lighted --help             # the options, the config files, the environment
 lighted --version
 ```
 
+**In the desktop's menus.** `assets/desktop/` has what a desktop needs to list the app, show its icon and offer it for text files and folders ("Open With"): a launcher, an icon and a description for software centres. For one user, with the binary somewhere on the `PATH`:
+
+```sh
+cargo build --release
+install -Dm755 target/release/lighted ~/.local/bin/lighted
+install -Dm644 assets/desktop/io.github.bml303.lighted.desktop -t ~/.local/share/applications
+install -Dm644 assets/desktop/io.github.bml303.lighted.svg -t ~/.local/share/icons/hicolor/scalable/apps
+install -Dm644 assets/desktop/io.github.bml303.lighted.metainfo.xml -t ~/.local/share/metainfo
+update-desktop-database ~/.local/share/applications
+```
+
+The window names itself `io.github.bml303.lighted`, which is how the desktop finds the launcher and the icon for it.
+
 **What it needs to run** (Linux, x86_64 or aarch64):
 - a graphical session: Wayland, or X11;
 - a GPU driver: Vulkan, or OpenGL through EGL (Mesa's software renderers will do);
@@ -257,6 +270,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 
 ## Layout
 
+- `assets/desktop/` — the launcher (`.desktop`), the icon (SVG) and the AppStream description, all named by the app id.
 - `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face.
 - `src/cli.rs` — the command line: options, files, `file:line:column`.
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
