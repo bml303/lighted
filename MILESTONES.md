@@ -23,7 +23,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows: what you're looking at, unsaved changes, the language servers' answers | Read-only 2–3 sessions, the rest 2–3 more |
+| **MCP interface** | An AI coding agent sees what the editor knows (built in 0.3.0); then it proposes changes for you to review, uses the language servers' refactorings, asks you questions and runs commands where you see them | Done: 3 sessions. Left: 6–9 |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
 - **MCP interface**: see the section below.
@@ -41,7 +41,7 @@ A running lighted that an AI coding agent such as Claude Code can talk to over t
 4. **Showing you things.** Open a file at a line, highlight a range, or open a proposed change as a diff for you to accept or reject.
 5. **The integrated terminal's output**, read-only, so the agent can see the error you just ran into.
 
-Left out on purpose: typing into buffers or driving the UI. Changes go to disk as files, the watcher reloads them, and an edit is easy to follow.
+Left out on purpose: driving the UI, and changing a buffer behind your back. An agent's change reaches a buffer only when you accept it (see the plan below); otherwise it goes to disk, and the watcher reloads it.
 
 ### Design
 
@@ -54,3 +54,59 @@ Left out on purpose: typing into buffers or driving the UI. Changes go to disk a
 1. **Read-only, items 1–3** (2–3 sessions): the socket, `lighted --mcp`, and tools for editor state, buffers and LSP queries. These carry no risk and settle the protocol. *Built in 0.3.0:* `editor_state`, `read_buffer`, `diagnostics`, `hover`, `definition`, `references`, `document_symbols`, `workspace_symbols`.
 2. **Showing things, item 4** (1–2 sessions): open at a location, highlight, and a diff to accept or reject. That last part needs UI work. *Built in 0.3.0:* `show_in_editor`, which opens a file at a place or selects a range (the selection is the highlight). *Still to do:* the diff to accept or reject.
 3. **Terminal output, item 5** (1 session). *Built in 0.3.0:* `terminal_output`.
+
+## MCP interface: the plan from here
+
+0.3.0 lets an agent look at the editor. What follows lets it act there, and every action is one you see and can refuse. The steps are in order: each one builds on the one before. The estimates are guesses, like the ones above.
+
+### 4. Changes for you to review (2–3 sessions)
+
+The agent proposes a change. lighted shows it as a diff, and you accept or reject it. This also solves the unsaved-changes problem: an accepted change goes into the buffer, not onto the disk, so your unsaved edits and the agent's stay one version.
+
+- **The tool.** `propose_change(path, edits, summary)`, where each edit is an `old_text` that must occur exactly once and its `new_text`: the shape agents already use for editing files, so they need no line numbers. A new file is a single edit with an empty `old_text`. The edits are checked against the editor's text (unsaved changes included) before anything is shown; an `old_text` that is missing or occurs twice is an error, and nothing is shown.
+- **Several files.** One proposal can change several files (a rename does). You review it as one: one diff tab per file, accepted or rejected together.
+- **The diff tab.** It reuses the diff tabs that git changes already use: a read-only document with every line, removed lines tinted red and added ones green. It differs in that the old side is the buffer, not the last commit, and it carries the agent's summary and the keys to accept (Ctrl+Enter) or reject (Escape). The line diff is computed in lighted: git compares files on disk, and the buffer may not be saved. A small Myers diff over lines is enough, so no new dependency.
+- **Accepting.** The edits go into the document as one undo step, with Ctrl+Z to take them back. A document that had no unsaved changes is saved right away, as `apply_workspace_edit` already does for rename. A file that is not open is opened first.
+- **Stale proposals.** If the text changes under a proposal before you decide, the proposal is checked again: if every `old_text` is still found once, the diff is redrawn; if not, it is marked out of date and can only be rejected.
+- **The answer to the agent.** `propose_change` returns at once with an id and "shown to the user". `proposal_status(id, wait_seconds)` returns accepted, rejected (with a reason if you typed one) or pending, waiting up to the given time for a decision. Waiting inside `propose_change` itself would run into the agent's tool timeout, which you may take longer than.
+- **Later, if wanted:** accepting or rejecting single hunks; this is where most of the UI work would be, so it comes after the whole-proposal version has been used for a while.
+
+*Open question:* agents edit files with their own tools and would have to choose `propose_change` instead. The tool instructions can ask for that when the user has the file open with unsaved changes, or when the user asks to review changes. Routing every edit through review would need the agent's own help (in Claude Code a hook on its edit tools could do it); that is for after this step, once it is clear how review feels in daily use.
+
+### 5. The language servers' refactorings (1–2 sessions)
+
+lighted already asks servers to rename, format and fix (code actions), and applies their workspace edits (`app/symbols.rs`). The agent gets the same, and the changes go through step 4's review instead of straight into the documents:
+
+- `rename_symbol(path, line, column, new_name)`: every file the server would change, as one proposal.
+- `code_actions(path, line, column, end_line?, end_column?)` lists the fixes and rewrites the server offers there, by number; `apply_code_action(number)` turns the chosen one into a proposal. Actions that only run a server command come back as `workspace/applyEdit` requests; those edits join the proposal too.
+- `format_document(path)`: the formatting as a proposal (often a no-op, which is said instead).
+- `signature_help(path, line, column)`: read-only, like hover.
+
+### 6. Asking you (1 session)
+
+`ask_user(question, choices?)` shows a question in the window and returns your answer. With choices, they are listed as in the command palette and picked with the arrow keys and Enter; without, you type a line. Escape answers "no answer". It returns at once with an id, like `propose_change`, and is waited for the same way, because you may not be looking. The window shows that a question is waiting even when another app has the focus (the title gets a mark; a desktop notification would be a later option).
+
+MCP has a feature of its own for this ("elicitation"), but there it is the *agent's* program that asks, in its own window. Asking in the editor fits when the question is about what you see there.
+
+### 7. Running commands where you see them (1–2 sessions)
+
+`run_in_terminal(command, wait_seconds)` types a command into the integrated terminal, runs it, and returns its output and exit status once it is done (or what it printed so far, after `wait_seconds`). The agent could run it itself; the point is that you see it, in your shell, with your environment.
+
+- **Your permission.** A command does not run before you allow it. The window shows it with Enter to run and Escape to refuse, and "always for this project" as a choice, kept in the session.
+- **Not while you type.** If the shell is busy, or you are typing at its prompt, the command is refused with a reason rather than mixed into your input. An agent's command starts on an empty prompt only.
+- **Knowing when it is done.** The terminal does not know where a command's output ends. lighted wraps the command so that the shell prints an invisible marker with the exit status when it finishes, and reads its output from the terminal's text between the command line and the marker. That needs care for each shell (fish, bash, zsh): this is the riskiest part of the plan.
+- **Only one terminal.** There is one integrated terminal now; the agent shares it with you. A second terminal for the agent would need tabs in the terminal panel, which is a feature of its own.
+
+### 8. Telling the agent what changed (1 session, an experiment)
+
+MCP lets a server tell its client when something changes: the server offers *resources* (here: the editor state, each document's diagnostics), and the client can subscribe to them. Then the agent would learn about a new selection or new errors without asking.
+
+- **lighted's side.** The bridge would keep a connection to the window open and pass changes on as they come, which the socket protocol (one question, one answer) does not do yet.
+- **The doubt.** Whether an agent does anything with such a notice depends on its program, not on lighted. Before building this, a test with a minimal resource that changes once should show whether Claude Code acts on it at all. If it does not, this step is dropped.
+
+### Order and what each step depends on
+
+1. **Step 4** first: steps 5 and 7 build on its review, and it is what makes an agent's edits safe while you have unsaved changes.
+2. **Step 5** next: little new code, since the editor already does the refactorings.
+3. **Steps 6 and 7** share the "waiting for you" machinery that step 4 introduces (an id now, the answer later).
+4. **Step 8** last, and only if the test shows it is used.
