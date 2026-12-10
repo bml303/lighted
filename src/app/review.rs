@@ -280,8 +280,8 @@ impl Application {
         if shown.is_empty() {
             return Err("the edits change nothing".to_string());
         }
-        self.next_proposal += 1;
-        let id = self.next_proposal;
+        self.next_request += 1;
+        let id = self.next_request;
         for (path, rows) in shown {
             let mut editor = Editor::new_empty();
             let text: Vec<&str> = rows.iter().map(|(text, _, _)| text.as_str()).collect();
@@ -498,6 +498,12 @@ impl Application {
             reply.send(Err(format!("there is no proposal {id}")));
             return;
         }
+        self.wait_for(id, wait, reply);
+    }
+
+    /// Answer `reply` once proposal or question `id` is decided, or after
+    /// `wait` (at most `MAX_WAIT`) with "pending".
+    pub(super) fn wait_for(&mut self, id: u64, wait: Duration, reply: Reply) {
         self.waiters.push(Waiter {
             id,
             reply,
@@ -506,26 +512,45 @@ impl Application {
         self.answer_waiters();
     }
 
-    /// Answer the `proposal_status` calls whose proposal is decided, or
-    /// whose time is up.
-    fn answer_waiters(&mut self) {
+    /// What became of proposal `id`, if it is decided.
+    fn proposal_outcome(&self, id: u64) -> Option<Value> {
+        let proposal = self.proposals.iter().find(|p| p.id == id)?;
+        Some(match proposal.decision.clone()? {
+            Decision::Accepted(done) => json!({ "status": "accepted", "files": done }),
+            Decision::Rejected(why) => json!({ "status": "rejected", "reason": why }),
+        })
+    }
+
+    /// Answer the calls waiting for a proposal or a question (see
+    /// `app::ask`) that is decided, or whose time is up.
+    pub(super) fn answer_waiters(&mut self) {
         let now = Instant::now();
         let mut waiting = Vec::new();
         for waiter in std::mem::take(&mut self.waiters) {
-            let proposal = self.proposals.iter().find(|p| p.id == waiter.id);
-            let decision = proposal.and_then(|p| p.decision.clone());
-            if decision.is_none() && waiter.until > now {
+            let question = self.questions.iter().any(|q| q.id == waiter.id);
+            let outcome = if question {
+                self.question_outcome(waiter.id)
+            } else {
+                self.proposal_outcome(waiter.id)
+            };
+            if outcome.is_none() && waiter.until > now {
                 waiting.push(waiter);
                 continue;
             }
-            let answer = match decision {
-                Some(Decision::Accepted(done)) => json!({ "status": "accepted", "files": done }),
-                Some(Decision::Rejected(why)) => json!({ "status": "rejected", "reason": why }),
-                None => json!({
-                    "status": "pending",
-                    "note": "The user has not decided yet. Ask again to keep waiting.",
-                }),
-            };
+            let answer = outcome.unwrap_or_else(|| {
+                if question {
+                    json!({
+                        "status": "pending",
+                        "id": waiter.id,
+                        "note": "The user has not answered yet. Call user_answer with this id to keep waiting.",
+                    })
+                } else {
+                    json!({
+                        "status": "pending",
+                        "note": "The user has not decided yet. Ask again to keep waiting.",
+                    })
+                }
+            });
             waiter.reply.send(Ok(answer));
         }
         self.waiters = waiting;

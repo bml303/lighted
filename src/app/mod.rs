@@ -2,6 +2,7 @@
 //! events. `Application`'s behavior is split across this module's files by
 //! concern; this file holds the struct and the winit event-loop glue.
 
+mod ask;
 mod changes;
 mod completion;
 mod diff;
@@ -144,11 +145,13 @@ pub(crate) struct Application {
     /// answers (see `app::mcp`).
     mcp: Option<crate::mcp::socket::Listener>,
     mcp_pending: Vec<mcp::Pending>,
-    /// Changes agents have proposed (see `app::review`), the
-    /// `proposal_status` calls waiting for a decision, and the last id given.
+    /// Changes agents have proposed (see `app::review`), questions they
+    /// asked (see `app::ask`), the calls waiting for a decision or an
+    /// answer, and the last id given to a proposal or a question.
     proposals: Vec<review::Proposal>,
+    questions: Vec<ask::Question>,
     waiters: Vec<review::Waiter>,
-    next_proposal: u64,
+    next_request: u64,
     /// The code actions a server offered an agent last (see
     /// `app::mcp::refactor`).
     mcp_actions: Option<mcp::refactor::OfferedActions>,
@@ -271,7 +274,8 @@ impl Application {
             mcp_pending: Vec::new(),
             proposals: Vec::new(),
             waiters: Vec::new(),
-            next_proposal: 0,
+            questions: Vec::new(),
+            next_request: 0,
             mcp_actions: None,
             clipboard: None,
             dialog_tx,
@@ -460,11 +464,14 @@ impl winit::application::ApplicationHandler for Application {
         // Proposals may have been decided or closed, and an agent waiting
         // for a decision may have waited long enough.
         let next_answer = self.sync_proposals();
+        self.sync_questions();
         let review = self.proposal_status_line();
+        let question = self.question_status_line();
         if let Some(state) = self.window_state.as_mut()
-            && state.review_status != review
+            && (state.review_status != review || state.question_status != question)
         {
             state.review_status = review;
+            state.question_status = question;
             state.window.request_redraw();
         }
         // The mouse may have rested on a symbol for long enough.

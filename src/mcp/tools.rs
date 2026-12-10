@@ -29,6 +29,8 @@ symbols) are more accurate than searching the text, and need no build.
 (code_actions), use rename_symbol, format_document and apply_code_action: \
 the server works out the change, and the user reviews it like a \
 propose_change.
+- To ask the user something about what they see in the editor, ask_user \
+asks there, without taking the keyboard from them.
 - When the user mentions an error they just saw or a command they ran, \
 terminal_output shows the editor's integrated terminal.
 - show_in_editor opens a file at a place, or selects a range, for the user \
@@ -247,6 +249,44 @@ pub(crate) fn list() -> Vec<Value> {
                     "path": { "type": "string", "description": "A file of the language to search (its server is asked). Default: the active document." },
                 },
                 "required": ["query"],
+            }),
+        ),
+        json!({
+            "name": "ask_user",
+            "title": "Ask the user in the editor",
+            "description": "Ask the user a question in the editor's window, about what they \
+                see there: which of these, may I go ahead, what should this be called. \
+                It waits in the status bar until they open it (the window asks for their \
+                attention), so it does not interrupt their typing. With choices, they pick \
+                one or type another answer. Waits up to wait_seconds for the answer; if it \
+                has not come, returns the question's id for user_answer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "The question, short: its first line shows in the status bar." },
+                    "choices": { "type": "array", "items": { "type": "string" }, "description": "Answers to offer. The user may still type another." },
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 25, "description": "How long to wait for the answer, at most 25. Default: 25." },
+                },
+                "required": ["question"],
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "openWorldHint": false,
+            },
+        }),
+        tool(
+            "user_answer",
+            "The user's answer",
+            "The answer to a question ask_user returned an id for: \"answered\" with \
+             the answer, \"pending\", or \"unanswered\" if it waited too long (half \
+             an hour). With wait_seconds, waits up to that long for it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1, "description": "The id ask_user returned." },
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 25, "description": "How long to wait for the answer, at most 25. Default: 0 (answer at once)." },
+                },
+                "required": ["id"],
             }),
         ),
         tool(

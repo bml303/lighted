@@ -122,6 +122,9 @@ pub(crate) struct WindowState {
     /// What the status bar says while a review tab is active (see
     /// `app::review`).
     pub(crate) review_status: Option<String>,
+    /// What the status bar says while an agent's question waits (see
+    /// `app::ask`).
+    pub(crate) question_status: Option<String>,
     /// The repository's `.git` directory, watched for commits, staging
     /// and branch switches done elsewhere.
     pub(crate) git_dir: Option<std::path::PathBuf>,
@@ -418,6 +421,7 @@ impl WindowState {
             branch_width: 0.0,
             bar_labels,
             review_status: None,
+            question_status: None,
             git_dir: None,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,

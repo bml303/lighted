@@ -6,8 +6,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind};
 use crate::command::{Chord, Command};
-use crate::editor::Editor;
-use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::editor::{Editor, PADDING};
+use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::menu::MENUS;
 use crate::view::search::FindJump;
 
@@ -300,6 +300,19 @@ impl Application {
         // A button in the status bar: show or hide what it is for.
         if let Some(button) = self.window_state.as_ref().and_then(|s| s.button_at(mx, my)) {
             self.press_bar_button(button);
+            return;
+        }
+
+        // The status line while an agent's question waits: answer it.
+        if self.question_status_line().is_some()
+            && self.window_state.as_ref().is_some_and(|s| {
+                my >= s.height() - STATUS_BAR_HEIGHT
+                    && mx >= s.status_text_left()
+                    && s.branch_left().is_none_or(|left| mx < left - PADDING)
+                    && mx < s.status_right()
+            })
+        {
+            self.open_question();
             return;
         }
 
@@ -676,6 +689,7 @@ impl Application {
             Command::BlameLine => self.blame_line(),
             Command::AcceptChange => self.decide_active_proposal(true),
             Command::RejectChange => self.decide_active_proposal(false),
+            Command::AnswerAgent => self.open_question(),
         }
     }
 }

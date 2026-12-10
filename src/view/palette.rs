@@ -70,6 +70,14 @@ pub(crate) enum PaletteMode {
     /// The repository's branches, to switch to one. A name that matches
     /// none creates a branch.
     Branches { names: Vec<String>, current: String },
+    /// A question an agent asks (see `app::ask`): its lines, wrapped to
+    /// the palette's width and shown above the input, and the answers it
+    /// offers. A typed answer that matches none of them is the answer.
+    Question {
+        id: u64,
+        lines: Vec<String>,
+        choices: Vec<String>,
+    },
 }
 
 /// A symbol to go to.
@@ -114,6 +122,11 @@ pub(crate) enum PaletteChoice {
     Action(usize),
     /// The message typed for a commit.
     Commit(String),
+    /// The answer to an agent's question.
+    Answer {
+        id: u64,
+        text: String,
+    },
     /// The branch to switch to — one to create first, with `create`.
     Branch {
         name: String,
@@ -142,6 +155,8 @@ pub(crate) struct Palette {
     /// Index into `matches` of the first listed row (the list scrolls to
     /// keep the selection visible).
     pub(crate) top: usize,
+    /// How many rows the input takes: a long one wraps.
+    pub(crate) input_rows: usize,
 }
 
 impl WindowState {
@@ -177,8 +192,26 @@ impl WindowState {
             matches: Vec::new(),
             selected: 0,
             top: 0,
+            input_rows: 1,
         });
         self.palette_refresh();
+    }
+
+    /// Open the palette on an agent's question: `question` wrapped to the
+    /// palette's width (at most `QUESTION_LINES` lines), and the answers
+    /// it offers.
+    pub(crate) fn open_question(&mut self, id: u64, question: &str, choices: Vec<String>) {
+        let width = FILE_PALETTE_WIDTH.min(self.width() - 40.0).max(100.0);
+        let char_width = self.char_width * MENU_FONT / self.font_size;
+        let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).max(10);
+        let mut lines = wrap(question, columns);
+        if lines.len() > QUESTION_LINES {
+            lines.truncate(QUESTION_LINES);
+            if let Some(last) = lines.last_mut() {
+                last.push('…');
+            }
+        }
+        self.open_palette(PaletteMode::Question { id, lines, choices }, String::new());
     }
 
     pub(crate) fn close_palette(&mut self) {
@@ -227,6 +260,17 @@ impl WindowState {
                 (0..rows.len())
                     .filter(|i| query.is_empty() || rows[*i].label.to_lowercase().contains(&query))
                     .collect()
+            }
+            PaletteMode::Question { choices, .. } => {
+                let mut scored: Vec<(i32, usize)> = choices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, choice)| {
+                        fuzzy_score(&palette.query, choice).map(|score| (score, i))
+                    })
+                    .collect();
+                scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
+                scored.into_iter().map(|(_, i)| i).collect()
             }
             PaletteMode::Branches { names, .. } => {
                 let mut scored: Vec<(i32, usize)> = names
@@ -306,6 +350,16 @@ impl WindowState {
             let message = palette.query.trim();
             return (!message.is_empty()).then(|| PaletteChoice::Commit(message.to_string()));
         }
+        // An answer that matches none of those offered is the answer.
+        if let PaletteMode::Question { id, .. } = &palette.mode
+            && palette.matches.is_empty()
+        {
+            let text = palette.query.trim();
+            return (!text.is_empty()).then(|| PaletteChoice::Answer {
+                id: *id,
+                text: text.to_string(),
+            });
+        }
         // A branch name that matches none is one to create.
         if let PaletteMode::Branches { .. } = &palette.mode
             && palette.matches.is_empty()
@@ -342,6 +396,10 @@ impl WindowState {
             PaletteMode::Branches { names, .. } => PaletteChoice::Branch {
                 name: names.get(index)?.clone(),
                 create: false,
+            },
+            PaletteMode::Question { id, choices, .. } => PaletteChoice::Answer {
+                id: *id,
+                text: choices.get(index)?.clone(),
             },
             PaletteMode::Problems { rows, .. } => {
                 let row = rows.get(index)?;
@@ -387,7 +445,15 @@ impl WindowState {
         let char_width = self.char_width * MENU_FONT / self.font_size;
         let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).saturating_sub(3);
 
-        let mut text = format!("> {}▏", palette.query);
+        let mut text = String::new();
+        if let PaletteMode::Question { lines, .. } = &palette.mode {
+            for line in lines {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        // The input, wrapped: a commit message or an answer can be long.
+        let mut input = format!("> {}▏", palette.query);
         let empty_query = palette.query.is_empty();
         match &palette.mode {
             // A search says how much it found, next to the query.
@@ -397,16 +463,19 @@ impl WindowState {
                 } else {
                     ""
                 };
-                text.push_str(&format!("    {}{more} lines", hits.len()));
+                input.push_str(&format!("    {}{more} lines", hits.len()));
             }
             PaletteMode::References { places } => {
-                text.push_str(&format!("    used in {} places", places.len()));
+                input.push_str(&format!("    used in {} places", places.len()));
             }
             PaletteMode::Problems { summary, .. } => {
-                text.push_str(&format!("    {summary}"));
+                input.push_str(&format!("    {summary}"));
             }
             _ => {}
         }
+        let input = wrap(&input, columns.max(10));
+        palette.input_rows = input.len();
+        text.push_str(&input.join("\n  "));
         if palette.matches.is_empty() {
             text.push_str(match &palette.mode {
                 PaletteMode::Commands => "\n  no matching commands",
@@ -420,6 +489,10 @@ impl WindowState {
                 PaletteMode::Problems { .. } => "\n  no matching problems",
                 PaletteMode::Branches { .. } if empty_query => "\n  no branches",
                 PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
+                PaletteMode::Question { .. } if empty_query => {
+                    "\n  type your answer · Enter answers · Esc answers later"
+                }
+                PaletteMode::Question { .. } => "\n  Enter answers with what you typed",
                 PaletteMode::Actions { .. } => "\n  no matching actions",
                 PaletteMode::Symbols { project: true, .. } if empty_query => {
                     "\n  type to search what the project defines"
@@ -467,6 +540,9 @@ impl WindowState {
                 PaletteMode::Actions { titles } => {
                     text.extend(titles[*index].chars().take(columns));
                 }
+                PaletteMode::Question { choices, .. } => {
+                    text.extend(choices[*index].chars().take(columns));
+                }
                 PaletteMode::Problems { rows, .. } => {
                     text.extend(rows[*index].label.chars().take(columns));
                 }
@@ -509,14 +585,20 @@ impl WindowState {
             .len()
             .saturating_sub(palette.top)
             .min(PALETTE_ROWS);
-        // One row for the input, then the list (or the "no matches" line).
-        let rows = 1 + listed.max(1);
+        // A question's lines come first.
+        let header = match &palette.mode {
+            PaletteMode::Question { lines, .. } => lines.len(),
+            _ => 0,
+        };
+        // The input's rows, then the list (or the "no matches" line).
+        let input = palette.input_rows;
+        let rows = header + input + listed.max(1);
         let h = rows as f32 * MENU_ROW_HEIGHT + PALETTE_PAD * 2.0;
         let items = (0..listed)
             .map(|i| {
                 (
                     x,
-                    y + PALETTE_PAD + (i + 1) as f32 * MENU_ROW_HEIGHT,
+                    y + PALETTE_PAD + (header + input + i) as f32 * MENU_ROW_HEIGHT,
                     w,
                     MENU_ROW_HEIGHT,
                 )
@@ -538,6 +620,43 @@ impl WindowState {
         let ((x, y, _, _), _) = self.palette_geometry()?;
         Some((x + MENU_PADDING_X, y + PALETTE_PAD))
     }
+}
+
+/// The most lines of a question the palette shows.
+const QUESTION_LINES: usize = 6;
+
+/// `text` in lines of at most `columns` characters, broken after a space
+/// where it can be (the spaces there go); its own line breaks are kept,
+/// and so are the spaces within a line.
+fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut line = String::new();
+        for token in paragraph.split_inclusive(' ') {
+            let word = token.trim_end_matches(' ');
+            let have = line.chars().count();
+            if have > 0 && have + word.chars().count() > columns {
+                lines.push(line.trim_end().to_string());
+                line.clear();
+            }
+            // A word longer than a line is cut where the line ends.
+            let mut rest: Vec<char> = token.chars().collect();
+            while line.chars().count() + rest.len() > columns
+                && line.chars().count() + rest.iter().filter(|c| **c != ' ').count() > columns
+            {
+                let room = columns - line.chars().count();
+                line.extend(rest.drain(..room));
+                lines.push(std::mem::take(&mut line));
+            }
+            line.extend(rest);
+        }
+        lines.push(line.trim_end().to_string());
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 /// `path` cut to at most `columns` characters. The end of a path says the
@@ -594,6 +713,20 @@ fn fit_hit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_wraps_between_words() {
+        assert_eq!(
+            wrap("Which of these should I rename first?", 16),
+            ["Which of these", "should I rename", "first?"]
+        );
+        // Its own line breaks stay; a word too long for a line is cut.
+        assert_eq!(wrap("a\nb", 10), ["a", "b"]);
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        // Spaces within a line stay as typed.
+        assert_eq!(wrap("> a  b▏", 20), ["> a  b▏"]);
+        assert_eq!(wrap("", 5), [""]);
+    }
 
     #[test]
     fn search_rows_show_the_location_and_the_match() {
