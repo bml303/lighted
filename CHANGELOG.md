@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.3.2
+
+- The MCP milestone has a plan for what comes after 0.3.0: changes for you to review as a diff, the language servers' refactorings, questions asked in the window, commands run in the integrated terminal with your permission, and (if agents use it) telling the agent what changed.
+
 ## 0.3.1
 
 - When an agent selects part of one line in the editor, it is told which line and columns ("line 323, columns 8–17 selected"), no longer "lines 323–323".
