@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.0
+
+- The terminal panel has tabs: one per terminal, named after the program running in it. **Ctrl+Shift+`** or `+` opens another, **Alt+PageDown** / **Alt+PageUp** or a click switches, `×` closes one.
+- An agent's commands (`run_in_terminal`) run in a terminal of their own, the `agent:` tab, so an agent running in your terminal no longer blocks them. The tab shows when a command starts, unless you are typing in another terminal: then it is marked ●.
+
 ## 0.6.3
 
 - **Alt+S** ("Send Selection to Agent…") sends your selection, with its file and lines, and a note to a coding agent, as a message in its session. An experiment with Claude Code's channels (a research preview): Claude Code must be started with `--dangerously-load-development-channels server:lighted`. The status bar says when no agent is listening.

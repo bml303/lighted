@@ -1,7 +1,8 @@
 //! The terminal panel: a strip along the bottom of the document area that
 //! shows a terminal's screen (see `crate::terminal`). Its text is a grid of
 //! monospace cells — one buffer line per screen row — with cell
-//! backgrounds and the cursor drawn as rectangles.
+//! backgrounds and the cursor drawn as rectangles. Along its top, a row of
+//! tabs, one per terminal, with `+` for another.
 
 use glyphon::cosmic_text::{Style as FontStyle, Weight};
 use glyphon::{Attrs, Buffer, Color, Shaping, Wrap};
@@ -10,10 +11,15 @@ use crate::editor::PADDING;
 use crate::terminal::ansi_rgb;
 use crate::theme::Rgb;
 use crate::view::WindowState;
-use crate::view::layout::{MenuRect, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::view::layout::{MENU_FONT, MenuRect, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 
-/// Space between the panel's top edge and its first row.
+/// Space between the tab row and the screen's first row.
 const TOP_PAD: f32 = 4.0;
+/// The height of the row of tabs along the panel's top.
+pub(crate) const TAB_ROW_HEIGHT: f32 = 22.0;
+/// A tab's name takes at least this many characters (a short one is
+/// padded), so that a tab is easy to hit.
+const MIN_TAB_NAME: usize = 12;
 /// The panel is never lower than this, and leaves the documents this much.
 const MIN_HEIGHT: f32 = 60.0;
 const MIN_DOCUMENT_HEIGHT: f32 = 80.0;
@@ -37,10 +43,38 @@ pub(crate) struct TerminalView {
     cursor: Option<(u16, u16)>,
     /// Fractional remainder of wheel scrolling over the panel.
     pub(crate) wheel: f32,
+    /// The row of tabs: its text, and what is where along it (x from the
+    /// panel's left, width).
+    pub(crate) tab_buffer: Buffer,
+    tab_places: Vec<(f32, f32, TabHit)>,
+    /// Where the showing terminal's tab is (x, width), to draw it lit.
+    active_tab: Option<(f32, f32)>,
+    /// What the row of tabs was last made from (it is made again only
+    /// when that changes).
+    tabs_shown: String,
+}
+
+/// What a click on the row of tabs is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TabHit {
+    /// The tab of the terminal at this index.
+    Show(usize),
+    /// Its ×.
+    Close(usize),
+    /// The `+` after the tabs.
+    New,
+}
+
+/// A terminal's tab, as the row of tabs shows it.
+pub(crate) struct TabLabel {
+    pub(crate) name: String,
+    /// Something happened in it that the user has not seen (an agent's
+    /// command ran there).
+    pub(crate) marked: bool,
 }
 
 impl TerminalView {
-    pub(crate) fn new(buffer: Buffer) -> Self {
+    pub(crate) fn new(buffer: Buffer, tab_buffer: Buffer) -> Self {
         TerminalView {
             open: false,
             focused: false,
@@ -50,6 +84,10 @@ impl TerminalView {
             backgrounds: Vec::new(),
             cursor: None,
             wheel: 0.0,
+            tab_buffer,
+            tab_places: Vec::new(),
+            active_tab: None,
+            tabs_shown: String::new(),
         }
     }
 }
@@ -104,16 +142,122 @@ impl WindowState {
         ))
     }
 
-    /// Where the screen's first cell is drawn.
+    /// Where the screen's first cell is drawn (below the row of tabs).
     pub(crate) fn terminal_origin(&self) -> Option<(f32, f32)> {
         let (x, y, _, _) = self.terminal_rect()?;
-        Some((x + PADDING, y + TOP_PAD))
+        Some((x + PADDING, y + TAB_ROW_HEIGHT + TOP_PAD))
+    }
+
+    /// Show `tabs` in the row of tabs, `active` lit.
+    pub(crate) fn set_terminal_tabs(&mut self, tabs: &[TabLabel], active: usize) {
+        let shown: String = tabs
+            .iter()
+            .map(|t| format!("{}{}\n", t.name, if t.marked { "●" } else { "" }))
+            .chain([format!("{active} {:?}", self.theme.foreground)])
+            .collect();
+        if shown == self.terminal.tabs_shown {
+            return;
+        }
+        self.terminal.tabs_shown = shown;
+        let (fg, bg) = (self.theme.foreground, self.theme.background);
+        let mix = |a: u8, b: u8| ((a as u16 * 3 + b as u16 * 2) / 5) as u8;
+        let dim = Color::rgb(mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2));
+        let bright = Color::rgb(fg.0, fg.1, fg.2);
+        let base = Attrs::new().color(dim);
+        // The text, and the byte range of each part a click can be on.
+        let mut text = String::new();
+        let mut parts: Vec<(std::ops::Range<usize>, TabHit, bool)> = Vec::new();
+        for (index, tab) in tabs.iter().enumerate() {
+            let start = text.len();
+            text.push_str("  ");
+            let name = if tab.marked {
+                format!("● {}", tab.name)
+            } else {
+                tab.name.clone()
+            };
+            text.push_str(&format!("{name:^MIN_TAB_NAME$} "));
+            let name_end = text.len();
+            text.push_str("× ");
+            parts.push((start..name_end, TabHit::Show(index), index == active));
+            parts.push((name_end..text.len(), TabHit::Close(index), index == active));
+        }
+        let start = text.len();
+        text.push_str("  +  ");
+        parts.push((start..text.len(), TabHit::New, false));
+
+        let spans = parts.iter().map(|(range, _, lit)| {
+            let color = if *lit { bright } else { dim };
+            (&text[range.clone()], base.clone().color(color))
+        });
+        let buffer = &mut self.terminal.tab_buffer;
+        buffer.set_wrap(Wrap::None);
+        buffer.set_size(None, None);
+        buffer.set_rich_text(spans, &base, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+
+        // Where each part is, from the glyphs' places.
+        let glyphs: Vec<(usize, f32, f32)> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| (g.start, g.x, g.w)))
+            .collect();
+        let mut places = Vec::new();
+        let mut active_tab: Option<(f32, f32)> = None;
+        for (range, hit, _) in &parts {
+            let inside: Vec<&(usize, f32, f32)> = glyphs
+                .iter()
+                .filter(|(at, _, _)| range.contains(at))
+                .collect();
+            let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+                continue;
+            };
+            let (x, w) = (first.1, last.1 + last.2 - first.1);
+            places.push((x, w, *hit));
+            if let TabHit::Show(index) | TabHit::Close(index) = hit
+                && *index == active
+            {
+                active_tab = Some(match active_tab {
+                    Some((ax, _)) => (ax, x + w - ax),
+                    None => (x, w),
+                });
+            }
+        }
+        self.terminal.tab_places = places;
+        self.terminal.active_tab = active_tab;
+        self.window.request_redraw();
+    }
+
+    /// Where the row of tabs' text is drawn.
+    pub(crate) fn terminal_tabs_origin(&self) -> Option<(f32, f32)> {
+        let (x, y, _, _) = self.terminal_rect()?;
+        Some((x + 4.0, y + (TAB_ROW_HEIGHT - MENU_FONT * 1.3) / 2.0))
+    }
+
+    /// The lit tab's rectangle.
+    pub(crate) fn terminal_active_tab(&self) -> Option<MenuRect> {
+        let (ox, _) = self.terminal_tabs_origin()?;
+        let (_, y, _, _) = self.terminal_rect()?;
+        let (x, w) = self.terminal.active_tab?;
+        Some((ox + x, y + 1.0, w, TAB_ROW_HEIGHT - 1.0))
+    }
+
+    /// What, on the row of tabs, is at `x`, `y`.
+    pub(crate) fn terminal_tab_at(&self, x: f32, y: f32) -> Option<TabHit> {
+        let (_, top, _, _) = self.terminal_rect()?;
+        if !(top..top + TAB_ROW_HEIGHT).contains(&y) {
+            return None;
+        }
+        let (ox, _) = self.terminal_tabs_origin()?;
+        self.terminal
+            .tab_places
+            .iter()
+            .find(|(px, pw, _)| (ox + px..ox + px + pw).contains(&x))
+            .map(|(_, _, hit)| *hit)
     }
 
     /// How many rows and columns of cells fit the panel.
     pub(crate) fn terminal_grid(&self) -> (u16, u16) {
         let (_, _, w, h) = self.terminal_rect().unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let rows = ((h - TOP_PAD) / self.terminal_line_height).floor();
+        let rows = ((h - TAB_ROW_HEIGHT - TOP_PAD) / self.terminal_line_height).floor();
         let cols = ((w - 2.0 * PADDING) / self.terminal_char_width).floor();
         (
             rows.clamp(2.0, 500.0) as u16,

@@ -232,10 +232,30 @@ impl WindowState {
             });
         }
 
-        // The terminal's screen, clipped to its panel.
+        // The terminal's screen, clipped to its panel, and its row of tabs.
+        if let (Some((tx, ty)), Some((px, py, pw, _))) =
+            (self.terminal_tabs_origin(), self.terminal_rect())
+        {
+            areas.push(TextArea {
+                buffer: &self.terminal.tab_buffer,
+                left: tx,
+                top: ty,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: px as i32,
+                    top: py as i32,
+                    right: (px + pw) as i32,
+                    bottom: (py + crate::view::terminal::TAB_ROW_HEIGHT) as i32,
+                },
+                default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
         if let (Some((tx, ty)), Some((px, py, pw, ph))) =
             (self.terminal_origin(), self.terminal_rect())
         {
+            let py = py + crate::view::terminal::TAB_ROW_HEIGHT;
+            let ph = ph - crate::view::terminal::TAB_ROW_HEIGHT;
             areas.push(TextArea {
                 buffer: &self.terminal.buffer,
                 left: tx,
@@ -629,6 +649,11 @@ impl WindowState {
         // while the terminal has the keyboard, faint otherwise.
         if let Some((px, py, pw, ph)) = self.terminal_rect() {
             push_rect(&mut vertices, px, py, pw, ph, shade(bg, 0.7));
+            let row = crate::view::terminal::TAB_ROW_HEIGHT;
+            push_rect(&mut vertices, px, py, pw, row, shade(bg, 0.85));
+            if let Some((tx, ty, tw, th)) = self.terminal_active_tab() {
+                push_rect(&mut vertices, tx, ty, tw, th, shade(bg, 0.7));
+            }
             push_rect(&mut vertices, px, py, pw, 1.0, separator);
             for ((rx, ry, rw, rh), color) in self.terminal_backgrounds() {
                 push_rect(&mut vertices, rx, ry, rw, rh, rgba(color));

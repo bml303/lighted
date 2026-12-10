@@ -620,7 +620,7 @@ impl Application {
             None => 100,
         };
         let shown = self.window_state.as_ref().is_some_and(|s| s.terminal.open);
-        let Some(terminal) = self.terminal.as_mut() else {
+        let Some(terminal) = self.terminal() else {
             return Err("The integrated terminal is not running in lighted.".to_string());
         };
         let lines = terminal.recent_lines(count);

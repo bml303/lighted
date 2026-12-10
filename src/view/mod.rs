@@ -364,6 +364,8 @@ impl WindowState {
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
         let completion_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
+        let terminal_tab_buffer =
+            Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_FONT * 1.3));
         let terminal_buffer = Buffer::new(
             &mut font_system,
             Metrics::new(DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE * 1.25),
@@ -418,7 +420,7 @@ impl WindowState {
             sidebar_focused: false,
             sidebar_selected: 0,
             ui_scale: 1.0,
-            terminal: terminal::TerminalView::new(terminal_buffer),
+            terminal: terminal::TerminalView::new(terminal_buffer, terminal_tab_buffer),
             word_wrap: true,
             sticky_scroll: true,
             sidebar_changes: false,

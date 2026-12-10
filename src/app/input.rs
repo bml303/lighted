@@ -328,11 +328,16 @@ impl Application {
 
         // The terminal panel: a press on its top edge starts resizing it,
         // a click inside gives it the keyboard.
+        if let Some(s) = self.window_state.as_mut()
+            && s.on_terminal_edge(mx, my)
+        {
+            s.terminal.resizing = true;
+            return;
+        }
+        if self.click_terminal_tabs(mx, my) {
+            return;
+        }
         if let Some(s) = self.window_state.as_mut() {
-            if s.on_terminal_edge(mx, my) {
-                s.terminal.resizing = true;
-                return;
-            }
             let inside = s.in_terminal(mx, my);
             if s.terminal.focused != inside {
                 s.terminal.focused = inside;
@@ -691,6 +696,9 @@ impl Application {
             Command::RejectChange => self.decide_active_proposal(false),
             Command::AnswerAgent => self.open_question(),
             Command::SendToAgent => self.send_to_agent_prompt(),
+            Command::NewTerminal => self.new_terminal(),
+            Command::NextTerminal => self.cycle_terminal(1),
+            Command::PrevTerminal => self.cycle_terminal(-1),
         }
     }
 }
