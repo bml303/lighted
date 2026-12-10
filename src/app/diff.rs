@@ -55,6 +55,7 @@ fn fill(editor: &mut Editor, path: &Path, lines: &[DiffLine]) {
     editor.diff = Some(DiffOf {
         path: path.to_path_buf(),
         rows,
+        proposal: None,
     });
 }
 
@@ -82,10 +83,12 @@ impl Application {
     /// Show the changes of the file at `path` (absolute) in a tab: the one
     /// it already has, or a new one.
     pub(crate) fn show_diff(&mut self, path: PathBuf) {
-        let open = self
-            .editors
-            .iter()
-            .position(|editor| editor.diff.as_ref().is_some_and(|diff| diff.path == path));
+        let open = self.editors.iter().position(|editor| {
+            editor
+                .diff
+                .as_ref()
+                .is_some_and(|diff| diff.path == path && diff.proposal.is_none())
+        });
         if let Some(doc) = open {
             self.refresh_diffs();
             self.activate_doc(doc);
@@ -114,7 +117,13 @@ impl Application {
     /// (after a save, a commit, a change on disk).
     pub(crate) fn refresh_diffs(&mut self) {
         for doc in 0..self.editors.len() {
-            let Some(path) = self.editors[doc].diff.as_ref().map(|d| d.path.clone()) else {
+            // (A proposed change is not about the last commit.)
+            let Some(path) = self.editors[doc]
+                .diff
+                .as_ref()
+                .filter(|d| d.proposal.is_none())
+                .map(|d| d.path.clone())
+            else {
                 continue;
             };
             // Nothing left to show: an empty diff.

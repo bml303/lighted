@@ -4,6 +4,7 @@ use glyphon::{Attrs, Cursor, Family, Resolution, Shaping, TextArea, TextBounds};
 
 use crate::editor::{Editor, PADDING};
 use crate::view::WindowState;
+use crate::view::bars::BarButton;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
     STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabHit,
@@ -255,11 +256,42 @@ impl WindowState {
         if !self.status_message.is_empty() {
             areas.push(TextArea {
                 buffer: &self.status_buffer,
-                left: PADDING,
+                left: self.status_text_left(),
                 top: self.height() - STATUS_BAR_HEIGHT + 4.0,
                 scale: 1.0,
                 bounds,
                 default_color: fg,
+                custom_glyphs: &[],
+            });
+        }
+
+        // The buttons at the status bar's ends: bright while what they
+        // show is showing.
+        for (index, left, top, on) in self.button_places() {
+            let color = if on { fg } else { rgb(self.theme.hint) };
+            areas.push(TextArea {
+                buffer: &self.bar_labels.buttons[index].buffer,
+                left,
+                top,
+                scale: 1.0,
+                bounds,
+                default_color: color,
+                custom_glyphs: &[],
+            });
+        }
+
+        // The version, at the menu bar's right end (unless the window is
+        // too narrow for it beside the menus).
+        let (version_left, version_top) = self.version_origin();
+        let menus_end = self.menu_hit_rects.last().map_or(0.0, |r| r.x + r.w);
+        if version_left > menus_end + PADDING {
+            areas.push(TextArea {
+                buffer: &self.bar_labels.version.buffer,
+                left: version_left,
+                top: version_top,
+                scale: 1.0,
+                bounds,
+                default_color: rgb(self.theme.hint),
                 custom_glyphs: &[],
             });
         }
@@ -632,6 +664,17 @@ impl WindowState {
             bar,
         );
         push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, line_h, line);
+        // The drawn buttons, bright while what they show is showing.
+        for button in [BarButton::Files, BarButton::Changes] {
+            let color = if self.button_on(button) {
+                rgba(self.theme.foreground)
+            } else {
+                rgba(self.theme.hint)
+            };
+            for (x, y, w, h) in self.icon(button) {
+                push_rect(&mut vertices, x, y, w, h, color);
+            }
+        }
 
         // Everything above is drawn *behind* the text; everything below is
         // drawn *in front of* it (and, for the dropdown, above the text but
@@ -1047,6 +1090,10 @@ impl WindowState {
             .notice
             .clone()
             .or_else(|| self.find_status(editor))
+            .or_else(|| {
+                let review = editor.diff.as_ref()?.proposal.is_some();
+                self.review_status.clone().filter(|_| review)
+            })
             .unwrap_or_else(|| {
                 editor
                     .diagnostics

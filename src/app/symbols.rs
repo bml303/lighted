@@ -107,7 +107,7 @@ impl Application {
     }
 
     /// The open document that is the file `path`, if there is one.
-    fn editor_of(&self, path: &Path) -> Option<usize> {
+    pub(super) fn editor_of(&self, path: &Path) -> Option<usize> {
         let canonical = std::fs::canonicalize(path).ok();
         self.editors.iter().position(|editor| {
             editor.source.as_deref().is_some_and(|source| {

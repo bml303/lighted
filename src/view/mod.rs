@@ -3,6 +3,7 @@
 //! across this module's files by concern; this file holds the struct, its
 //! construction, and the document-text plumbing (sync, re-flow, key motions).
 
+pub(crate) mod bars;
 pub(crate) mod completion;
 pub(crate) mod doc;
 pub(crate) mod folds;
@@ -115,6 +116,12 @@ pub(crate) struct WindowState {
     pub(crate) branch: String,
     pub(crate) branch_buffer: Buffer,
     pub(crate) branch_width: f32,
+    /// The version in the menu bar and the status bar's buttons (see
+    /// `view::bars`).
+    pub(crate) bar_labels: bars::BarLabels,
+    /// What the status bar says while a review tab is active (see
+    /// `app::review`).
+    pub(crate) review_status: Option<String>,
     /// The repository's `.git` directory, watched for commits, staging
     /// and branch switches done elsewhere.
     pub(crate) git_dir: Option<std::path::PathBuf>,
@@ -309,6 +316,8 @@ impl WindowState {
             Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0),
         );
 
+        let bar_labels = bars::BarLabels::new(&mut font_system);
+
         // --- main menu bar (Phase 4b) ---------------------------------------
         // One shaped buffer per title; menus are static, so this is built once.
         let menu_metrics = Metrics::new(MENU_FONT, MENU_FONT * 1.5);
@@ -407,6 +416,8 @@ impl WindowState {
             branch: String::new(),
             branch_buffer,
             branch_width: 0.0,
+            bar_labels,
+            review_status: None,
             git_dir: None,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,

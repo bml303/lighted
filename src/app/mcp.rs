@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::app::Application;
 use crate::app::language::server_key;
+use crate::app::review::ProposedFile;
 use crate::lsp;
 use crate::mcp::position::{byte_to_char, char_to_byte, char_to_utf16, utf16_to_char};
 use crate::mcp::socket::{Reply, Request};
@@ -130,6 +131,17 @@ impl Application {
             let cwd = cwd.as_deref();
             // The language-server tools ask, and are answered once the
             // server is (see `mcp_response`); the others answer at once.
+            // Waiting for the user's decision is answered when it comes.
+            if tool == "proposal_status" {
+                match arguments["id"].as_u64() {
+                    Some(id) => {
+                        let wait = arguments["wait_seconds"].as_u64().unwrap_or(0);
+                        self.proposal_status(id, Duration::from_secs(wait), reply);
+                    }
+                    None => reply.send(Err("`id` must be a number".to_string())),
+                }
+                continue;
+            }
             let asked = match tool.as_str() {
                 "hover" => self.mcp_ask_at(Question::Hover, &arguments, cwd),
                 "definition" => self.mcp_ask_at(Question::Definition, &arguments, cwd),
@@ -144,6 +156,7 @@ impl Application {
                         "diagnostics" => self.mcp_diagnostics(&arguments, cwd),
                         "terminal_output" => self.mcp_terminal_output(&arguments),
                         "show_in_editor" => self.mcp_show(&arguments, cwd),
+                        "propose_change" => self.mcp_propose(&arguments, cwd),
                         other => Err(format!("unknown tool: {other}")),
                     });
                     continue;
@@ -225,6 +238,9 @@ impl Application {
                 }
                 if editor.preview.is_some() {
                     entry["kind"] = json!("preview");
+                } else if let Some(id) = editor.diff.as_ref().and_then(|d| d.proposal) {
+                    entry["kind"] = json!("proposed change");
+                    entry["proposal"] = json!(id);
                 } else if editor.diff.is_some() {
                     entry["kind"] = json!("diff");
                 }
@@ -238,6 +254,10 @@ impl Application {
             return state_json;
         };
         state_json["project_root"] = json!(state.sidebar_root);
+        let proposals = self.pending_proposals();
+        if proposals.as_array().is_some_and(|list| !list.is_empty()) {
+            state_json["proposals_waiting"] = proposals;
+        }
 
         // The active document, with the cursor and what is in view.
         let doc = state.active_doc();
@@ -467,6 +487,55 @@ impl Application {
         };
         self.select_span_in_active(start, finish);
         Ok(Value::String(format!("Showing {shown}.")))
+    }
+
+    /// `propose_change`: show the edits for the user to review.
+    fn mcp_propose(&mut self, arguments: &Value, cwd: Option<&Path>) -> Result<Value, String> {
+        let summary = arguments["summary"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let Some(list) = arguments["edits"].as_array().filter(|l| !l.is_empty()) else {
+            return Err("`edits` must list at least one edit".to_string());
+        };
+        let mut files: Vec<ProposedFile> = Vec::new();
+        for (n, edit) in list.iter().enumerate() {
+            let text = |name: &str| {
+                edit[name]
+                    .as_str()
+                    .map(String::from)
+                    .ok_or_else(|| format!("edit {}: `{name}` is required", n + 1))
+            };
+            let given = text("path")?;
+            let (old, new) = (text("old_text")?, text("new_text")?);
+            let path = match self.mcp_target(&given, cwd) {
+                Target::Document(doc) => absolute_source(&self.editors[doc])
+                    .ok_or_else(|| format!("{given} is untitled: changes are proposed to files"))?,
+                Target::File(path) if path.is_dir() => {
+                    return Err(format!("{given} is a folder"));
+                }
+                Target::File(path) => std::path::absolute(&path).unwrap_or(path),
+            };
+            match files.iter_mut().find(|f| f.path == path) {
+                Some(file) => file.edits.push((old, new)),
+                None => files.push(ProposedFile {
+                    path,
+                    edits: vec![(old, new)],
+                }),
+            }
+        }
+        let count = files.len();
+        let id = self.propose(summary, files)?;
+        let files = if count == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{count} files")
+        };
+        Ok(Value::String(format!(
+            "Proposal {id} ({files}) is shown to the user. Call proposal_status with id {id} \
+             (and wait_seconds) to learn whether they accept it."
+        )))
     }
 
     fn mcp_terminal_output(&mut self, arguments: &Value) -> Result<Value, String> {

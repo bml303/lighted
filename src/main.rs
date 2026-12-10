@@ -42,6 +42,7 @@ mod find;
 mod git;
 mod highlight;
 mod language;
+mod linediff;
 mod lsp;
 mod markdown;
 mod mcp;

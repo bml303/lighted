@@ -149,9 +149,26 @@ impl Application {
             .is_some_and(|s| self.editors[s.active_doc()].read_only);
         if read_only {
             use KeyCode::*;
-            // Enter in a diff goes to that line of the file.
-            if matches!(key_code, Enter | NumpadEnter) && self.diff_goto_file() {
+            // Escape in a review tab rejects the proposed change.
+            if key_code == Escape
+                && self.window_state.as_ref().is_some_and(|s| {
+                    let diff = self.editors[s.active_doc()].diff.as_ref();
+                    diff.is_some_and(|d| d.proposal.is_some())
+                })
+            {
+                self.decide_active_proposal(false);
                 return;
+            }
+            // Enter in a diff goes to that line of the file; in a review
+            // tab it would leave the proposal, so it says how to decide.
+            if matches!(key_code, Enter | NumpadEnter) {
+                if let Some(line) = self.proposal_status_line() {
+                    self.notify(line);
+                    return;
+                }
+                if self.diff_goto_file() {
+                    return;
+                }
             }
             let moves = matches!(
                 key_code,
@@ -277,6 +294,12 @@ impl Application {
                     }
                 }
             }
+            return;
+        }
+
+        // A button in the status bar: show or hide what it is for.
+        if let Some(button) = self.window_state.as_ref().and_then(|s| s.button_at(mx, my)) {
+            self.press_bar_button(button);
             return;
         }
 
@@ -651,6 +674,8 @@ impl Application {
             Command::PrevChange => self.step_change(false),
             Command::RevertChange => self.revert_change(),
             Command::BlameLine => self.blame_line(),
+            Command::AcceptChange => self.decide_active_proposal(true),
+            Command::RejectChange => self.decide_active_proposal(false),
         }
     }
 }
