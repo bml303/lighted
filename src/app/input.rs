@@ -696,6 +696,7 @@ impl Application {
             Command::BlameLine => self.blame_line(),
             Command::AcceptChange => self.decide_active_proposal(true),
             Command::RejectChange => self.decide_active_proposal(false),
+            Command::RejectChangeWithReason => self.reject_with_reason_prompt(),
             Command::AnswerAgent => self.open_question(),
             Command::SendToAgent => self.send_to_agent_prompt(),
             Command::NewTerminal => self.new_terminal(),

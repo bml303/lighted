@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.2
+
+- **Alt+R** rejects an agent's proposed change with a reason you type, and the agent is told it ("the user rejected it: …"). Also in the Git menu and the palette.
+
 ## 0.7.1
 
 - Select text in the terminal: drag, double-click a word or a path, triple-click a row; **Ctrl+Shift+C** copies it.

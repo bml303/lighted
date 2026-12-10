@@ -100,6 +100,7 @@ pub(crate) enum Command {
     BlameLine,
     AcceptChange,
     RejectChange,
+    RejectChangeWithReason,
     AnswerAgent,
     SendToAgent,
 }
@@ -190,6 +191,7 @@ impl Command {
         Command::BlameLine,
         Command::AcceptChange,
         Command::RejectChange,
+        Command::RejectChangeWithReason,
         Command::AnswerAgent,
         Command::SendToAgent,
     ];
@@ -299,6 +301,7 @@ impl Command {
             Command::BlameLine => "Blame Line",
             Command::AcceptChange => "Accept Proposed Change",
             Command::RejectChange => "Reject Proposed Change",
+            Command::RejectChangeWithReason => "Reject Proposed Change with a Reason…",
             Command::AnswerAgent => "Answer the Agent's Question",
             Command::SendToAgent => "Send Selection to Agent…",
         }
@@ -560,6 +563,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("alt-b", Command::BlameLine),
     ("alt-enter", Command::AcceptChange),
     ("alt-a", Command::AnswerAgent),
+    ("alt-r", Command::RejectChangeWithReason),
     ("alt-s", Command::SendToAgent),
 ];
 
