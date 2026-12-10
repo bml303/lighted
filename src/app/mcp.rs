@@ -14,8 +14,10 @@ use crate::app::Application;
 use crate::app::language::server_key;
 use crate::app::review::ProposedFile;
 use crate::lsp;
-use crate::mcp::position::{byte_to_char, char_to_byte, char_to_utf16, utf16_to_char};
+use crate::mcp::position::{byte_to_char, char_to_byte, utf16_to_char};
 use crate::mcp::socket::{Reply, Request};
+
+pub(super) mod refactor;
 
 /// The most selected text given, in characters.
 const MAX_SELECTION: usize = 20_000;
@@ -42,6 +44,22 @@ enum Question {
     /// The symbols of the document with this URI.
     DocumentSymbols(String),
     WorkspaceSymbols,
+    Signature,
+    /// What renaming would change, of the text at `version`.
+    Rename {
+        new_name: String,
+        version: refactor::Version,
+    },
+    /// How the document with this URI would be laid out.
+    Format {
+        uri: String,
+        name: String,
+        version: refactor::Version,
+    },
+    /// What the server offers to do.
+    Actions {
+        version: refactor::Version,
+    },
 }
 
 /// A language-server request made for a tool, waiting for its answer.
@@ -148,6 +166,10 @@ impl Application {
                 "references" => self.mcp_ask_at(Question::References, &arguments, cwd),
                 "document_symbols" => self.mcp_ask_symbols(&arguments, cwd),
                 "workspace_symbols" => self.mcp_ask_workspace(&arguments, cwd),
+                "signature_help" => self.mcp_ask_at(Question::Signature, &arguments, cwd),
+                "rename_symbol" => self.mcp_ask_rename(&arguments, cwd),
+                "format_document" => self.mcp_ask_format(&arguments, cwd),
+                "code_actions" => self.mcp_ask_actions(&arguments, cwd),
                 _ => {
                     reply.send(match tool.as_str() {
                         "describe" => Ok(self.mcp_describe()),
@@ -157,6 +179,7 @@ impl Application {
                         "terminal_output" => self.mcp_terminal_output(&arguments),
                         "show_in_editor" => self.mcp_show(&arguments, cwd),
                         "propose_change" => self.mcp_propose(&arguments, cwd),
+                        "apply_code_action" => self.mcp_apply_action(&arguments),
                         other => Err(format!("unknown tool: {other}")),
                     });
                     continue;
@@ -527,15 +550,7 @@ impl Application {
         }
         let count = files.len();
         let id = self.propose(summary, files)?;
-        let files = if count == 1 {
-            "1 file".to_string()
-        } else {
-            format!("{count} files")
-        };
-        Ok(Value::String(format!(
-            "Proposal {id} ({files}) is shown to the user. Call proposal_status with id {id} \
-             (and wait_seconds) to learn whether they accept it."
-        )))
+        Ok(refactor::shown(id, count))
     }
 
     fn mcp_terminal_output(&mut self, arguments: &Value) -> Result<Value, String> {
@@ -770,35 +785,6 @@ impl Application {
         Ok((key, lsp::path_to_uri(&path)))
     }
 
-    /// Ask the server about the place `arguments` give.
-    fn mcp_ask_at(&mut self, question: Question, arguments: &Value, cwd: Option<&Path>) -> Asked {
-        let given = string_argument(arguments, "path")?;
-        let line = line_argument(arguments, "line")?;
-        let column = line_argument(arguments, "column")?;
-        let target = self.mcp_target(given, cwd);
-        let (server, uri) = self.mcp_server_for(&target, given)?;
-        let text = match &target {
-            Target::Document(doc) => self.editors[*doc].lines().get(line).cloned(),
-            Target::File(path) => disk_lines(path)
-                .ok_or_else(|| format!("cannot read {given}"))?
-                .get(line)
-                .cloned(),
-        };
-        let text = text.ok_or_else(|| format!("{given} has no line {}", line + 1))?;
-        let character = char_to_utf16(&text, column);
-        let client = self
-            .lsp_clients
-            .get_mut(&server)
-            .ok_or("the language server has stopped")?;
-        let id = match question {
-            Question::Hover => client.hover(&uri, line, character),
-            Question::Definition => client.definition(&uri, line, character),
-            _ => client.references(&uri, line, character),
-        }
-        .ok_or("the language server cannot be reached")?;
-        Ok((server, id, question))
-    }
-
     fn mcp_ask_symbols(&mut self, arguments: &Value, cwd: Option<&Path>) -> Asked {
         let given = string_argument(arguments, "path")?;
         let target = self.mcp_target(given, cwd);
@@ -872,7 +858,9 @@ impl Application {
                 "the language server says: {}",
                 error["message"].as_str().unwrap_or("(no reason given)")
             )),
-            None => Ok(self.mcp_answer(&pending.question, &message["result"])),
+            None => self
+                .mcp_refactor_answer(&pending.question, server, &message["result"])
+                .unwrap_or_else(|| Ok(self.mcp_answer(&pending.question, &message["result"]))),
         };
         pending.reply.send(answer);
         true
@@ -903,6 +891,23 @@ impl Application {
                     answer["cut_off_at"] = json!(MAX_ITEMS);
                 }
                 answer
+            }
+            Question::Signature => match lsp::parse_signature_help(result) {
+                Some(signature) => {
+                    let mut answer = json!({ "signature": signature.label });
+                    if let Some(range) = signature.parameter.clone() {
+                        answer["parameter"] = json!(signature.label.get(range));
+                    }
+                    if let Some(documentation) = signature.documentation {
+                        answer["documentation"] = json!(documentation);
+                    }
+                    answer
+                }
+                None => Value::String("That place is in no call the server knows of.".into()),
+            },
+            // (Answered by `mcp_refactor_answer`.)
+            Question::Rename { .. } | Question::Format { .. } | Question::Actions { .. } => {
+                Value::Null
             }
             Question::DocumentSymbols(_) | Question::WorkspaceSymbols => {
                 let uri = match question {

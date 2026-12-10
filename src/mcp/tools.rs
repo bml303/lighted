@@ -25,11 +25,15 @@ wait for it.
 - For where something is defined or used, its type, or the current errors, \
 the language-server tools (definition, references, hover, diagnostics, \
 symbols) are more accurate than searching the text, and need no build.
+- To rename a symbol, format a file or apply a fix the server offers \
+(code_actions), use rename_symbol, format_document and apply_code_action: \
+the server works out the change, and the user reviews it like a \
+propose_change.
 - When the user mentions an error they just saw or a command they ran, \
 terminal_output shows the editor's integrated terminal.
 - show_in_editor opens a file at a place, or selects a range, for the user \
 to see. Use it when they ask to be shown something; it moves their view. \
-Apart from it and propose_change, the tools change nothing.
+Apart from it and the tools that propose changes, the tools change nothing.
 
 Lines and columns are 1-based; columns count characters. Positions refer to \
 the text as the editor holds it, which can differ from the disk when a file \
@@ -106,7 +110,7 @@ pub(crate) fn list() -> Vec<Value> {
                 },
                 "required": ["summary", "edits"],
             },
-            "annotations": proposes,
+            "annotations": proposes.clone(),
         }),
         tool(
             "proposal_status",
@@ -245,6 +249,81 @@ pub(crate) fn list() -> Vec<Value> {
                 "required": ["query"],
             }),
         ),
+        tool(
+            "signature_help",
+            "Signature of a call",
+            "The signature of the function whose call a place is in the arguments \
+             of, the parameter there, and what the server says about the function.",
+            at_position(),
+        ),
+        json!({
+            "name": "rename_symbol",
+            "title": "Rename a symbol",
+            "description": "Rename the symbol at a place everywhere it is used, as the \
+                language server would, and show the change to the user for review, like \
+                propose_change (proposal_status gives their decision). Nothing changes \
+                until they accept it. More reliable than editing each use.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file: absolute, or relative to the current directory." },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line of the symbol (any use of it)." },
+                    "column": { "type": "integer", "minimum": 1, "description": "1-based column, in characters, within its name." },
+                    "new_name": { "type": "string", "description": "The new name." },
+                },
+                "required": ["path", "line", "column", "new_name"],
+            },
+            "annotations": proposes.clone(),
+        }),
+        json!({
+            "name": "format_document",
+            "title": "Format a document",
+            "description": "Lay a file out as its language server formats it (for Rust, \
+                rustfmt), shown to the user for review like propose_change. Says so if \
+                it is formatted already.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file: absolute, or relative to the current directory." },
+                },
+                "required": ["path"],
+            },
+            "annotations": proposes.clone(),
+        }),
+        tool(
+            "code_actions",
+            "Code actions offered",
+            "The fixes and rewrites the language server offers at a place or for a \
+             range (quick fixes for the problems reported there, refactorings), by \
+             number. apply_code_action shows one to the user for review.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file: absolute, or relative to the current directory." },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line." },
+                    "column": { "type": "integer", "minimum": 1, "description": "1-based column, in characters." },
+                    "end_line": { "type": "integer", "minimum": 1, "description": "For a range: its last line (1-based)." },
+                    "end_column": { "type": "integer", "minimum": 1, "description": "For a range: the column just after it ends. Default: 1." },
+                },
+                "required": ["path", "line", "column"],
+            }),
+        ),
+        json!({
+            "name": "apply_code_action",
+            "title": "Apply a code action",
+            "description": "Show the change of one of the actions code_actions listed last \
+                to the user for review, like propose_change. Only actions whose change \
+                the server describes can be shown; the others the user applies in the \
+                editor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "number": { "type": "integer", "minimum": 1, "description": "The action's number, as code_actions gave it." },
+                },
+                "required": ["number"],
+            },
+            "annotations": proposes,
+        }),
     ]
 }
 

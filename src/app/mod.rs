@@ -149,6 +149,9 @@ pub(crate) struct Application {
     proposals: Vec<review::Proposal>,
     waiters: Vec<review::Waiter>,
     next_proposal: u64,
+    /// The code actions a server offered an agent last (see
+    /// `app::mcp::refactor`).
+    mcp_actions: Option<mcp::refactor::OfferedActions>,
 
     /// System clipboard handle, created on first use and then kept alive:
     /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
@@ -269,6 +272,7 @@ impl Application {
             proposals: Vec::new(),
             waiters: Vec::new(),
             next_proposal: 0,
+            mcp_actions: None,
             clipboard: None,
             dialog_tx,
             dialog_rx,
