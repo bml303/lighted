@@ -658,6 +658,9 @@ impl WindowState {
             for ((rx, ry, rw, rh), color) in self.terminal_backgrounds() {
                 push_rect(&mut vertices, rx, ry, rw, rh, rgba(color));
             }
+            for (rx, ry, rw, rh) in self.terminal_selection_rects() {
+                push_rect(&mut vertices, rx, ry, rw, rh, [0.23, 0.38, 0.7, 0.6]);
+            }
             if let Some((rx, ry, rw, rh)) = self.terminal_cursor() {
                 let mut color = rgba(self.theme.foreground);
                 color[3] = if self.terminal.focused { 0.55 } else { 0.2 };

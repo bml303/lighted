@@ -131,6 +131,23 @@ fn describe(state: &Value, cwd: &Path) -> String {
             }
         }
     }
+    let terminal = &state["terminal_selection"];
+    if let Some(text) = terminal["text"].as_str() {
+        let count = text.chars().count();
+        let shown: String = text.chars().take(MAX_SELECTION).collect();
+        lines.push(format!(
+            "- Selected in the terminal (the {} tab):",
+            terminal["terminal"].as_str().unwrap_or("terminal")
+        ));
+        lines.push("```".to_string());
+        lines.push(shown.trim_end_matches('\n').to_string());
+        lines.push("```".to_string());
+        if count > MAX_SELECTION {
+            lines.push(format!(
+                "  (the selection has {count} characters; editor_state gives it whole)"
+            ));
+        }
+    }
     // Text documents only: review and diff tabs have a `kind`.
     let documents: Vec<&Value> = state["documents"]
         .as_array()
@@ -254,6 +271,16 @@ add
         assert!(!text.contains(&"x".repeat(MAX_SELECTION + 1)));
         // No active document, nothing open: nothing to say.
         assert_eq!(describe(&json!({ "documents": [] }), Path::new("/p")), "");
+        // A selection in the terminal is told, too.
+        let terminal = json!({
+            "documents": [],
+            "terminal_selection": { "terminal": "fish", "text": "error[E0308]: mismatched types" },
+        });
+        assert_eq!(
+            describe(&terminal, Path::new("/p")),
+            "What the user has open in lighted, their editor, right now:\n\
+             - Selected in the terminal (the fish tab):\n```\nerror[E0308]: mismatched types\n```"
+        );
         // Nor an empty new document.
         let blank = json!({
             "active": { "title": "untitled", "unsaved_changes": false, "cursor": { "line": 1, "column": 1 } },

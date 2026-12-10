@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.1
+
+- Select text in the terminal: drag, double-click a word or a path, triple-click a row; **Ctrl+Shift+C** copies it.
+- An agent learns what is selected in the terminal: `editor_state` and `lighted --context` (the prompt hook) include it, and Alt+S from the terminal sends it instead of the document's selection.
+
 ## 0.7.0
 
 - The terminal panel has tabs: one per terminal, named after the program running in it. **Ctrl+Shift+`** or `+` opens another, **Alt+PageDown** / **Alt+PageUp** or a click switches, `×` closes one.

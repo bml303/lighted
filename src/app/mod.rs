@@ -556,7 +556,10 @@ impl winit::application::ApplicationHandler for Application {
                     } else {
                         winit::window::CursorIcon::Default
                     });
-                    if dragging {
+                    if state.terminal.selecting {
+                        let cell = state.terminal_cell_at(x, y);
+                        self.terminal_drag(cell);
+                    } else if dragging {
                         state.scrollbar_drag_to(y, &self.editors);
                         state.window.request_redraw();
                     } else if state.selecting {
@@ -621,6 +624,7 @@ impl winit::application::ApplicationHandler for Application {
                     state.selecting = false;
                     state.sidebar_resizing = false;
                     state.terminal.resizing = false;
+                    state.terminal.selecting = false;
                 }
             }
 

@@ -156,6 +156,9 @@ impl Application {
         if index >= self.terminals.len() {
             return;
         }
+        if index != self.active_terminal {
+            self.clear_terminal_selection();
+        }
         self.active_terminal = index;
         self.terminals[index].marked = false;
         self.sync_terminal_size();
@@ -299,6 +302,24 @@ impl Application {
         if command.is_some_and(|c| PASS_THROUGH.contains(&c)) {
             return false;
         }
+        // Ctrl+Shift+C copies, as in other terminals.
+        let is = |s: &str| matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case(s));
+        if ctrl && shift && is("c") {
+            self.copy_terminal_selection();
+            return true;
+        }
+        // Any other key (but a modifier alone) changes what is selected.
+        if !matches!(
+            event.logical_key,
+            winit::keyboard::Key::Named(
+                winit::keyboard::NamedKey::Shift
+                    | winit::keyboard::NamedKey::Control
+                    | winit::keyboard::NamedKey::Alt
+                    | winit::keyboard::NamedKey::Super
+            )
+        ) {
+            self.clear_terminal_selection();
+        }
         // Ctrl+Shift+V pastes, as in other terminals.
         let pastes = ctrl
             && shift
@@ -326,14 +347,131 @@ impl Application {
         true
     }
 
+    /// A press in the terminal's screen at `cell`: one click starts a
+    /// selection there (dragging extends it), two select the word, three
+    /// the row.
+    pub(crate) fn terminal_press(&mut self, cell: (u16, u16), clicks: u16) {
+        let row_text = match self.terminal() {
+            Some(terminal) => {
+                let (_, cols) = terminal.size();
+                terminal.screen().contents_between(cell.0, 0, cell.0, cols)
+            }
+            None => return,
+        };
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let (row, col) = cell;
+        state.terminal.selection = match clicks {
+            1 => None,
+            2 => word_at(&row_text, col).map(|(from, to)| ((row, from), (row, to))),
+            _ => {
+                let end = row_text.trim_end().chars().count().max(1) as u16 - 1;
+                Some(((row, 0), (row, end)))
+            }
+        };
+        // (A single click selects once the mouse moves.)
+        state.terminal.selecting = true;
+        state.terminal.press = cell;
+        state.window.request_redraw();
+    }
+
+    /// The mouse moved to `cell` with the button down: the selection now
+    /// reaches it.
+    pub(crate) fn terminal_drag(&mut self, cell: (u16, u16)) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let anchor = match state.terminal.selection {
+            Some((anchor, _)) => anchor,
+            None if cell != state.terminal.press => state.terminal.press,
+            None => return,
+        };
+        state.terminal.selection = Some((anchor, cell));
+        state.window.request_redraw();
+    }
+
+    /// Ctrl+Shift+C: copy the selected text. True if there was some.
+    fn copy_terminal_selection(&mut self) -> bool {
+        let Some((_, text)) = self.terminal_selection() else {
+            return false;
+        };
+        if let Some(clipboard) = self.clipboard() {
+            let _ = clipboard.set_text(text);
+        }
+        self.notify("Copied".to_string());
+        true
+    }
+
+    /// The text selected in the terminal showing, if any, with the name
+    /// of its tab.
+    pub(crate) fn terminal_selection(&self) -> Option<(String, String)> {
+        let ((r0, c0), (r1, c1)) = self.window_state.as_ref()?.terminal_selected()?;
+        let terminal = self.terminals.get(self.active_terminal)?;
+        let text = terminal.screen().contents_between(r0, c0, r1, c1 + 1);
+        // (Rows end in the spaces that fill them; nobody wants those.)
+        let text: Vec<&str> = text.split('\n').map(str::trim_end).collect();
+        let text = text.join("\n");
+        let text = text.trim_matches('\n');
+        (!text.trim().is_empty()).then(|| (terminal.program(), text.to_string()))
+    }
+
+    /// Forget the selection (the text under it is about to change).
+    pub(crate) fn clear_terminal_selection(&mut self) {
+        if let Some(state) = self.window_state.as_mut()
+            && state.terminal.selection.take().is_some()
+        {
+            state.window.request_redraw();
+        }
+    }
+
     /// The wheel over the panel scrolls back through earlier output (or
     /// is passed on, see `Terminal::wheel`).
     pub(crate) fn scroll_terminal(&mut self, rows: i32, cell: (u16, u16)) {
+        if rows != 0 {
+            self.clear_terminal_selection();
+        }
         if rows != 0
             && let Some(terminal) = self.terminal()
         {
             terminal.wheel(rows, cell);
             self.refresh_terminal();
         }
+    }
+}
+
+/// The word around column `col` of `row` (a row's text): letters, digits
+/// and the characters of paths and addresses. Its first and last column.
+fn word_at(row: &str, col: u16) -> Option<(u16, u16)> {
+    let chars: Vec<char> = row.chars().collect();
+    let col = usize::from(col);
+    let word = |c: &char| c.is_alphanumeric() || "_-./~:@+%=#?&".contains(*c);
+    if !chars.get(col).is_some_and(word) {
+        return None;
+    }
+    let from = chars[..col]
+        .iter()
+        .rposition(|c| !word(c))
+        .map_or(0, |i| i + 1);
+    let to = chars[col..]
+        .iter()
+        .position(|c| !word(c))
+        .map_or(chars.len(), |i| col + i)
+        - 1;
+    Some((from as u16, to as u16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_double_click_selects_a_word_or_a_path() {
+        let row = "error: see src/app/run.rs:42 now";
+        assert_eq!(word_at(row, 2), Some((0, 5)));
+        assert_eq!(word_at(row, 15), Some((11, 27)));
+        assert_eq!(word_at(row, 6), None);
+        assert_eq!(word_at(row, 31), Some((29, 31)));
+        assert_eq!(word_at(row, 40), None);
     }
 }
