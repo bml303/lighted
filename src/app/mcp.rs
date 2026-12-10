@@ -22,6 +22,10 @@ const MAX_SELECTION: usize = 20_000;
 const MAX_LINES: usize = 5_000;
 /// The most lines of the terminal given at once.
 const MAX_TERMINAL_LINES: usize = 2_000;
+/// The most files read from disk for one answer, and the largest. (Of
+/// the others no line is quoted, and columns are as the server counts.)
+const MAX_FILE_READS: usize = 100;
+const MAX_FILE_SIZE: u64 = 4 << 20;
 /// The most places, symbols or problems given in one answer.
 const MAX_ITEMS: usize = 500;
 /// After this, a server's answer is no longer waited for (the bridge has
@@ -51,6 +55,13 @@ pub(crate) struct Pending {
 /// A request made to a language server for a tool: the server, the
 /// request's id and what it asked; or why none could be made.
 type Asked = Result<(String, i64, Question), String>;
+
+/// The lines of the files an answer names: the open documents' (by URI,
+/// as indices into `Application::editors`), and those read from disk.
+struct LineSource {
+    open: HashMap<String, usize>,
+    disk: HashMap<String, Option<Vec<String>>>,
+}
 
 /// What a `path` argument names.
 enum Target {
@@ -154,11 +165,24 @@ impl Application {
     /// For the bridge to choose an instance by: the folder in the file
     /// tree and the files open.
     fn mcp_describe(&self) -> Value {
-        let documents: Vec<PathBuf> = self.editors.iter().filter_map(absolute_source).collect();
+        // (With links resolved, as the bridge resolves the agent's
+        // directory: a project reached through a link is still found.)
+        let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let documents: Vec<PathBuf> = self
+            .editors
+            .iter()
+            .filter_map(absolute_source)
+            .map(|path| resolved(&path))
+            .collect();
+        let root = self
+            .window_state
+            .as_ref()
+            .and_then(|s| s.sidebar_root.as_deref())
+            .map(resolved);
         json!({
             "pid": std::process::id(),
             "version": env!("CARGO_PKG_VERSION"),
-            "root": self.window_state.as_ref().and_then(|s| s.sidebar_root.as_ref()),
+            "root": root,
             "documents": documents,
         })
     }
@@ -338,15 +362,18 @@ impl Application {
             Some(_) => line_argument(arguments, "start_line")?,
             None => 0,
         };
-        let last = match arguments.get("end_line") {
-            Some(_) => line_argument(arguments, "end_line")?.min(lines.len() - 1),
-            None => lines.len() - 1,
-        };
-        if first > last {
+        if first >= lines.len() {
             return Err(format!(
                 "start_line is past the end (the document has {} lines)",
                 lines.len()
             ));
+        }
+        let last = match arguments.get("end_line") {
+            Some(_) => line_argument(arguments, "end_line")?.min(lines.len() - 1),
+            None => lines.len() - 1,
+        };
+        if last < first {
+            return Err("end_line is before start_line".to_string());
         }
         let last = last.min(first + MAX_LINES - 1);
         let name =
@@ -387,6 +414,9 @@ impl Application {
                     None => None,
                 },
             )),
+            None if arguments.get("end_column").is_some() => {
+                return Err("end_column needs end_line".to_string());
+            }
             None => None,
         };
         let target = self.mcp_target(given, cwd);
@@ -417,6 +447,7 @@ impl Application {
         let name =
             absolute_source(editor).map_or_else(|| editor.title(), |p| p.display().to_string());
         let shown = if finish == start {
+            let column = byte_to_char(&lines[start.line], start.index);
             format!("{name}:{}:{}", start.line + 1, column + 1)
         } else {
             format!(
@@ -452,26 +483,40 @@ impl Application {
         Ok(Value::String(text))
     }
 
-    /// The lines of what `uri` names: the editor's, if it is open, or
-    /// else the file's (kept in `cache`).
-    fn lines_for_uri<'a>(
-        &'a self,
-        uri: &str,
-        cache: &'a mut HashMap<String, Option<Vec<String>>>,
-    ) -> Option<&'a [String]> {
-        let open = self.editors.iter().enumerate().find(|(doc, editor)| {
-            self.is_text_document(*doc)
-                && editor
-                    .source
-                    .as_deref()
-                    .is_some_and(|source| lsp::path_to_uri(Path::new(source)) == uri)
-        });
-        if let Some((_, editor)) = open {
-            return Some(editor.lines());
+    /// Where to find the lines of the files an answer is about (see
+    /// `lines_for_uri`).
+    fn line_source(&self) -> LineSource {
+        let open = (0..self.editors.len())
+            .filter(|&doc| self.is_text_document(doc))
+            .filter_map(|doc| {
+                let source = self.editors[doc].source.as_deref()?;
+                Some((lsp::path_to_uri(Path::new(source)), doc))
+            })
+            .collect();
+        LineSource {
+            open,
+            disk: HashMap::new(),
         }
-        cache
+    }
+
+    /// The lines of what `uri` names: the editor's, if it is open, or
+    /// else the file's. Files are read on the event loop, so only so
+    /// many, and none too large; for the others there are no lines.
+    fn lines_for_uri<'a>(&'a self, uri: &str, source: &'a mut LineSource) -> Option<&'a [String]> {
+        if let Some(&doc) = source.open.get(uri) {
+            return Some(self.editors[doc].lines());
+        }
+        let reads = source.disk.len();
+        source
+            .disk
             .entry(uri.to_string())
-            .or_insert_with(|| disk_lines(&lsp::uri_to_path(uri)?))
+            .or_insert_with(|| {
+                let path = lsp::uri_to_path(uri)?;
+                let small = std::fs::metadata(&path).ok()?.len() <= MAX_FILE_SIZE;
+                (reads < MAX_FILE_READS && small)
+                    .then(|| disk_lines(&path))
+                    .flatten()
+            })
             .as_deref()
     }
 
@@ -482,12 +527,12 @@ impl Application {
         uri: &str,
         line: usize,
         character: usize,
-        cache: &mut HashMap<String, Option<Vec<String>>>,
+        source: &mut LineSource,
     ) -> Value {
         let path =
             lsp::uri_to_path(uri).map_or_else(|| uri.to_string(), |p| p.display().to_string());
         let text = self
-            .lines_for_uri(uri, cache)
+            .lines_for_uri(uri, source)
             .and_then(|lines| lines.get(line));
         let column = text.map_or(character, |text| utf16_to_char(text, character));
         let mut entry = json!({ "path": path });
@@ -527,7 +572,7 @@ impl Application {
             .filter(|uri| only.as_ref().is_none_or(|only| only == *uri))
             .collect();
         uris.sort();
-        let mut cache = HashMap::new();
+        let mut source = self.line_source();
         let mut files = Vec::new();
         let mut total = 0;
         let mut cut = false;
@@ -543,7 +588,7 @@ impl Application {
                 }
                 total += 1;
                 let (start, end) = {
-                    let lines = self.lines_for_uri(uri, &mut cache);
+                    let lines = self.lines_for_uri(uri, &mut source);
                     let column = |line: usize, character: usize| {
                         lines
                             .and_then(|lines| lines.get(line))
@@ -691,7 +736,11 @@ impl Application {
     }
 
     fn mcp_ask_workspace(&mut self, arguments: &Value, cwd: Option<&Path>) -> Asked {
-        let query = string_argument(arguments, "query")?.to_string();
+        // (An empty query is a fair one: some servers then list everything.)
+        let query = arguments["query"]
+            .as_str()
+            .ok_or("`query` is required")?
+            .to_string();
         let server = match arguments["path"].as_str().filter(|p| !p.is_empty()) {
             Some(given) => self.mcp_server_for(&self.mcp_target(given, cwd), given)?.0,
             // The active document's server, or else any.
@@ -715,6 +764,17 @@ impl Application {
             .workspace_symbols(&query)
             .ok_or("the language server cannot be reached")?;
         Ok((server, id, Question::WorkspaceSymbols))
+    }
+
+    /// The language servers are being stopped: what tools asked them will
+    /// not be answered. (New servers count their requests from 1 again,
+    /// so their answers could otherwise be taken for these.)
+    pub(crate) fn mcp_servers_stopped(&mut self) {
+        for pending in self.mcp_pending.drain(..) {
+            pending.reply.send(Err(
+                "the language server was stopped (the project was closed)".to_string(),
+            ));
+        }
     }
 
     /// If `message` answers a tool's request to `server`, pass the
@@ -742,7 +802,7 @@ impl Application {
 
     /// A server's `result` as the tool gives it.
     fn mcp_answer(&self, question: &Question, result: &Value) -> Value {
-        let mut cache = HashMap::new();
+        let mut source = self.line_source();
         match question {
             Question::Hover => match lsp::parse_hover(result) {
                 Some(hover) if !hover.markdown.trim().is_empty() => Value::String(hover.markdown),
@@ -758,7 +818,7 @@ impl Application {
                 let places: Vec<Value> = locations
                     .iter()
                     .take(MAX_ITEMS)
-                    .map(|l| self.mcp_location(&l.uri, l.line, l.character, &mut cache))
+                    .map(|l| self.mcp_location(&l.uri, l.line, l.character, &mut source))
                     .collect();
                 let mut answer = json!({ "count": locations.len(), "places": places });
                 if locations.len() > MAX_ITEMS {
@@ -786,7 +846,7 @@ impl Application {
                             &location.uri,
                             location.line,
                             location.character,
-                            &mut cache,
+                            &mut source,
                         );
                         if workspace {
                             entry["path"] = at["path"].clone();

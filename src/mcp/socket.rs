@@ -164,7 +164,14 @@ fn ask(request: Value, requests: &Sender<Request>, wake: &dyn Fn()) -> Result<Va
     wake();
     answer
         .recv_timeout(ANSWER_TIMEOUT)
-        .map_err(|_| "the editor did not answer in time".to_string())?
+        .map_err(|err| match err {
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                "the editor did not answer in time".to_string()
+            }
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "the editor gave up waiting for the language server".to_string()
+            }
+        })?
 }
 
 /// The sockets of the running instances (and of any that ended without
