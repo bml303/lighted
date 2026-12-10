@@ -23,7 +23,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1); still to come: telling it what changed | Done: 7 sessions. Left: 1 |
+| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); still to come: a "Send to agent" channel, an experiment | Done: 8 sessions. Left: 1 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | 1–2 sessions |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
@@ -103,12 +103,12 @@ MCP has a feature of its own for this ("elicitation"), but there it is the *agen
 - **Knowing when it is done.** The terminal does not know where a command's output ends. lighted wraps the command, ` printf '\033]777;lighted-run\007'; COMMAND; printf '\033]777;lighted-ran;%d\007' $?` (`$status` in fish), so that the shell prints an invisible marker before it and one with the exit status after it. The output between them is read by a screen of its own, so progress bars and colors come out as plain text. The leading space keeps the line out of the shell's history. You see the wrapped line at the prompt.
 - **Only one terminal.** There is one integrated terminal now; the agent shares it with you. A second terminal for the agent would need tabs in the terminal panel, which is a feature of its own.
 
-### 8. Telling the agent what changed (1 session, an experiment)
+### 8. Telling the agent what changed (2 sessions, the second an experiment)
 
-MCP lets a server tell its client when something changes: the server offers *resources* (here: the editor state, each document's diagnostics), and the client can subscribe to them. Then the agent would learn about a new selection or new errors without asking.
+The plan was MCP *resources*: the server offers the editor state, the client subscribes, and the agent learns about a new selection or new errors without asking. Claude Code's documentation does not mention resource subscriptions, so nothing says such a notice would reach the agent. Two other ways do:
 
-- **lighted's side.** The bridge would keep a connection to the window open and pass changes on as they come, which the socket protocol (one question, one answer) does not do yet.
-- **The doubt.** Whether an agent does anything with such a notice depends on its program, not on lighted. Before building this, a test with a minimal resource that changes once should show whether Claude Code acts on it at all. If it does not, this step is dropped.
+- **A hook (built in 0.6.2).** `lighted --context` prints, in a few lines, what you have open in the window that has the project: the active file with the cursor and the lines in view, the selection (up to 2,000 characters), files with unsaved changes, error and warning counts, and the proposals and questions waiting for you. Claude Code runs it as a `UserPromptSubmit` hook, and its output goes along with every prompt you send: "fix this" needs no `editor_state` call first. With no such window it prints nothing, and it never takes more than 2 seconds.
+- **A channel (planned, an experiment).** Claude Code's *channels* let an MCP server push a message into the running session. lighted could offer "Send to agent": your selection, with its file and lines, and a note, as a message to the agent. Channels are a research preview: a server of one's own needs `claude --dangerously-load-development-channels server:lighted` at every start. Worth trying; not worth depending on yet.
 
 ### Order and what each step depends on
 

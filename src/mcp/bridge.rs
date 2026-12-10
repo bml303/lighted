@@ -193,6 +193,16 @@ pub(crate) fn choose<'a>(instances: &'a [Instance], cwd: &Path) -> Option<&'a In
 
 /// Run tool `name` in the instance for `cwd`.
 fn call_editor(name: &str, arguments: &Value, cwd: &Path) -> Result<Value, String> {
+    call_editor_within(name, arguments, cwd, socket::CALL_TIMEOUT)
+}
+
+/// `call_editor`, waiting at most `timeout` for the answer.
+pub(crate) fn call_editor_within(
+    name: &str,
+    arguments: &Value,
+    cwd: &Path,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
     if socket::socket_dir().is_none() {
         return Err("XDG_RUNTIME_DIR is not set, so lighted cannot be reached".to_string());
     }
@@ -214,14 +224,7 @@ fn call_editor(name: &str, arguments: &Value, cwd: &Path) -> Result<Value, Strin
             open.join("; ")
         ));
     };
-    socket::call(
-        &instance.socket,
-        name,
-        arguments,
-        &cwd,
-        socket::CALL_TIMEOUT,
-    )
-    .map_err(|err| match err {
+    socket::call(&instance.socket, name, arguments, &cwd, timeout).map_err(|err| match err {
         CallError::Gone => "that lighted window has just closed".to_string(),
         CallError::Failed(why) => why,
     })
