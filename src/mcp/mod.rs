@@ -8,11 +8,14 @@
 //!   readable only by the user, and answers requests on its event loop.
 //! - `bridge` — `lighted --mcp`, the MCP server an agent starts: passes
 //!   tool calls to the instance that has the agent's project open.
+//! - `context` — `lighted --context`: the editor's state in a few lines,
+//!   for an agent's prompt (a Claude Code hook prints it).
 //! - `tools` — the tools, as the agent is told about them. `app::mcp`
 //!   runs them.
 //! - `position` — columns in characters, bytes and UTF-16 units.
 
 pub(crate) mod bridge;
+pub(crate) mod context;
 pub(crate) mod position;
 pub(crate) mod socket;
 pub(crate) mod tools;

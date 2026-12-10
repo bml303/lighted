@@ -282,6 +282,17 @@ claude mcp add --scope user lighted -- lighted --mcp
 (`--scope user` makes it available in every project: which window it talks to follows from the directory Claude Code runs in.)
 
 - No tool changes any text without you. `propose_change` shows a change to one or more files as a diff, in a review tab per file (`Proposed: name`): **Alt+Enter** accepts it, **Esc** rejects it, and closing its tabs rejects it too (the Git menu and the palette have both as well). An accepted change goes into the open document as one undo step, which is saved if it had no unsaved changes, and stays unsaved among yours if it had; a file that is not open is written. If the text changed since and an edit no longer fits, nothing is changed, and the proposal can only be rejected. The agent learns your decision from `proposal_status`. `rename_symbol`, `format_document` and `apply_code_action` (one of those `code_actions` lists) have the language server work out the change, and propose it the same way; `signature_help` gives the signature of the call at a place. `ask_user` asks you a question in the window: it waits in the status bar ("Agent asks (**Alt+A**): …") without taking the keyboard, and Alt+A or a click there opens it in the palette, where you pick one of the answers offered or type your own; Esc leaves it for later. `run_in_terminal` runs a command in the integrated terminal, where you see it, once you allow it: it asks like `ask_user` ("Run `…` in the terminal?"), and you can allow it, allow every command until lighted closes, or refuse (a typed answer refuses, as the reason). It runs only on an empty prompt (not while a program runs there or you have typed something), and the agent gets its output and exit status. `show_in_editor` opens a file at a place or selects a range, for when you ask the agent to show you something (Alt+- goes back); the others only read. `editor_state` gives the project folder, the active document with its cursor, selection and the lines in view, the panes, and every open document with whether it has unsaved changes. `read_buffer` gives a document's text as the editor holds it. `diagnostics`, `hover`, `definition`, `references`, `document_symbols` and `workspace_symbols` ask the language servers lighted runs. `terminal_output` gives the last lines of the integrated terminal, scrollback included.
+- `lighted --context` prints what you have open in the window that has the current project, in a few lines: the active file with the cursor, the selection, unsaved files, error counts, and proposals and questions waiting. As a Claude Code `UserPromptSubmit` hook, its output goes along with every prompt, so the agent knows what "this" is without asking. With no such window it prints nothing. In `~/.claude/settings.json` (after installing a lighted that has `--context`: an older one fails the hook, which blocks the prompt):
+
+  ```json
+  {
+    "hooks": {
+      "UserPromptSubmit": [
+        { "hooks": [{ "type": "command", "command": "lighted --context", "timeout": 5 }] }
+      ]
+    }
+  }
+  ```
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
 
 **File tree shortcuts:**
@@ -299,7 +310,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face.
 - `src/cli.rs` — the command line: options, files, `file:line:column`.
 - `src/linediff.rs` — a line diff (Myers'), for showing a proposed change against a document that may not be saved.
-- `src/mcp/` — the MCP interface: `socket.rs` (the socket each window answers on), `bridge.rs` (`lighted --mcp`, the server an agent starts, and how it picks the window), `tools.rs` (the tools as the agent is told about them), `position.rs` (columns in characters, bytes and UTF-16 units).
+- `src/mcp/` — the MCP interface: `socket.rs` (the socket each window answers on), `bridge.rs` (`lighted --mcp`, the server an agent starts, and how it picks the window), `context.rs` (`lighted --context`, the editor's state for a prompt hook), `tools.rs` (the tools as the agent is told about them), `position.rs` (columns in characters, bytes and UTF-16 units).
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.

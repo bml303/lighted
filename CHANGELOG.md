@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.6.2
+
+- `lighted --context` prints what you have open in lighted (the active file and cursor, the selection, unsaved files, error counts, proposals and questions waiting) in a few lines. Run as a Claude Code `UserPromptSubmit` hook, it tells the agent with every prompt; the README shows how to set it up. It prints nothing when no window has the project open.
+
 ## 0.6.1
 
 - An agent can run a command in the integrated terminal (MCP `run_in_terminal`), where you see it, in your shell. It asks first, like a question (Alt+A): run it, run every command an agent asks for until lighted closes, or refuse (a typed answer refuses, and is the reason it is given). It runs only on an empty prompt, and the agent gets its output and exit status; `command_status` follows one that runs long.

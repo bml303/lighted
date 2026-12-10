@@ -24,6 +24,9 @@ pub(crate) enum Invocation {
     Version,
     /// Serve MCP on standard input and output (see `mcp::bridge`).
     Mcp,
+    /// Print what the user has open, for an agent's prompt (see
+    /// `mcp::context`).
+    Context,
     /// An argument that cannot be understood, and why.
     Mistake(String),
 }
@@ -45,6 +48,8 @@ Options:
   -V, --version    show the version and exit
   --mcp            serve the editor's MCP tools on standard input and output,
                    for a coding agent (it talks to the running lighted)
+  --context        print what you have open in lighted, in a few lines, for
+                   a coding agent's prompt (a Claude Code hook runs it)
   --               what follows are paths, even if they start with `-`
 
 Files (in $XDG_CONFIG_HOME/lighted, or ~/.config/lighted):
@@ -112,6 +117,7 @@ pub(crate) fn parse(
                 "-h" | "--help" => return Invocation::Help,
                 "-V" | "--version" => return Invocation::Version,
                 "--mcp" => return Invocation::Mcp,
+                "--context" => return Invocation::Context,
                 _ => return Invocation::Mistake(format!("unknown option '{arg}'")),
             }
             continue;
@@ -221,6 +227,7 @@ mod tests {
         assert_eq!(read(&["-V"]), Invocation::Version);
         assert_eq!(read(&["--version", "--nope"]), Invocation::Version);
         assert_eq!(read(&["--mcp"]), Invocation::Mcp);
+        assert_eq!(read(&["--context"]), Invocation::Context);
         assert_eq!(
             read(&["--nope"]),
             Invocation::Mistake("unknown option '--nope'".to_string())

@@ -72,6 +72,7 @@ fn main() {
             return;
         }
         cli::Invocation::Mcp => std::process::exit(mcp::bridge::run()),
+        cli::Invocation::Context => std::process::exit(mcp::context::run()),
         cli::Invocation::Mistake(what) => {
             eprintln!("lighted: {what}\nTry 'lighted --help'.");
             std::process::exit(2);
