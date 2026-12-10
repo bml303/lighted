@@ -12,7 +12,8 @@ mod guard;
 mod hints;
 pub(crate) mod input;
 mod keymap;
-mod language;
+pub(crate) mod language;
+mod mcp;
 mod navigate;
 mod outline;
 mod palette;
@@ -137,6 +138,11 @@ pub(crate) struct Application {
     /// Wake-up handle so the LSP reader thread can trigger redraws when
     /// diagnostics arrive asynchronously.
     lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
+    /// The socket coding agents reach this instance on (see `crate::mcp`),
+    /// and the language-server requests made for them that wait for their
+    /// answers (see `app::mcp`).
+    mcp: Option<crate::mcp::socket::Listener>,
+    mcp_pending: Vec<mcp::Pending>,
 
     /// System clipboard handle, created on first use and then kept alive:
     /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
@@ -215,6 +221,15 @@ impl Application {
         if watcher.is_none() {
             eprintln!("lighted: file watching unavailable; outside changes won't be noticed");
         }
+        let mcp = {
+            let proxy = wakeup.clone();
+            crate::mcp::socket::Listener::start(move || {
+                let _ = proxy.send_event(());
+            })
+        };
+        let mcp = mcp
+            .inspect_err(|why| eprintln!("lighted: coding agents cannot reach this window: {why}"))
+            .ok();
         Self {
             theme,
             editors: vec![editor],
@@ -243,6 +258,8 @@ impl Application {
             preview_highlighters: HashMap::new(),
             watcher,
             lsp_wakeup: Some(wakeup),
+            mcp,
+            mcp_pending: Vec::new(),
             clipboard: None,
             dialog_tx,
             dialog_rx,
@@ -396,12 +413,14 @@ impl winit::application::ApplicationHandler for Application {
     }
 
     /// Custom event: sent by the LSP reader thread when server messages
-    /// arrive, and by a file dialog's thread when it closes. Drain both.
+    /// arrive, by a file dialog's thread when it closes, and by the MCP
+    /// socket when a request comes in. Drain them all.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         self.drain_dialogs();
         self.drain_lsp();
         self.drain_watcher();
         self.drain_terminal();
+        self.drain_mcp();
     }
 
     /// Runs after each batch of events: the one place the app exits, once

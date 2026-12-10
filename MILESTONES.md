@@ -46,11 +46,11 @@ Left out on purpose: typing into buffers or driving the UI. Changes go to disk a
 ### Design
 
 - Each running instance listens on a Unix socket under `$XDG_RUNTIME_DIR`, readable only by you (mode 0600).
-- `lighted --mcp` is a small stdio MCP server that the agent starts. It connects to a running instance and passes requests through. With several instances open, it picks the one whose project root contains the agent's working directory. If no instance is running, it says so and offers no tools.
+- `lighted --mcp` is a small stdio MCP server that the agent starts. It connects to a running instance and passes requests through. With several instances open, it picks the one whose project root contains the agent's working directory (or else one whose folder is inside it, or else one with a file of it open). If no instance has the project open, a tool call says so and names the windows that are running.
 - Requests are answered on the UI thread between frames, like the other events, so they see a consistent state. LSP answers are asynchronous anyway and come back through the existing request/response handling.
 
 ### Steps
 
-1. **Read-only, items 1–3** (2–3 sessions): the socket, `lighted --mcp`, and tools for editor state, buffers and LSP queries. These carry no risk and settle the protocol.
+1. **Read-only, items 1–3** (2–3 sessions): the socket, `lighted --mcp`, and tools for editor state, buffers and LSP queries. These carry no risk and settle the protocol. *Built in 0.3.0:* `editor_state`, `read_buffer`, `diagnostics`, `hover`, `definition`, `references`, `document_symbols`, `workspace_symbols`.
 2. **Showing things, item 4** (1–2 sessions): open at a location, highlight, and a diff to accept or reject. That last part needs UI work.
 3. **Terminal output, item 5** (1 session).

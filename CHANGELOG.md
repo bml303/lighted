@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.3.0
+
+- Coding agents can see what the editor knows (MCP). `lighted --mcp` is the server an agent starts; it reaches the running window that has the agent's project open. Its tools show what you are looking at (the active file, cursor, selection and the lines in view), read documents with their unsaved changes, and ask the language servers for diagnostics, hover, definitions, references and symbols. Nothing in the editor is changed. For Claude Code: `claude mcp add lighted -- lighted --mcp`.
+
 ## 0.2.5
 
 - The milestones are brought up to date: what is done, and what is planned, with an MCP interface as a new milestone so a coding agent can see what the editor knows.
