@@ -23,10 +23,12 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows (built in 0.3.0); then it proposes changes for you to review, uses the language servers' refactorings, asks you questions and runs commands where you see them | Done: 3 sessions. Left: 6–9 |
+| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0) and uses the language servers' refactorings (0.5.0); still to come: it asks you questions and runs commands where you see them | Done: 5 sessions. Left: 3–4 |
+| **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | 1–2 sessions |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
 - **MCP interface**: see the section below.
+- **Custom title bar**: see the section at the end. After the MCP interface, or between its steps.
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly. What is left is plugins that run code.
 
 ## MCP interface
@@ -114,3 +116,24 @@ MCP lets a server tell its client when something changes: the server offers *res
 2. **Step 5** next: little new code, since the editor already does the refactorings.
 3. **Steps 6 and 7** share the "waiting for you" machinery that step 4 introduces (an id now, the answer later).
 4. **Step 8** last, and only if the test shows it is used.
+
+## Custom title bar
+
+The window's title bar is the system's, and the menu bar is a row of its own below it. An opt-in title bar of lighted's own would put the menus in the title bar, as VS Code does, and give the document that row's height back.
+
+### What it takes
+
+- **The setting.** `custom_title_bar`, off by default. Read when the window opens (winit's `with_decorations(false)`); a change applies at the next start.
+- **The bar.** The menu bar becomes the title bar: the menus on one side, the window's buttons (minimize, maximize, close) on the other, the window title or the version between them. The buttons follow the desktop's layout setting (GNOME's `button-layout`: which buttons, and on which side), read once at start.
+- **Moving and resizing.** A press on the bar's empty part moves the window (`drag_window`); a double-click there maximizes or restores it. The window's edges and corners resize it (`drag_resize_window`), with the matching mouse pointer in a band a few pixels wide.
+- **Lost on purpose.** The window menu (right-click on the bar) and the window's shadow are the system's, and there is no way to ask for them from inside the window; they go. Snapping to a screen edge by dragging is the compositor's, and is kept.
+
+### Why only Linux, and only opt-in
+
+- **GNOME** draws no title bars for apps: the one there now is winit's own, so a custom one loses nothing native. **KDE and X11** desktops draw a proper bar, which the setting would swap for lighted's: so it stays a choice, not the default.
+- **macOS and Windows**, when lighted runs there, need their own way. macOS keeps its native buttons over a content area that reaches the top (a transparent title bar); Windows makes a fully custom bar awkward (Snap Layouts appear over the system's maximize button). Neither is in this milestone.
+
+### Steps
+
+1. **The bar** (1 session): the setting, the buttons, moving, double-click, the menus in the bar.
+2. **Resizing and polish** (≤ 1 session): edges and corners, pointers, the button layout setting, high zoom levels.

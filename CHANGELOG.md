@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.5.1
+
+- A custom title bar (opt-in, Linux) is planned in the milestones, and the MCP milestone shows what 0.4.0 and 0.5.0 built.
+
 ## 0.5.0
 
 - An agent can have the language server rename a symbol (`rename_symbol`), format a file (`format_document`) or apply one of the fixes and rewrites it offers (`code_actions`, `apply_code_action`). The change is proposed for you to review, as `propose_change` does; nothing changes until you accept. `signature_help` gives the signature of the call at a place.
