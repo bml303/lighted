@@ -80,6 +80,32 @@ fn wrapped(command: &str, fish: bool) -> String {
     )
 }
 
+/// A wheel turn up or down over `cell` (row, column, from 0), as a
+/// program that asked for the mouse wants it reported.
+fn wheel_event(
+    up: bool,
+    (row, col): (u16, u16),
+    encoding: vt100::MouseProtocolEncoding,
+) -> Vec<u8> {
+    let button: u32 = if up { 64 } else { 65 };
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    match encoding {
+        vt100::MouseProtocolEncoding::Sgr => format!("\x1b[<{button};{x};{y}M").into_bytes(),
+        vt100::MouseProtocolEncoding::Utf8 => {
+            let mut bytes = b"\x1b[M".to_vec();
+            for value in [button, x, y] {
+                let c = char::from_u32(32 + value).unwrap_or(' ');
+                bytes.extend_from_slice(c.to_string().as_bytes());
+            }
+            bytes
+        }
+        vt100::MouseProtocolEncoding::Default => {
+            let byte = |value: u32| (32 + value).min(255) as u8;
+            vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
+        }
+    }
+}
+
 /// Where `needle` is in `hay`, if it is.
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
@@ -426,6 +452,35 @@ impl Terminal {
         recent_lines(&mut self.parser, count)
     }
 
+    /// The mouse wheel turned by `rows` (positive: up, back) over `cell`
+    /// (row, column). A program that asked for the mouse gets wheel
+    /// events, and one that took over the screen (which then has no
+    /// earlier output) gets arrow keys, as other terminals do; otherwise
+    /// it scrolls back through earlier output.
+    pub(crate) fn wheel(&mut self, rows: i32, cell: (u16, u16)) {
+        if rows == 0 {
+            return;
+        }
+        let screen = self.parser.screen();
+        let up = rows > 0;
+        let one = if screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None {
+            wheel_event(up, cell, screen.mouse_protocol_encoding())
+        } else if screen.alternate_screen() {
+            let key = if up { 'A' } else { 'B' };
+            if screen.application_cursor() {
+                format!("\x1bO{key}").into_bytes()
+            } else {
+                format!("\x1b[{key}").into_bytes()
+            }
+        } else {
+            self.scroll_back(rows);
+            return;
+        };
+        let bytes = one.repeat(rows.unsigned_abs() as usize);
+        let _ = self.writer.write_all(&bytes);
+        let _ = self.writer.flush();
+    }
+
     /// Scroll back through earlier output by `rows` (negative: forward
     /// again). Programs that take over the screen have none.
     pub(crate) fn scroll_back(&mut self, rows: i32) {
@@ -610,6 +665,17 @@ pub(crate) fn ansi_rgb(index: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_turns_are_reported_as_the_program_asked() {
+        use vt100::MouseProtocolEncoding as E;
+        assert_eq!(wheel_event(true, (4, 9), E::Sgr), b"\x1b[<64;10;5M");
+        assert_eq!(wheel_event(false, (0, 0), E::Sgr), b"\x1b[<65;1;1M");
+        assert_eq!(
+            wheel_event(true, (0, 0), E::Default),
+            [0x1b, b'[', b'M', 96, 33, 33]
+        );
+    }
 
     #[test]
     fn a_command_is_wrapped_between_markers() {

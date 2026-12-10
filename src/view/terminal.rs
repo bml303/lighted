@@ -113,12 +113,21 @@ impl WindowState {
     /// How many rows and columns of cells fit the panel.
     pub(crate) fn terminal_grid(&self) -> (u16, u16) {
         let (_, _, w, h) = self.terminal_rect().unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let rows = ((h - TOP_PAD) / self.line_height).floor();
-        let cols = ((w - 2.0 * PADDING) / self.char_width).floor();
+        let rows = ((h - TOP_PAD) / self.terminal_line_height).floor();
+        let cols = ((w - 2.0 * PADDING) / self.terminal_char_width).floor();
         (
             rows.clamp(2.0, 500.0) as u16,
             cols.clamp(10.0, 1000.0) as u16,
         )
+    }
+
+    /// The cell (row, column) at `x`, `y`, kept inside the screen.
+    pub(crate) fn terminal_cell_at(&self, x: f32, y: f32) -> (u16, u16) {
+        let (ox, oy) = self.terminal_origin().unwrap_or((0.0, 0.0));
+        let (rows, cols) = self.terminal_grid();
+        let row = ((y - oy) / self.terminal_line_height).floor().max(0.0) as u16;
+        let col = ((x - ox) / self.terminal_char_width).floor().max(0.0) as u16;
+        (row.min(rows - 1), col.min(cols - 1))
     }
 
     pub(crate) fn in_terminal(&self, x: f32, y: f32) -> bool {
@@ -156,7 +165,7 @@ impl WindowState {
     pub(crate) fn set_terminal_screen(&mut self, screen: &vt100::Screen) {
         let (rows, cols) = screen.size();
         let (fg, bg) = (self.theme.foreground, self.theme.background);
-        let base = crate::view::style::document_attrs().color(Color::rgb(fg.0, fg.1, fg.2));
+        let base = crate::view::style::terminal_attrs().color(Color::rgb(fg.0, fg.1, fg.2));
 
         // Runs of cells that look alike become one span of text.
         let mut spans: Vec<(String, Attrs)> = Vec::new();
@@ -235,10 +244,10 @@ impl WindowState {
     fn terminal_cells(&self, row: u16, col: u16, cells: u16) -> Option<MenuRect> {
         let (ox, oy) = self.terminal_origin()?;
         Some((
-            ox + col as f32 * self.char_width,
-            oy + row as f32 * self.line_height,
-            cells as f32 * self.char_width,
-            self.line_height,
+            ox + col as f32 * self.terminal_char_width,
+            oy + row as f32 * self.terminal_line_height,
+            cells as f32 * self.terminal_char_width,
+            self.terminal_line_height,
         ))
     }
 

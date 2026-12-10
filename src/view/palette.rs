@@ -67,6 +67,10 @@ pub(crate) enum PaletteMode {
     /// Asking for a commit message: the query is the message, and `what`
     /// (a line of its own, indented) says what Enter will commit.
     Commit { what: String },
+    /// Asking for a note to send to the agent with the selection (see
+    /// `app::channel`): the query is the note, and `what` says what Enter
+    /// will send.
+    AgentNote { what: String },
     /// The repository's branches, to switch to one. A name that matches
     /// none creates a branch.
     Branches { names: Vec<String>, current: String },
@@ -127,6 +131,8 @@ pub(crate) enum PaletteChoice {
     Action(usize),
     /// The message typed for a commit.
     Commit(String),
+    /// The note typed to send to the agent.
+    AgentNote(String),
     /// The answer to an agent's question.
     Answer {
         id: u64,
@@ -271,7 +277,9 @@ impl WindowState {
                     })
                     .collect()
             }
-            PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => Vec::new(),
+            PaletteMode::Rename { .. }
+            | PaletteMode::Commit { .. }
+            | PaletteMode::AgentNote { .. } => Vec::new(),
             PaletteMode::Problems { rows, .. } => {
                 let query = palette.query.to_lowercase();
                 (0..rows.len())
@@ -374,6 +382,10 @@ impl WindowState {
             return (!name.is_empty() && name != from)
                 .then(|| PaletteChoice::Rename(name.to_string()));
         }
+        if let PaletteMode::AgentNote { .. } = &palette.mode {
+            // (An empty note sends the selection alone.)
+            return Some(PaletteChoice::AgentNote(palette.query.trim().to_string()));
+        }
         if let PaletteMode::Commit { .. } = &palette.mode {
             let message = palette.query.trim();
             return (!message.is_empty()).then(|| PaletteChoice::Commit(message.to_string()));
@@ -420,7 +432,9 @@ impl WindowState {
                     end: place.end,
                 }
             }
-            PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => return None,
+            PaletteMode::Rename { .. }
+            | PaletteMode::Commit { .. }
+            | PaletteMode::AgentNote { .. } => return None,
             PaletteMode::Branches { names, .. } => PaletteChoice::Branch {
                 name: names.get(index)?.clone(),
                 create: false,
@@ -513,7 +527,7 @@ impl WindowState {
                 PaletteMode::Search { .. } => "\n  no matching lines",
                 PaletteMode::References { .. } => "\n  no matching places",
                 PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
-                PaletteMode::Commit { what } => what.as_str(),
+                PaletteMode::Commit { what } | PaletteMode::AgentNote { what } => what.as_str(),
                 PaletteMode::Problems { .. } => "\n  no matching problems",
                 PaletteMode::Branches { .. } if empty_query => "\n  no branches",
                 PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
@@ -561,7 +575,9 @@ impl WindowState {
                         columns,
                     ));
                 }
-                PaletteMode::Rename { .. } | PaletteMode::Commit { .. } => {}
+                PaletteMode::Rename { .. }
+                | PaletteMode::Commit { .. }
+                | PaletteMode::AgentNote { .. } => {}
                 PaletteMode::Branches { names, current } => {
                     text.extend(names[*index].chars().take(columns));
                     if names[*index] == *current {

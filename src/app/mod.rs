@@ -4,6 +4,7 @@
 
 mod ask;
 mod changes;
+mod channel;
 mod completion;
 mod diff;
 mod edit;
@@ -155,6 +156,11 @@ pub(crate) struct Application {
     /// whether the user allowed all of them.
     runs: Vec<run::Run>,
     runs_allowed: bool,
+    /// Messages for agents (see `app::channel`), the last one's number,
+    /// and the bridges waiting for the next.
+    messages: Vec<channel::Message>,
+    next_message: u64,
+    listeners: Vec<channel::Listener>,
     waiters: Vec<review::Waiter>,
     next_request: u64,
     /// The code actions a server offered an agent last (see
@@ -282,6 +288,9 @@ impl Application {
             questions: Vec::new(),
             runs: Vec::new(),
             runs_allowed: false,
+            messages: Vec::new(),
+            next_message: 0,
+            listeners: Vec::new(),
             next_request: 0,
             mcp_actions: None,
             clipboard: None,
@@ -482,7 +491,11 @@ impl winit::application::ApplicationHandler for Application {
             state.window.request_redraw();
         }
         // The mouse may have rested on a symbol for long enough.
-        let wake = next_answer.map_or(next_save, |at| at.min(next_save));
+        let next_listener = self.sync_channel();
+        let wake = [next_answer, next_listener]
+            .into_iter()
+            .flatten()
+            .fold(next_save, std::time::Instant::min);
         self.hover_timer(event_loop, wake);
     }
 
@@ -641,14 +654,14 @@ impl winit::application::ApplicationHandler for Application {
                         return;
                     };
                     // Over the terminal it scrolls back through its output.
-                    if state
-                        .last_mouse
-                        .is_some_and(|(x, y)| state.in_terminal(x, y))
+                    if let Some((x, y)) = state.last_mouse
+                        && state.in_terminal(x, y)
                     {
                         state.terminal.wheel -= d_lines;
                         let rows = state.terminal.wheel.trunc();
                         state.terminal.wheel -= rows;
-                        self.scroll_terminal(rows as i32);
+                        let cell = state.terminal_cell_at(x, y);
+                        self.scroll_terminal(rows as i32, cell);
                         return;
                     }
                     // Over the file tree the wheel scrolls the tree.

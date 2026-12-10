@@ -176,6 +176,11 @@ impl Application {
                 continue;
             }
             // And so is a command's end.
+            // A message for the agent is sent when the user sends one.
+            if tool == "channel_listen" {
+                self.channel_listen(arguments["after"].as_u64(), reply);
+                continue;
+            }
             if tool == "run_in_terminal" {
                 let command = arguments["command"].as_str().unwrap_or("").to_string();
                 let wait = arguments["wait_seconds"].as_u64().unwrap_or(25);
@@ -292,7 +297,7 @@ impl Application {
         editor.preview.is_none() && editor.diff.is_none()
     }
 
-    fn mcp_editor_state(&self) -> Value {
+    pub(super) fn mcp_editor_state(&self) -> Value {
         let mut state_json = json!({
             "instance": { "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION") },
         });

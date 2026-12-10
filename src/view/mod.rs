@@ -188,6 +188,12 @@ pub(crate) struct WindowState {
 
     /// Advance width of one monospace digit at the editor font size.
     pub(crate) char_width: f32,
+    /// The terminal's font size in percent of the document's (the
+    /// `terminal_font_size` setting), and its line height and cell width,
+    /// as `line_height` and `char_width` are for documents.
+    pub(crate) terminal_percent: f32,
+    pub(crate) terminal_line_height: f32,
+    pub(crate) terminal_char_width: f32,
 
     /// The find bar, when open (Phase 5c).
     pub(crate) find: Option<FindState>,
@@ -449,6 +455,9 @@ impl WindowState {
             dropdown_width: 0.0,
             scrollbar_drag: None,
             char_width: 0.0,
+            terminal_percent: 100.0,
+            terminal_line_height: line_height_for(DEFAULT_FONT_SIZE),
+            terminal_char_width: 0.0,
             find: None,
             notice: None,
             selecting: false,

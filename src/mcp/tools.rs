@@ -34,6 +34,9 @@ asks there, without taking the keyboard from them.
 - run_in_terminal runs a command in the editor's terminal, once the user \
 allows it, for when they should see it run (building, running their \
 program). It returns the output and exit status.
+- A <channel source=\"lighted\"> message is the user sending you something \
+from the editor (Alt+S): their selection, with its file and lines, and a \
+note. Take it as a message from them.
 - When the user mentions an error they just saw or a command they ran, \
 terminal_output shows the editor's integrated terminal.
 - show_in_editor opens a file at a place, or selects a range, for the user \

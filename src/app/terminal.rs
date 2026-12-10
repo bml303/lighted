@@ -21,6 +21,10 @@ const PASS_THROUGH: &[Command] = &[
     Command::NextTab,
     Command::PrevTab,
     Command::Quit,
+    // An agent's question and Send to Agent: when the agent runs in this
+    // terminal, these are for lighted, not for it.
+    Command::AnswerAgent,
+    Command::SendToAgent,
 ];
 
 impl Application {
@@ -184,11 +188,11 @@ impl Application {
     }
 
     /// The wheel over the panel scrolls back through earlier output.
-    pub(crate) fn scroll_terminal(&mut self, rows: i32) {
+    pub(crate) fn scroll_terminal(&mut self, rows: i32, cell: (u16, u16)) {
         if rows != 0
             && let Some(terminal) = self.terminal.as_mut()
         {
-            terminal.scroll_back(rows);
+            terminal.wheel(rows, cell);
             self.refresh_terminal();
         }
     }

@@ -140,6 +140,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `zoom` — 0.5 to 3.
   - `hover_delay_ms` — how long the mouse rests on a name before the hover popup appears, default 500.
   - `terminal_shell` — the program the terminal runs. Default: your login shell.
+  - `terminal_font_family` — the terminal's font, by name (`"FiraCode Nerd Font Mono"`, for a prompt's symbols). Default: the documents' font.
+  - `terminal_font_size` — the terminal's font size in percent of the documents' (at the same zoom), 50 to 200, default 100: `80` is smaller, `120` larger.
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
@@ -293,6 +295,7 @@ claude mcp add --scope user lighted -- lighted --mcp
     }
   }
   ```
+- **Alt+S** ("Send Selection to Agent…") sends your selection, with its file and lines, and a note you type, to the agent as a message: it arrives in Claude Code's session as if you had written it there. This uses Claude Code's *channels*, a research preview: start Claude Code with `claude --dangerously-load-development-channels server:lighted` (and confirm), or the messages are ignored. The status bar says when no agent is listening.
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
 
 **File tree shortcuts:**
@@ -342,6 +345,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `mcp.rs` — running the MCP tools on the event loop; the language-server tools wait for their answers like the editor's own questions.
   - `mcp/refactor.rs` — the language servers' rename, formatting and code actions for agents, as proposals.
   - `ask.rs` — questions an agent asks you, waiting in the status bar until you answer them in the palette.
+  - `channel.rs` — Alt+S, what you send an agent, and the bridges listening for it.
   - `run.rs` — commands an agent runs in the terminal: asking first, and what became of them.
   - `review.rs` — changes an agent proposes: the review tabs, accepting and rejecting, and the agents waiting for the decision.
   - `language.rs` — starting the language server and keeping it in sync. There is one server per kind of server and workspace (the nearest folder with a `Cargo.toml`, `package.json` …), so files of two projects each get answers about their own.

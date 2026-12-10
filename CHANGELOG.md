@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.6.3
+
+- **Alt+S** ("Send Selection to Agent…") sends your selection, with its file and lines, and a note to a coding agent, as a message in its session. An experiment with Claude Code's channels (a research preview): Claude Code must be started with `--dangerously-load-development-channels server:lighted`. The status bar says when no agent is listening.
+- Alt+S and Alt+A work while the terminal has the keyboard too, so they reach lighted when an agent runs in its terminal.
+- `terminal_font_family` sets the terminal's font (a Nerd Font, say), and `terminal_font_size` sets the terminal's font size in percent of the documents' (at the same zoom): `80` is smaller, `120` larger.
+
 ## 0.6.2
 
 - `lighted --context` prints what you have open in lighted (the active file and cursor, the selection, unsaved files, error counts, proposals and questions waiting) in a few lines. Run as a Claude Code `UserPromptSubmit` hook, it tells the agent with every prompt; the README shows how to set it up. It prints nothing when no window has the project open.

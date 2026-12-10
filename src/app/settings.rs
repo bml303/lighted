@@ -34,6 +34,10 @@ pub(crate) struct Settings {
     pub(crate) hover_delay_ms: u64,
     /// The program the terminal runs. `None`: the user's login shell.
     pub(crate) terminal_shell: Option<String>,
+    /// The terminal's font. `None`: the documents'.
+    pub(crate) terminal_font_family: Option<String>,
+    /// The terminal's font size, in percent of the documents'.
+    pub(crate) terminal_font_size: f32,
     /// Have the language server lay the document out before it is saved.
     pub(crate) format_on_save: bool,
     /// Show what the language server adds to the text for the reader:
@@ -55,6 +59,8 @@ impl Default for Settings {
             zoom: 1.0,
             hover_delay_ms: 500,
             terminal_shell: None,
+            terminal_font_family: None,
+            terminal_font_size: 100.0,
             format_on_save: false,
             inlay_hints: true,
             sticky_scroll: true,
@@ -76,6 +82,8 @@ impl Settings {
             "zoom": round(self.zoom),
             "hover_delay_ms": self.hover_delay_ms,
             "terminal_shell": self.terminal_shell,
+            "terminal_font_family": self.terminal_font_family,
+            "terminal_font_size": round(self.terminal_font_size),
             "format_on_save": self.format_on_save,
             "inlay_hints": self.inlay_hints,
             "sticky_scroll": self.sticky_scroll,
@@ -125,12 +133,16 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
             "font_family" => text().map(|name| settings.font_family = Some(name)),
             "font_ligatures" => value.as_bool().map(|on| settings.font_ligatures = on),
             "terminal_shell" => text().map(|shell| settings.terminal_shell = Some(shell)),
+            "terminal_font_family" => text().map(|name| settings.terminal_font_family = Some(name)),
             "font_size" => number(MIN_FONT_SIZE as f64, MAX_FONT_SIZE as f64)
                 .map(|size| settings.font_size = size as f32),
             "indent_width" => number(1.0, 16.0)
                 .filter(|x| x.fract() == 0.0)
                 .map(|width| settings.indent_width = width as usize),
             "zoom" => number(0.5, 3.0).map(|zoom| settings.zoom = zoom as f32),
+            "terminal_font_size" => {
+                number(50.0, 200.0).map(|percent| settings.terminal_font_size = percent as f32)
+            }
             "hover_delay_ms" => number(0.0, 10_000.0)
                 .filter(|x| x.fract() == 0.0)
                 .map(|delay| settings.hover_delay_ms = delay as u64),
@@ -226,6 +238,18 @@ impl Application {
             crate::view::style::set_document_font(new.font_family.as_deref());
             restyle = true;
         }
+        if old.terminal_font_family != new.terminal_font_family {
+            crate::view::style::set_terminal_font(new.terminal_font_family.as_deref());
+            restyle = true;
+        }
+        for name in [&new.font_family, &new.terminal_font_family]
+            .into_iter()
+            .flatten()
+        {
+            if !state.font_installed(name) {
+                problems.push(format!("no font \"{name}\" is installed"));
+            }
+        }
         if crate::view::style::set_ligatures(new.font_ligatures) {
             restyle = true;
         }
@@ -241,7 +265,10 @@ impl Application {
         }
         // (Also after a new font: the size of a character is measured.)
         if restyle || new.font_size != state.font_size {
+            state.terminal_percent = new.terminal_font_size;
             state.set_font_size(new.font_size);
+        } else if new.terminal_font_size != state.terminal_percent {
+            state.set_terminal_percent(new.terminal_font_size);
         }
         if old.inlay_hints && !new.inlay_hints {
             self.clear_hints();
@@ -321,7 +348,7 @@ mod tests {
         let (settings, problems) = parse(
             r#"{ "theme": "zedokai", "font_family": "JetBrains Mono", "font_size": 14.5,
                  "indent_width": 2, "word_wrap": false, "zoom": 1.2,
-                 "hover_delay_ms": 300, "terminal_shell": "/bin/bash",
+                 "hover_delay_ms": 300, "terminal_shell": "/bin/bash", "terminal_font_size": 80,
                  "format_on_save": true, "inlay_hints": false }"#,
         );
         assert!(problems.is_empty(), "{problems:?}");
@@ -337,6 +364,8 @@ mod tests {
                 zoom: 1.2,
                 hover_delay_ms: 300,
                 terminal_shell: Some("/bin/bash".to_string()),
+                terminal_font_family: None,
+                terminal_font_size: 80.0,
                 format_on_save: true,
                 inlay_hints: false,
                 sticky_scroll: true,
@@ -416,6 +445,8 @@ mod tests {
             zoom: 0.9,
             hover_delay_ms: 0,
             terminal_shell: Some("c".to_string()),
+            terminal_font_family: Some("d".to_string()),
+            terminal_font_size: 80.0,
             format_on_save: true,
             inlay_hints: false,
             sticky_scroll: false,

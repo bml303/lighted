@@ -116,11 +116,34 @@ pub(crate) fn set_document_font(name: Option<&str>) {
     }
 }
 
-/// The font family of documents and the terminal.
+/// The font family of documents (and of the terminal, unless it has one
+/// of its own).
 pub(crate) fn document_family() -> Family<'static> {
     match DOCUMENT_FONT.read().ok().and_then(|font| *font) {
         Some(name) => Family::Name(name),
         None => Family::Monospace,
+    }
+}
+
+/// The terminal's font family, when the settings name one of its own.
+static TERMINAL_FONT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+
+/// Set the terminal's font family; `None` is the documents'.
+pub(crate) fn set_terminal_font(name: Option<&str>) {
+    let Ok(mut font) = TERMINAL_FONT.write() else {
+        return;
+    };
+    if *font != name {
+        *font = name.map(|name| &*Box::leak(name.to_string().into_boxed_str()));
+    }
+}
+
+/// The attributes of text in the terminal: `document_attrs`, in the
+/// terminal's font if it has one of its own.
+pub(crate) fn terminal_attrs() -> Attrs<'static> {
+    match TERMINAL_FONT.read().ok().and_then(|font| *font) {
+        Some(name) => document_attrs().family(Family::Name(name)),
+        None => document_attrs(),
     }
 }
 

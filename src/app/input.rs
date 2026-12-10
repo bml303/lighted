@@ -690,6 +690,7 @@ impl Application {
             Command::AcceptChange => self.decide_active_proposal(true),
             Command::RejectChange => self.decide_active_proposal(false),
             Command::AnswerAgent => self.open_question(),
+            Command::SendToAgent => self.send_to_agent_prompt(),
         }
     }
 }
