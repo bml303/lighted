@@ -19,6 +19,7 @@ mod outline;
 mod palette;
 mod preview;
 mod problems;
+mod review;
 mod scm;
 mod search;
 mod session;
@@ -143,6 +144,11 @@ pub(crate) struct Application {
     /// answers (see `app::mcp`).
     mcp: Option<crate::mcp::socket::Listener>,
     mcp_pending: Vec<mcp::Pending>,
+    /// Changes agents have proposed (see `app::review`), the
+    /// `proposal_status` calls waiting for a decision, and the last id given.
+    proposals: Vec<review::Proposal>,
+    waiters: Vec<review::Waiter>,
+    next_proposal: u64,
 
     /// System clipboard handle, created on first use and then kept alive:
     /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
@@ -260,6 +266,9 @@ impl Application {
             lsp_wakeup: Some(wakeup),
             mcp,
             mcp_pending: Vec::new(),
+            proposals: Vec::new(),
+            waiters: Vec::new(),
+            next_proposal: 0,
             clipboard: None,
             dialog_tx,
             dialog_rx,
@@ -444,8 +453,19 @@ impl winit::application::ApplicationHandler for Application {
         self.sync_terminal_size();
         // A previewed document may have been edited.
         self.sync_previews();
+        // Proposals may have been decided or closed, and an agent waiting
+        // for a decision may have waited long enough.
+        let next_answer = self.sync_proposals();
+        let review = self.proposal_status_line();
+        if let Some(state) = self.window_state.as_mut()
+            && state.review_status != review
+        {
+            state.review_status = review;
+            state.window.request_redraw();
+        }
         // The mouse may have rested on a symbol for long enough.
-        self.hover_timer(event_loop, next_save);
+        let wake = next_answer.map_or(next_save, |at| at.min(next_save));
+        self.hover_timer(event_loop, wake);
     }
 
     fn window_event(

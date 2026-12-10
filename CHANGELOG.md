@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.4.0
+
+- An agent can propose a change for you to review (MCP `propose_change`). Each file's change opens in a review tab as a diff against the document as the editor holds it, unsaved changes included. Alt+Enter accepts it and Esc rejects it; closing its tabs rejects it too. An accepted change goes into the open document as one undo step (and is saved, if the document had no unsaved changes), or onto disk for a file that is not open. The agent learns your decision from `proposal_status`, which can wait for it.
+- The menu bar shows lighted's version at its right end.
+- The status bar has buttons: at its left end for the file tree (◧) and the source-control list (±), at its right end for the terminal (>_). Each is bright while what it shows is showing.
+
 ## 0.3.2
 
 - The MCP milestone has a plan for what comes after 0.3.0: changes for you to review as a diff, the language servers' refactorings, questions asked in the window, commands run in the integrated terminal with your permission, and (if agents use it) telling the agent what changed.

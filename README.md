@@ -281,11 +281,11 @@ claude mcp add --scope user lighted -- lighted --mcp
 
 (`--scope user` makes it available in every project: which window it talks to follows from the directory Claude Code runs in.)
 
-- No tool changes any text. `show_in_editor` opens a file at a place or selects a range, for when you ask the agent to show you something (Alt+- goes back); the others only read. `editor_state` gives the project folder, the active document with its cursor, selection and the lines in view, the panes, and every open document with whether it has unsaved changes. `read_buffer` gives a document's text as the editor holds it. `diagnostics`, `hover`, `definition`, `references`, `document_symbols` and `workspace_symbols` ask the language servers lighted runs. `terminal_output` gives the last lines of the integrated terminal, scrollback included.
+- No tool changes any text without you. `propose_change` shows a change to one or more files as a diff, in a review tab per file (`Proposed: name`): **Alt+Enter** accepts it, **Esc** rejects it, and closing its tabs rejects it too (the Git menu and the palette have both as well). An accepted change goes into the open document as one undo step, which is saved if it had no unsaved changes, and stays unsaved among yours if it had; a file that is not open is written. If the text changed since and an edit no longer fits, nothing is changed, and the proposal can only be rejected. The agent learns your decision from `proposal_status`. `show_in_editor` opens a file at a place or selects a range, for when you ask the agent to show you something (Alt+- goes back); the others only read. `editor_state` gives the project folder, the active document with its cursor, selection and the lines in view, the panes, and every open document with whether it has unsaved changes. `read_buffer` gives a document's text as the editor holds it. `diagnostics`, `hover`, `definition`, `references`, `document_symbols` and `workspace_symbols` ask the language servers lighted runs. `terminal_output` gives the last lines of the integrated terminal, scrollback included.
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
 
 **File tree shortcuts:**
-- **Ctrl+B** — toggle the file-tree sidebar
+- **Ctrl+B** — toggle the file-tree sidebar (or click **◧** at the left end of the status bar; **±** next to it shows the source-control list, and **>_** at the right end the terminal)
 - **↑/↓**, **PageUp/PageDown**, **Home/End** — move through the tree (while the sidebar is focused); **→** opens a directory, **←** closes it or moves to the enclosing directory
 - **Mouse wheel** over the tree scrolls it; **drag its right edge** to change its width
 - **Enter** — open the selected entry
@@ -298,6 +298,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `assets/desktop/` — the launcher (`.desktop`), the icon (SVG) and the AppStream description, all named by the app id.
 - `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face.
 - `src/cli.rs` — the command line: options, files, `file:line:column`.
+- `src/linediff.rs` — a line diff (Myers'), for showing a proposed change against a document that may not be saved.
 - `src/mcp/` — the MCP interface: `socket.rs` (the socket each window answers on), `bridge.rs` (`lighted --mcp`, the server an agent starts, and how it picks the window), `tools.rs` (the tools as the agent is told about them), `position.rs` (columns in characters, bytes and UTF-16 units).
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
@@ -328,9 +329,10 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
   - `snippets.rs` — the user's snippets file, expanding a word with Tab, and Tab through a snippet's stops.
   - `mcp.rs` — running the MCP tools on the event loop; the language-server tools wait for their answers like the editor's own questions.
+  - `review.rs` — changes an agent proposes: the review tabs, accepting and rejecting, and the agents waiting for the decision.
   - `language.rs` — starting the language server and keeping it in sync. There is one server per kind of server and workspace (the nearest folder with a `Cargo.toml`, `package.json` …), so files of two projects each get answers about their own.
   - `settings.rs` — the settings file: reading it, applying it, and writing back what is changed from within the app (zoom, word wrap).
-- `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing.
+- `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing. `bars.rs` has the version at the menu bar's right end and the buttons at the status bar's ends.
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
   - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
   - `render.rs` — the per-frame render (text areas, rectangles, the render pass).

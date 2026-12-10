@@ -216,12 +216,13 @@ impl WindowState {
     /// Where the branch name is in the status bar: its left edge. `None`
     /// outside a repository.
     pub(crate) fn branch_left(&self) -> Option<f32> {
-        (!self.branch.is_empty()).then(|| self.width() - PADDING - self.branch_width)
+        (!self.branch.is_empty()).then(|| self.status_right() - PADDING / 2.0 - self.branch_width)
     }
 
     /// Is `(x, y)` on the branch name in the status bar?
     pub(crate) fn on_branch(&self, x: f32, y: f32) -> bool {
         y >= self.height() - STATUS_BAR_HEIGHT
+            && x < self.status_right()
             && self.branch_left().is_some_and(|left| x >= left - PADDING)
     }
 

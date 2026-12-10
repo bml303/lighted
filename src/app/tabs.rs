@@ -4,6 +4,7 @@ use winit::keyboard::KeyCode;
 
 use crate::app::{Application, PendingAction};
 use crate::editor::Editor;
+use crate::view::bars::BarButton;
 use crate::view::sidebar::SidebarEntry;
 
 impl Application {
@@ -362,6 +363,34 @@ impl Application {
         }
         state.reflow_text();
         state.window.request_redraw();
+    }
+
+    /// A click on a status-bar button: show what it is for, or hide it if
+    /// it is showing. The file tree and the source-control list share the
+    /// sidebar, so one of them replaces the other.
+    pub(crate) fn press_bar_button(&mut self, button: BarButton) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let on = state.button_on(button);
+        match button {
+            BarButton::Terminal => self.toggle_terminal(),
+            _ if on => self.toggle_sidebar(),
+            BarButton::Changes => self.show_changes(),
+            BarButton::Files if state.sidebar_open => {
+                // The source-control list is showing: the tree replaces it.
+                state.sidebar_changes = false;
+                state.sidebar_focused = true;
+                state.sidebar_selected = 0;
+                state.sidebar_top = 0;
+                state.rebuild_sidebar();
+                state.window.request_redraw();
+            }
+            BarButton::Files => {
+                state.sidebar_changes = false;
+                self.toggle_sidebar();
+            }
+        }
     }
 
     /// Keyboard navigation while the sidebar is focused. Returns true if the

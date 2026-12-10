@@ -16,7 +16,12 @@ to see the active file, the cursor and the selected text.
 - Before changing a file, check editor_state for documents with unsaved \
 changes. lighted reloads a file that changes on disk, but not while the user \
 has unsaved changes in it: editing such a file on disk leaves two versions. \
-Read the user's version with read_buffer, and say so before you change it.
+To change such a file, use propose_change: the change goes into the user's \
+version once they accept it. Read that version with read_buffer.
+- propose_change also suits any change the user wants to review before it \
+is made, or asks to see in the editor. It shows the change as a diff; the \
+user accepts or rejects it there. proposal_status tells you which, and can \
+wait for it.
 - For where something is defined or used, its type, or the current errors, \
 the language-server tools (definition, references, hover, diagnostics, \
 symbols) are more accurate than searching the text, and need no build.
@@ -24,7 +29,7 @@ symbols) are more accurate than searching the text, and need no build.
 terminal_output shows the editor's integrated terminal.
 - show_in_editor opens a file at a place, or selects a range, for the user \
 to see. Use it when they ask to be shown something; it moves their view. \
-The other tools change nothing.
+Apart from it and propose_change, the tools change nothing.
 
 Lines and columns are 1-based; columns count characters. Positions refer to \
 the text as the editor holds it, which can differ from the disk when a file \
@@ -62,7 +67,63 @@ pub(crate) fn list() -> Vec<Value> {
         "idempotentHint": true,
         "openWorldHint": false,
     });
+    // (Changes text, but only once the user accepts.)
+    let proposes = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+    });
     vec![
+        json!({
+            "name": "propose_change",
+            "title": "Propose a change for review",
+            "description": "Show the user a change to one or more files as a diff in the \
+                editor, for them to accept or reject. Each edit replaces an old_text, \
+                which must occur exactly once in the file, with a new_text; edits to the \
+                same file apply in order. The old text is the file as the editor holds \
+                it, unsaved changes included. For a new file, give an empty old_text. \
+                Returns at once with the proposal's id; proposal_status gives the \
+                user's decision. Accepted changes go into the open document (saved if \
+                it had no unsaved changes) or, for a file that is not open, onto disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string", "description": "What the change does, in a few words, for the user." },
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "The file: absolute, or relative to the current directory." },
+                                "old_text": { "type": "string", "description": "The text to replace, exactly as it is; it must occur once. Empty for a new or empty file." },
+                                "new_text": { "type": "string", "description": "What replaces it." },
+                            },
+                            "required": ["path", "old_text", "new_text"],
+                        },
+                    },
+                },
+                "required": ["summary", "edits"],
+            },
+            "annotations": proposes,
+        }),
+        tool(
+            "proposal_status",
+            "Decision on a proposed change",
+            "Whether the user accepted or rejected a change shown with \
+             propose_change: \"accepted\" (with what became of each file), \
+             \"rejected\" (with why), or \"pending\". With wait_seconds, waits up \
+             to that long for the decision.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1, "description": "The id propose_change returned." },
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 25, "description": "How long to wait for a decision, at most 25. Default: 0 (answer at once)." },
+                },
+                "required": ["id"],
+            }),
+        ),
         json!({
             "name": "show_in_editor",
             "title": "Show in the editor",

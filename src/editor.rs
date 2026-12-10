@@ -183,13 +183,17 @@ struct SnippetSession {
     revision: u64,
 }
 
-/// What a diff tab shows: a file's changes against the last commit.
+/// What a diff tab shows: a file's changes against the last commit, or a
+/// change an agent proposes (see `app::review`).
 pub struct DiffOf {
     /// The file (absolute).
     pub path: std::path::PathBuf,
     /// For every line of the document: what it is, and its line in the
     /// file (`None` for a removed line).
     pub rows: Vec<(crate::git::DiffKind, Option<usize>)>,
+    /// For a proposed change: the proposal's id. (The old side is then
+    /// the document as the editor holds it, not the last commit.)
+    pub proposal: Option<u64>,
 }
 
 pub struct Editor {
@@ -375,7 +379,12 @@ impl Editor {
         }
         if let Some(diff) = &self.diff {
             let name = diff.path.file_name().unwrap_or(diff.path.as_os_str());
-            return format!("Changes: {}", name.to_string_lossy());
+            let kind = if diff.proposal.is_some() {
+                "Proposed"
+            } else {
+                "Changes"
+            };
+            return format!("{kind}: {}", name.to_string_lossy());
         }
         match &self.source {
             Some(p) => std::path::Path::new(p)
