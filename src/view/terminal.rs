@@ -121,6 +121,15 @@ impl WindowState {
         )
     }
 
+    /// The cell (row, column) at `x`, `y`, kept inside the screen.
+    pub(crate) fn terminal_cell_at(&self, x: f32, y: f32) -> (u16, u16) {
+        let (ox, oy) = self.terminal_origin().unwrap_or((0.0, 0.0));
+        let (rows, cols) = self.terminal_grid();
+        let row = ((y - oy) / self.terminal_line_height).floor().max(0.0) as u16;
+        let col = ((x - ox) / self.terminal_char_width).floor().max(0.0) as u16;
+        (row.min(rows - 1), col.min(cols - 1))
+    }
+
     pub(crate) fn in_terminal(&self, x: f32, y: f32) -> bool {
         self.terminal_rect()
             .is_some_and(|(tx, ty, tw, th)| x >= tx && x < tx + tw && y >= ty && y < ty + th)

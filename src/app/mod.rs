@@ -654,14 +654,14 @@ impl winit::application::ApplicationHandler for Application {
                         return;
                     };
                     // Over the terminal it scrolls back through its output.
-                    if state
-                        .last_mouse
-                        .is_some_and(|(x, y)| state.in_terminal(x, y))
+                    if let Some((x, y)) = state.last_mouse
+                        && state.in_terminal(x, y)
                     {
                         state.terminal.wheel -= d_lines;
                         let rows = state.terminal.wheel.trunc();
                         state.terminal.wheel -= rows;
-                        self.scroll_terminal(rows as i32);
+                        let cell = state.terminal_cell_at(x, y);
+                        self.scroll_terminal(rows as i32, cell);
                         return;
                     }
                     // Over the file tree the wheel scrolls the tree.
