@@ -263,6 +263,12 @@ impl Terminal {
         }
     }
 
+    /// The last `count` lines of output, earlier output kept for scrolling
+    /// back included (see `recent_lines`).
+    pub(crate) fn recent_lines(&mut self, count: usize) -> Vec<String> {
+        recent_lines(&mut self.parser, count)
+    }
+
     /// Scroll back through earlier output by `rows` (negative: forward
     /// again). Programs that take over the screen have none.
     pub(crate) fn scroll_back(&mut self, rows: i32) {
@@ -276,6 +282,41 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.child.kill();
     }
+}
+
+/// The last `count` lines of what `parser` shows: the screen, and before
+/// it the lines kept for scrolling back. Blank lines at the end (the
+/// screen below the prompt) are left out, and the spaces at the end of
+/// each line. Where the screen is scrolled to is as it was.
+fn recent_lines(parser: &mut vt100::Parser, count: usize) -> Vec<String> {
+    let screen = parser.screen_mut();
+    let was = screen.scrollback();
+    let (rows, cols) = screen.size();
+    let rows = usize::from(rows.get());
+    let width = cols.get();
+    // The lines kept, a screenful at a time from the oldest needed (the
+    // screen scrolled back by `back` rows shows those lines first).
+    screen.set_scrollback(usize::MAX);
+    let kept = screen.scrollback();
+    let mut back = kept.min(count);
+    let mut lines: Vec<String> = Vec::new();
+    while back > 0 {
+        screen.set_scrollback(back);
+        let take = back.min(rows);
+        lines.extend(screen.rows(0, width).take(take));
+        back -= take;
+    }
+    screen.set_scrollback(0);
+    lines.extend(screen.rows(0, width));
+    screen.set_scrollback(was);
+    for line in &mut lines {
+        line.truncate(line.trim_end().len());
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let skip = lines.len().saturating_sub(count);
+    lines.split_off(skip)
 }
 
 /// What a key press sends to the shell, the way xterm encodes it. `text`
@@ -427,6 +468,37 @@ mod tests {
     const CTRL: (bool, bool, bool) = (true, false, false);
     const ALT: (bool, bool, bool) = (false, true, false);
     const SHIFT: (bool, bool, bool) = (false, false, true);
+
+    #[test]
+    fn recent_lines_reach_back_into_the_scrollback() {
+        // A screen of 3 rows; 10 lines of output, then a prompt.
+        let parser_of = |rows, cols| {
+            let (rows, cols) = size(rows, cols);
+            vt100::Parser::new(rows, cols, 100)
+        };
+        let mut parser = parser_of(3, 20);
+        for n in 1..=10 {
+            parser.process(format!("line {n}\r\n").as_bytes());
+        }
+        parser.process(b"$ ");
+        let all: Vec<String> = (1..=10)
+            .map(|n| format!("line {n}"))
+            .chain(["$".into()])
+            .collect();
+        assert_eq!(recent_lines(&mut parser, 100), all);
+        assert_eq!(recent_lines(&mut parser, 4), all[7..]);
+        // Fewer lines than a screen, and none.
+        assert_eq!(recent_lines(&mut parser, 2), all[9..]);
+        assert!(recent_lines(&mut parser, 0).is_empty());
+        // Where the screen was scrolled to stays.
+        parser.screen_mut().set_scrollback(5);
+        recent_lines(&mut parser, 100);
+        assert_eq!(parser.screen().scrollback(), 5);
+        // A screen with blank rows below the prompt.
+        let mut parser = parser_of(5, 20);
+        parser.process(b"one\r\n$ ");
+        assert_eq!(recent_lines(&mut parser, 10), ["one", "$"]);
+    }
 
     #[test]
     fn keys_are_encoded_like_xterm() {

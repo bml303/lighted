@@ -19,6 +19,13 @@ fn workspace_root(file: &std::path::Path, markers: &[&str]) -> std::path::PathBu
         .to_path_buf()
 }
 
+/// The key in `lsp_clients` of the server `server` runs for `file`: there
+/// is one per kind of server and workspace.
+pub(crate) fn server_key(server: &language::Server, file: &std::path::Path) -> String {
+    let root = workspace_root(file, server.root_markers);
+    format!("{} {}", server.program, root.display())
+}
+
 /// A document as a language server knows it.
 pub(crate) struct OpenDocument {
     /// The server it is open in (a key of `lsp_clients`) and its URI.
@@ -125,7 +132,7 @@ impl Application {
         // A server analyzes one workspace, so there is one per kind of
         // server and workspace: a file of another project gets its own.
         let root = workspace_root(std::path::Path::new(source), server.root_markers);
-        let key = format!("{} {}", server.program, root.display());
+        let key = server_key(server, std::path::Path::new(source));
         if !self.lsp_clients.contains_key(&key) {
             if self.lsp_unavailable.contains(server.program) {
                 return;
@@ -241,7 +248,8 @@ impl Application {
                 }
                 // The answer to a request of ours.
                 (Some(_), None) => {
-                    let _ = self.completion_response(&server, &msg)
+                    let _ = self.mcp_response(&server, &msg)
+                        || self.completion_response(&server, &msg)
                         || self.hover_response(&server, &msg)
                         || self.definition_response(&server, &msg)
                         || self.references_response(&server, &msg)

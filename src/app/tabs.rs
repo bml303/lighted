@@ -284,6 +284,7 @@ impl Application {
         // The servers were analyzing the project being left. (Dropping a
         // client stops its server.)
         self.lsp_clients.clear();
+        self.mcp_servers_stopped();
         self.lsp_open.clear();
         self.problems.clear();
         self.hints_pending.clear();

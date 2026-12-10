@@ -11,6 +11,8 @@
 //! - `find`, `git`, `highlight`, `lsp`, `project`, `theme` — self-contained helpers
 //!   (search matching, git CLI parsing, tree-sitter highlighting, the LSP
 //!   client, Zed theme loading).
+//! - `mcp` — the MCP interface: a socket each instance answers on, and
+//!   `lighted --mcp`, the server a coding agent starts.
 //!
 //! Rendering pipeline (`view`):
 //!
@@ -42,6 +44,7 @@ mod highlight;
 mod language;
 mod lsp;
 mod markdown;
+mod mcp;
 mod project;
 mod snippet;
 mod terminal;
@@ -67,6 +70,7 @@ fn main() {
             println!("{}", cli::VERSION);
             return;
         }
+        cli::Invocation::Mcp => std::process::exit(mcp::bridge::run()),
         cli::Invocation::Mistake(what) => {
             eprintln!("lighted: {what}\nTry 'lighted --help'.");
             std::process::exit(2);
