@@ -150,6 +150,41 @@ impl Application {
             // The language-server tools ask, and are answered once the
             // server is (see `mcp_response`); the others answer at once.
             // Waiting for the user's decision is answered when it comes.
+            // So is the answer to a question.
+            if tool == "ask_user" {
+                let question = arguments["question"].as_str().unwrap_or("").trim();
+                if question.is_empty() {
+                    reply.send(Err("`question` is required".to_string()));
+                    continue;
+                }
+                let choices: Vec<String> = arguments["choices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str())
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(String::from)
+                    .collect();
+                let wait = arguments["wait_seconds"].as_u64().unwrap_or(25);
+                self.ask_user(
+                    question.to_string(),
+                    choices,
+                    Duration::from_secs(wait),
+                    reply,
+                );
+                continue;
+            }
+            if tool == "user_answer" {
+                match arguments["id"].as_u64() {
+                    Some(id) => {
+                        let wait = arguments["wait_seconds"].as_u64().unwrap_or(0);
+                        self.user_answer(id, Duration::from_secs(wait), reply);
+                    }
+                    None => reply.send(Err("`id` must be a number".to_string())),
+                }
+                continue;
+            }
             if tool == "proposal_status" {
                 match arguments["id"].as_u64() {
                     Some(id) => {
@@ -280,6 +315,10 @@ impl Application {
         let proposals = self.pending_proposals();
         if proposals.as_array().is_some_and(|list| !list.is_empty()) {
             state_json["proposals_waiting"] = proposals;
+        }
+        let questions = self.waiting_questions();
+        if questions.as_array().is_some_and(|list| !list.is_empty()) {
+            state_json["questions_waiting"] = questions;
         }
 
         // The active document, with the cursor and what is in view.

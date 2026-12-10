@@ -97,6 +97,7 @@ pub(crate) enum Command {
     BlameLine,
     AcceptChange,
     RejectChange,
+    AnswerAgent,
 }
 
 impl Command {
@@ -182,6 +183,7 @@ impl Command {
         Command::BlameLine,
         Command::AcceptChange,
         Command::RejectChange,
+        Command::AnswerAgent,
     ];
 
     /// The command's identifier in a keymap file: its variant name in
@@ -286,6 +288,7 @@ impl Command {
             Command::BlameLine => "Blame Line",
             Command::AcceptChange => "Accept Proposed Change",
             Command::RejectChange => "Reject Proposed Change",
+            Command::AnswerAgent => "Answer the Agent's Question",
         }
     }
 }
@@ -541,6 +544,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("alt-shift-f3", Command::PrevChange),
     ("alt-b", Command::BlameLine),
     ("alt-enter", Command::AcceptChange),
+    ("alt-a", Command::AnswerAgent),
 ];
 
 /// Maps chords to commands.

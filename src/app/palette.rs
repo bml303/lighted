@@ -160,6 +160,7 @@ impl Application {
             PaletteChoice::Rename(name) => self.rename_to(name),
             PaletteChoice::Action(index) => self.run_code_action(index),
             PaletteChoice::Commit(message) => self.commit(message),
+            PaletteChoice::Answer { id, text } => self.answer_question(id, text),
             PaletteChoice::Branch { name, create } => self.switch_branch(name, create),
             PaletteChoice::Symbol {
                 path,

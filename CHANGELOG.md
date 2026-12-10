@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.6.0
+
+- An agent can ask you a question in the window (MCP `ask_user`). It waits in the status bar without taking the keyboard, and the window asks for your attention if it is behind others. Alt+A, or a click on the status line, opens it in the palette: pick one of the answers offered, or type your own. Esc leaves it for later. The agent gets the answer at once if it comes within 25 seconds, or later from `user_answer`.
+
 ## 0.5.1
 
 - A custom title bar (opt-in, Linux) is planned in the milestones, and the MCP milestone shows what 0.4.0 and 0.5.0 built.

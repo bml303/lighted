@@ -23,7 +23,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0) and uses the language servers' refactorings (0.5.0); still to come: it asks you questions and runs commands where you see them | Done: 5 sessions. Left: 3–4 |
+| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0) and asks you questions (0.6.0); still to come: it runs commands where you see them | Done: 6 sessions. Left: 2–3 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | 1–2 sessions |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
@@ -90,7 +90,7 @@ A server's change is proposed as edits of the blocks it changes, each with two l
 
 ### 6. Asking you (1 session)
 
-`ask_user(question, choices?)` shows a question in the window and returns your answer. With choices, they are listed as in the command palette and picked with the arrow keys and Enter; without, you type a line. Escape answers "no answer". It returns at once with an id, like `propose_change`, and is waited for the same way, because you may not be looking. The window shows that a question is waiting even when another app has the focus (the title gets a mark; a desktop notification would be a later option).
+*Built in 0.6.0.* `ask_user(question, choices?, wait_seconds?)` asks in the window. The question does not take the keyboard when it arrives (your next keys would answer it): it waits in the status bar ("Agent asks: … · Alt+A answers"), and the window asks the desktop for your attention if it is not in front. Alt+A or a click on that line opens it in the palette: the question above the input, the choices listed (picked with the arrow keys and Enter), and any other typed answer taken as it is. Escape leaves it waiting. `ask_user` waits up to 25 seconds for the answer; if it has not come, it returns an id, and `user_answer(id, wait_seconds)` waits further, the way `proposal_status` does. A question unanswered for half an hour is dropped.
 
 MCP has a feature of its own for this ("elicitation"), but there it is the *agent's* program that asks, in its own window. Asking in the editor fits when the question is about what you see there.
 

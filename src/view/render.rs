@@ -1094,6 +1094,7 @@ impl WindowState {
                 let review = editor.diff.as_ref()?.proposal.is_some();
                 self.review_status.clone().filter(|_| review)
             })
+            .or_else(|| self.question_status.clone())
             .unwrap_or_else(|| {
                 editor
                     .diagnostics
