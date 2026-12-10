@@ -37,6 +37,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// a symbol is used may need a while.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a caller waits for a tool's answer: a little longer than the
+/// editor waits itself, so that its own "did not answer in time" is what
+/// is seen.
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(35);
+
 /// The directory the sockets are in. `None` without `XDG_RUNTIME_DIR`:
 /// there is then no place that is private to the user for certain.
 pub(crate) fn socket_dir() -> Option<PathBuf> {
@@ -190,12 +195,13 @@ pub(crate) enum CallError {
 }
 
 /// Ask the instance listening on `socket` to run `tool`, for a program
-/// whose current directory is `cwd`.
+/// whose current directory is `cwd`, and wait up to `wait` for the answer.
 pub(crate) fn call(
     socket: &Path,
     tool: &str,
     arguments: &Value,
     cwd: &Path,
+    wait: Duration,
 ) -> Result<Value, CallError> {
     let mut stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
@@ -210,11 +216,7 @@ pub(crate) fn call(
         Err(err) => return Err(CallError::Failed(format!("cannot connect: {err}"))),
     };
     let failed = |err: std::io::Error| CallError::Failed(format!("lost the editor: {err}"));
-    // (A little longer than the editor waits itself, so its own
-    // "did not answer in time" is what is seen.)
-    stream
-        .set_read_timeout(Some(ANSWER_TIMEOUT + Duration::from_secs(5)))
-        .map_err(failed)?;
+    stream.set_read_timeout(Some(wait)).map_err(failed)?;
     let request = json!({ "tool": tool, "arguments": arguments, "cwd": cwd });
     writeln!(stream, "{request}").map_err(failed)?;
     let mut line = String::new();
@@ -259,14 +261,21 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        let answer = call(&socket, "echo", &json!({ "x": 1 }), Path::new("/")).expect("answered");
+        let answer = call(
+            &socket,
+            "echo",
+            &json!({ "x": 1 }),
+            Path::new("/"),
+            CALL_TIMEOUT,
+        )
+        .expect("answered");
         assert_eq!(answer, json!({ "x": 1 }));
 
         // Once the listener is gone, so is its socket.
         drop(editor.join().unwrap());
         assert!(!socket.exists());
         assert!(matches!(
-            call(&socket, "echo", &json!({}), Path::new("/")),
+            call(&socket, "echo", &json!({}), Path::new("/"), CALL_TIMEOUT),
             Err(CallError::Gone)
         ));
         let _ = std::fs::remove_dir_all(&dir);

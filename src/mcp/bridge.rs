@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use super::socket::{self, CallError};
 use super::tools;
 
+/// How long a window may take to say what it has open.
+const DESCRIBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The protocol version spoken when the client asks for none we know.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -148,11 +151,12 @@ impl Instance {
 }
 
 /// The running instances. Sockets nobody listens on any more are
-/// removed: their instance has ended without doing so.
+/// removed: their instance has ended without doing so. One too busy to
+/// say what it has open within `DESCRIBE_TIMEOUT` is passed over.
 fn instances(cwd: &Path) -> Vec<Instance> {
     let mut found = Vec::new();
     for path in socket::sockets() {
-        match socket::call(&path, "describe", &json!({}), cwd) {
+        match socket::call(&path, "describe", &json!({}), cwd, DESCRIBE_TIMEOUT) {
             Ok(description) => found.push(Instance::from_description(path, &description)),
             Err(CallError::Gone) => {
                 let _ = std::fs::remove_file(&path);
@@ -210,7 +214,14 @@ fn call_editor(name: &str, arguments: &Value, cwd: &Path) -> Result<Value, Strin
             open.join("; ")
         ));
     };
-    socket::call(&instance.socket, name, arguments, &cwd).map_err(|err| match err {
+    socket::call(
+        &instance.socket,
+        name,
+        arguments,
+        &cwd,
+        socket::CALL_TIMEOUT,
+    )
+    .map_err(|err| match err {
         CallError::Gone => "that lighted window has just closed".to_string(),
         CallError::Failed(why) => why,
     })

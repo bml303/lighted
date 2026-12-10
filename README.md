@@ -276,8 +276,10 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 **Coding agents (MCP):** a coding agent such as Claude Code can see what the editor knows that the files on disk do not. That is what you are looking at (the active file, the cursor and the selected text), changes you have not saved, and the language servers' answers. `lighted --mcp` is the [MCP](https://modelcontextprotocol.io) server the agent starts. It passes the agent's questions to the running lighted that has the agent's project open: the window whose folder holds the agent's current directory, or else one with a file of it open. For Claude Code:
 
 ```sh
-claude mcp add lighted -- lighted --mcp
+claude mcp add --scope user lighted -- lighted --mcp
 ```
+
+(`--scope user` makes it available in every project: which window it talks to follows from the directory Claude Code runs in.)
 
 - No tool changes any text. `show_in_editor` opens a file at a place or selects a range, for when you ask the agent to show you something (Alt+- goes back); the others only read. `editor_state` gives the project folder, the active document with its cursor, selection and the lines in view, the panes, and every open document with whether it has unsaved changes. `read_buffer` gives a document's text as the editor holds it. `diagnostics`, `hover`, `definition`, `references`, `document_symbols` and `workspace_symbols` ask the language servers lighted runs. `terminal_output` gives the last lines of the integrated terminal, scrollback included.
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
