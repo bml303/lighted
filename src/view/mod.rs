@@ -67,6 +67,9 @@ pub(crate) struct WindowState {
     pub(crate) viewport: Viewport,
     pub(crate) atlas: TextAtlas,
     pub(crate) text_renderer: TextRenderer,
+    /// Draws the overlay text (dropdown, palette, completion, hover) on top
+    /// of the rest; separate so both can be prepared for the same pass.
+    pub(crate) overlay_renderer: TextRenderer,
 
     /// One view per open document, parallel to `Application::editors`; the
     /// one at `active` is drawn. See `view::doc`.
@@ -286,6 +289,8 @@ impl WindowState {
             TextAtlas::with_color_mode(&device, &queue, &cache, swapchain_format, ColorMode::Web);
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
+        let overlay_renderer =
+            TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
 
         // Sidebar text buffer (empty until the sidebar is opened).
         let sidebar_buffer = Buffer::new(
@@ -385,6 +390,7 @@ impl WindowState {
             viewport,
             atlas,
             text_renderer,
+            overlay_renderer,
             views: Vec::new(),
             font_size: DEFAULT_FONT_SIZE,
             line_height: line_height_for(DEFAULT_FONT_SIZE),

@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.2.4
+
+- Fixed: the editor could crash ("Buffer with 'glyphon vertices' label has been destroyed") while a dropdown, the command palette, a completion list or a hover popup was open. The popup text now has its own text renderer.
+
 ## 0.2.3
 
 - The README opens with the icon and with what the editor is today.

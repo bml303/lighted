@@ -770,6 +770,61 @@ impl WindowState {
             }
         };
 
+        // Overlay text — the open dropdown's items, the command palette's
+        // rows, the completion or the hover popup — drawn on top of the
+        // overlay's background. It has its own renderer, prepared before the
+        // pass: preparing the main renderer a second time could replace the
+        // vertex buffer the first text draw already recorded.
+        let hover_text = self.hover_text();
+        let overlay = match (self.dropdown_geometry(), self.palette_text_origin()) {
+            ((Some((bx, by, _, _)), _), _) => {
+                Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0, bounds))
+            }
+            (_, Some((px, py))) => Some((&self.palette_buffer, px, py, bounds)),
+            // The completion popup shows only when neither is open,
+            // the hover popup (cut off at its box: it scrolls) only
+            // when none of the three is.
+            _ => self
+                .completion_text_origin()
+                .map(|(cx, cy)| (&self.completion_buffer, cx, cy, bounds))
+                .or_else(|| {
+                    let ((hx, hy), (cx, cy, cw, ch)) = hover_text?;
+                    let clip = TextBounds {
+                        left: cx as i32,
+                        top: cy as i32,
+                        right: (cx + cw) as i32,
+                        bottom: (cy + ch) as i32,
+                    };
+                    Some((&self.hover.as_ref()?.buffer, hx, hy, clip))
+                }),
+        };
+        let has_overlay = if let Some((buffer, left, top, bounds)) = overlay {
+            let mut overlay_areas = [TextArea {
+                buffer,
+                left,
+                top,
+                scale: 1.0,
+                bounds,
+                default_color: fg,
+                custom_glyphs: &[],
+            }];
+            zoom_area(&mut overlay_areas[0], self.ui_scale);
+            self.overlay_renderer
+                .prepare(
+                    &self.device,
+                    &self.queue,
+                    &mut self.font_system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    overlay_areas,
+                    &mut self.swash_cache,
+                )
+                .expect("failed to prepare overlay text");
+            true
+        } else {
+            false
+        };
+
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -823,56 +878,9 @@ impl WindowState {
             pass.set_vertex_buffer(0, self.rect_vertex_buffer.slice(..));
             pass.draw(behind_text as u32..vertices.len() as u32, 0..1);
 
-            // 4) Overlay text — the open dropdown's items or the command
-            //    palette's rows — on top of the overlay's background.
-            //    (prepare() rebuilds the glyph vertex list, so this second
-            //    pass must follow the first render.)
-            let hover_text = self.hover_text();
-            let overlay = match (self.dropdown_geometry(), self.palette_text_origin()) {
-                ((Some((bx, by, _, _)), _), _) => {
-                    Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0, bounds))
-                }
-                (_, Some((px, py))) => Some((&self.palette_buffer, px, py, bounds)),
-                // The completion popup shows only when neither is open,
-                // the hover popup (cut off at its box: it scrolls) only
-                // when none of the three is.
-                _ => self
-                    .completion_text_origin()
-                    .map(|(cx, cy)| (&self.completion_buffer, cx, cy, bounds))
-                    .or_else(|| {
-                        let ((hx, hy), (cx, cy, cw, ch)) = hover_text?;
-                        let clip = TextBounds {
-                            left: cx as i32,
-                            top: cy as i32,
-                            right: (cx + cw) as i32,
-                            bottom: (cy + ch) as i32,
-                        };
-                        Some((&self.hover.as_ref()?.buffer, hx, hy, clip))
-                    }),
-            };
-            if let Some((buffer, left, top, bounds)) = overlay {
-                let mut overlay_areas = [TextArea {
-                    buffer,
-                    left,
-                    top,
-                    scale: 1.0,
-                    bounds,
-                    default_color: fg,
-                    custom_glyphs: &[],
-                }];
-                zoom_area(&mut overlay_areas[0], self.ui_scale);
-                self.text_renderer
-                    .prepare(
-                        &self.device,
-                        &self.queue,
-                        &mut self.font_system,
-                        &mut self.atlas,
-                        &self.viewport,
-                        overlay_areas,
-                        &mut self.swash_cache,
-                    )
-                    .expect("failed to prepare overlay text");
-                self.text_renderer
+            // 4) Overlay text, prepared above.
+            if has_overlay {
+                self.overlay_renderer
                     .render(&self.atlas, &self.viewport, &mut pass)
                     .expect("failed to render overlay text");
             }
