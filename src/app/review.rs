@@ -58,6 +58,19 @@ pub(crate) struct Proposal {
     pub(crate) summary: String,
     pub(crate) files: Vec<ProposedFile>,
     pub(crate) decision: Option<Decision>,
+    /// For each file, the text its review tab was last drawn from (see
+    /// `sync_review_tabs`), and why its edits no longer fit it, if they
+    /// do not.
+    seen: Vec<Option<Seen>>,
+    unfit: Vec<Option<String>>,
+}
+
+/// Which text of a file a review tab was drawn from: the open document's
+/// at a revision, or the file's as last modified.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Seen {
+    Document(u64, u64),
+    File(Option<std::time::SystemTime>, u64),
 }
 
 /// A `proposal_status` call waiting for the user to decide.
@@ -308,16 +321,112 @@ impl Application {
             self.show_new_document();
             self.select_in_active(first, 0, 0);
         }
+        let seen = files.iter().map(|f| Some(self.seen(&f.path))).collect();
+        let unfit = vec![None; files.len()];
         self.proposals.push(Proposal {
             id,
             summary,
             files,
             decision: None,
+            seen,
+            unfit,
         });
         if let Some(state) = self.window_state.as_mut() {
             state.window.request_redraw();
         }
         Ok(id)
+    }
+
+    /// Which text of `path` the editor has now (see `Seen`).
+    fn seen(&self, path: &Path) -> Seen {
+        match self.editor_of(path) {
+            Some(doc) => {
+                let editor = &self.editors[doc];
+                Seen::Document(editor.id, editor.revision())
+            }
+            None => {
+                let meta = std::fs::metadata(path).ok();
+                Seen::File(
+                    meta.as_ref().and_then(|m| m.modified().ok()),
+                    meta.map_or(0, |m| m.len()),
+                )
+            }
+        }
+    }
+
+    /// Keep the review tabs of the proposals waiting in step with their
+    /// files: when a file has changed (typed in, or written on disk), its
+    /// tab shows the edits applied to the text as it is now; if they no
+    /// longer fit it, the tab keeps what it showed, and the status line
+    /// says why. Costs a comparison per file when nothing has changed.
+    pub(crate) fn sync_review_tabs(&mut self) {
+        let mut stale = Vec::new();
+        for (p, proposal) in self.proposals.iter().enumerate() {
+            if proposal.decision.is_some() {
+                continue;
+            }
+            for (f, file) in proposal.files.iter().enumerate() {
+                let now = self.seen(&file.path);
+                if proposal.seen[f] != Some(now) {
+                    stale.push((p, f, now));
+                }
+            }
+        }
+        for (p, f, now) in stale {
+            let (id, path, edits) = {
+                let proposal = &self.proposals[p];
+                let file = &proposal.files[f];
+                (proposal.id, file.path.clone(), file.edits.clone())
+            };
+            self.proposals[p].seen[f] = Some(now);
+            let rows = self.current_text(&path).and_then(|(old, _)| {
+                let new = apply_edits(&old, &edits)?;
+                Ok(review_rows(&old, &new))
+            });
+            match rows {
+                Ok(rows) => {
+                    self.proposals[p].unfit[f] = None;
+                    self.redraw_review_tab(id, &path, rows);
+                }
+                Err(why) => self.proposals[p].unfit[f] = Some(why),
+            }
+        }
+    }
+
+    /// Show `rows` in the review tab of proposal `id` for `path`.
+    fn redraw_review_tab(
+        &mut self,
+        id: u64,
+        path: &Path,
+        rows: Vec<(String, DiffKind, Option<usize>)>,
+    ) {
+        let Some(doc) = self.editors.iter().position(|e| {
+            e.diff
+                .as_ref()
+                .is_some_and(|d| d.proposal == Some(id) && d.path == path)
+        }) else {
+            return;
+        };
+        let editor = &mut self.editors[doc];
+        let text: Vec<&str> = rows.iter().map(|(text, _, _)| text.as_str()).collect();
+        editor.read_only = false;
+        editor.reload(&text.join("\n"));
+        editor.read_only = true;
+        editor.dirty = false;
+        let mut rows: Vec<_> = rows
+            .into_iter()
+            .map(|(_, kind, line)| (kind, line))
+            .collect();
+        rows.resize(editor.lines().len(), (DiffKind::Context, None));
+        if let Some(diff) = editor.diff.as_mut() {
+            diff.rows = rows;
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            for view in state.views_of(doc) {
+                state.sync_view_text(view, &self.editors[doc]);
+            }
+            state.set_diff_rows(doc, &self.editors[doc]);
+        }
     }
 
     /// The proposal the active tab shows, if it shows one.
@@ -339,6 +448,32 @@ impl Application {
             1 => String::new(),
             n => format!(" ({n} files)"),
         };
+        // A file changed so that the edits no longer fit says so first.
+        let path = self.editors[self.window_state.as_ref()?.active_doc()]
+            .diff
+            .as_ref()
+            .map(|d| d.path.clone());
+        let unfit = proposal
+            .files
+            .iter()
+            .zip(&proposal.unfit)
+            .find(|(file, unfit)| unfit.is_some() && Some(&file.path) == path.as_ref())
+            .or_else(|| {
+                proposal
+                    .files
+                    .iter()
+                    .zip(&proposal.unfit)
+                    .find(|(_, u)| u.is_some())
+            });
+        if let Some((file, Some(why))) = unfit {
+            let name = file.path.file_name().map_or_else(
+                || file.path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            return Some(format!(
+                "{what}: no longer fits {name} · Esc rejects · Alt+R rejects with a reason · {why}"
+            ));
+        }
         Some(format!(
             "{what}{files} · Alt+Enter accepts · Esc rejects · Alt+R rejects with a reason"
         ))

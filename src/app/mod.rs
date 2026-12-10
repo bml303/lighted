@@ -477,8 +477,10 @@ impl winit::application::ApplicationHandler for Application {
         }
         // The terminal panel may have changed size.
         self.sync_terminal_size();
-        // A previewed document may have been edited.
+        // A previewed document may have been edited, and so may a file a
+        // change is proposed for.
         self.sync_previews();
+        self.sync_review_tabs();
         // Proposals may have been decided or closed, and an agent waiting
         // for a decision may have waited long enough.
         let next_answer = self.sync_proposals();
