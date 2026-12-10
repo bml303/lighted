@@ -671,7 +671,10 @@ mod tests {
         use vt100::MouseProtocolEncoding as E;
         assert_eq!(wheel_event(true, (4, 9), E::Sgr), b"\x1b[<64;10;5M");
         assert_eq!(wheel_event(false, (0, 0), E::Sgr), b"\x1b[<65;1;1M");
-        assert_eq!(wheel_event(true, (0, 0), E::Default), [0x1b, b'[', b'M', 96, 33, 33]);
+        assert_eq!(
+            wheel_event(true, (0, 0), E::Default),
+            [0x1b, b'[', b'M', 96, 33, 33]
+        );
     }
 
     #[test]

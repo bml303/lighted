@@ -53,11 +53,20 @@ impl WindowState {
         self.set_font_size(self.font_size);
     }
 
-    /// The advance width of one monospace digit at `metrics`.
-    fn measure_char(&mut self, metrics: Metrics) -> f32 {
+    /// Does the system (or the app) have a font of family `name`?
+    pub(crate) fn font_installed(&self, name: &str) -> bool {
+        self.font_system.db().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(family, _)| family.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// The advance width of one monospace digit at `metrics`, in `attrs`.
+    fn measure_char(&mut self, metrics: Metrics, attrs: &glyphon::Attrs) -> f32 {
         let mut probe = glyphon::Buffer::new(&mut self.font_system, metrics);
         probe.set_size(None, None);
-        probe.set_text("0", &base_attrs(&self.theme), Shaping::Advanced, None);
+        probe.set_text("0", attrs, Shaping::Advanced, None);
         probe.shape_until_scroll(&mut self.font_system, false);
         probe
             .layout_runs()
@@ -77,13 +86,15 @@ impl WindowState {
 
         // Measure one monospace digit at the new size; the line-number
         // column width derives from it.
-        self.char_width = self.measure_char(metrics);
+        let attrs = base_attrs(&self.theme);
+        self.char_width = self.measure_char(metrics, &attrs);
 
         // The terminal's text is a size of its own.
         let terminal_size = (self.font_size * self.terminal_percent / 100.0).max(4.0);
         self.terminal_line_height = line_height_for(terminal_size);
         let terminal_metrics = Metrics::new(terminal_size, self.terminal_line_height);
-        self.terminal_char_width = self.measure_char(terminal_metrics);
+        let attrs = crate::view::style::terminal_attrs();
+        self.terminal_char_width = self.measure_char(terminal_metrics, &attrs);
         self.terminal.buffer.set_metrics(terminal_metrics);
         for view in &mut self.views {
             view.text_buffer.set_metrics(metrics);

@@ -34,6 +34,8 @@ pub(crate) struct Settings {
     pub(crate) hover_delay_ms: u64,
     /// The program the terminal runs. `None`: the user's login shell.
     pub(crate) terminal_shell: Option<String>,
+    /// The terminal's font. `None`: the documents'.
+    pub(crate) terminal_font_family: Option<String>,
     /// The terminal's font size, in percent of the documents'.
     pub(crate) terminal_font_size: f32,
     /// Have the language server lay the document out before it is saved.
@@ -57,6 +59,7 @@ impl Default for Settings {
             zoom: 1.0,
             hover_delay_ms: 500,
             terminal_shell: None,
+            terminal_font_family: None,
             terminal_font_size: 100.0,
             format_on_save: false,
             inlay_hints: true,
@@ -79,6 +82,7 @@ impl Settings {
             "zoom": round(self.zoom),
             "hover_delay_ms": self.hover_delay_ms,
             "terminal_shell": self.terminal_shell,
+            "terminal_font_family": self.terminal_font_family,
             "terminal_font_size": round(self.terminal_font_size),
             "format_on_save": self.format_on_save,
             "inlay_hints": self.inlay_hints,
@@ -129,6 +133,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
             "font_family" => text().map(|name| settings.font_family = Some(name)),
             "font_ligatures" => value.as_bool().map(|on| settings.font_ligatures = on),
             "terminal_shell" => text().map(|shell| settings.terminal_shell = Some(shell)),
+            "terminal_font_family" => text().map(|name| settings.terminal_font_family = Some(name)),
             "font_size" => number(MIN_FONT_SIZE as f64, MAX_FONT_SIZE as f64)
                 .map(|size| settings.font_size = size as f32),
             "indent_width" => number(1.0, 16.0)
@@ -232,6 +237,18 @@ impl Application {
         if old.font_family != new.font_family {
             crate::view::style::set_document_font(new.font_family.as_deref());
             restyle = true;
+        }
+        if old.terminal_font_family != new.terminal_font_family {
+            crate::view::style::set_terminal_font(new.terminal_font_family.as_deref());
+            restyle = true;
+        }
+        for name in [&new.font_family, &new.terminal_font_family]
+            .into_iter()
+            .flatten()
+        {
+            if !state.font_installed(name) {
+                problems.push(format!("no font \"{name}\" is installed"));
+            }
         }
         if crate::view::style::set_ligatures(new.font_ligatures) {
             restyle = true;
@@ -347,6 +364,7 @@ mod tests {
                 zoom: 1.2,
                 hover_delay_ms: 300,
                 terminal_shell: Some("/bin/bash".to_string()),
+                terminal_font_family: None,
                 terminal_font_size: 80.0,
                 format_on_save: true,
                 inlay_hints: false,
@@ -427,6 +445,7 @@ mod tests {
             zoom: 0.9,
             hover_delay_ms: 0,
             terminal_shell: Some("c".to_string()),
+            terminal_font_family: Some("d".to_string()),
             terminal_font_size: 80.0,
             format_on_save: true,
             inlay_hints: false,
