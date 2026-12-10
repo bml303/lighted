@@ -1103,6 +1103,20 @@ impl WindowState {
                     .map(|d| d.message.lines().next().unwrap_or("").to_string())
                     .unwrap_or_default()
             });
+        // As much as fits before the branch name, or the terminal's
+        // button: the rest is cut off, with "…".
+        let right = self
+            .branch_left()
+            .map_or(self.status_right(), |left| left - PADDING);
+        let char_width = self.char_width * 13.0 / self.font_size;
+        let columns = ((right - self.status_text_left()) / char_width).max(1.0) as usize;
+        let msg = if msg.chars().count() > columns {
+            let mut cut: String = msg.chars().take(columns.saturating_sub(1)).collect();
+            cut.push('…');
+            cut
+        } else {
+            msg
+        };
         if msg != self.status_message {
             self.status_message = msg;
             // A question is set in bold.

@@ -155,6 +155,8 @@ pub(crate) struct Palette {
     /// Index into `matches` of the first listed row (the list scrolls to
     /// keep the selection visible).
     pub(crate) top: usize,
+    /// How many rows the input takes: a long one wraps.
+    pub(crate) input_rows: usize,
 }
 
 impl WindowState {
@@ -190,6 +192,7 @@ impl WindowState {
             matches: Vec::new(),
             selected: 0,
             top: 0,
+            input_rows: 1,
         });
         self.palette_refresh();
     }
@@ -449,7 +452,8 @@ impl WindowState {
                 text.push('\n');
             }
         }
-        text.push_str(&format!("> {}▏", palette.query));
+        // The input, wrapped: a commit message or an answer can be long.
+        let mut input = format!("> {}▏", palette.query);
         let empty_query = palette.query.is_empty();
         match &palette.mode {
             // A search says how much it found, next to the query.
@@ -459,16 +463,19 @@ impl WindowState {
                 } else {
                     ""
                 };
-                text.push_str(&format!("    {}{more} lines", hits.len()));
+                input.push_str(&format!("    {}{more} lines", hits.len()));
             }
             PaletteMode::References { places } => {
-                text.push_str(&format!("    used in {} places", places.len()));
+                input.push_str(&format!("    used in {} places", places.len()));
             }
             PaletteMode::Problems { summary, .. } => {
-                text.push_str(&format!("    {summary}"));
+                input.push_str(&format!("    {summary}"));
             }
             _ => {}
         }
+        let input = wrap(&input, columns.max(10));
+        palette.input_rows = input.len();
+        text.push_str(&input.join("\n  "));
         if palette.matches.is_empty() {
             text.push_str(match &palette.mode {
                 PaletteMode::Commands => "\n  no matching commands",
@@ -583,14 +590,15 @@ impl WindowState {
             PaletteMode::Question { lines, .. } => lines.len(),
             _ => 0,
         };
-        // One row for the input, then the list (or the "no matches" line).
-        let rows = header + 1 + listed.max(1);
+        // The input's rows, then the list (or the "no matches" line).
+        let input = palette.input_rows;
+        let rows = header + input + listed.max(1);
         let h = rows as f32 * MENU_ROW_HEIGHT + PALETTE_PAD * 2.0;
         let items = (0..listed)
             .map(|i| {
                 (
                     x,
-                    y + PALETTE_PAD + (header + i + 1) as f32 * MENU_ROW_HEIGHT,
+                    y + PALETTE_PAD + (header + input + i) as f32 * MENU_ROW_HEIGHT,
                     w,
                     MENU_ROW_HEIGHT,
                 )
@@ -617,30 +625,36 @@ impl WindowState {
 /// The most lines of a question the palette shows.
 const QUESTION_LINES: usize = 6;
 
-/// `text` in lines of at most `columns` characters, broken between words
-/// where it can be; its own line breaks are kept.
+/// `text` in lines of at most `columns` characters, broken after a space
+/// where it can be (the spaces there go); its own line breaks are kept,
+/// and so are the spaces within a line.
 fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
     let mut lines = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            let (have, more) = (line.chars().count(), word.chars().count());
-            if have > 0 && have + 1 + more > columns {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
+        for token in paragraph.split_inclusive(' ') {
+            let word = token.trim_end_matches(' ');
+            let have = line.chars().count();
+            if have > 0 && have + word.chars().count() > columns {
+                lines.push(line.trim_end().to_string());
+                line.clear();
             }
             // A word longer than a line is cut where the line ends.
-            let mut word: Vec<char> = word.chars().collect();
-            while line.chars().count() + word.len() > columns {
+            let mut rest: Vec<char> = token.chars().collect();
+            while line.chars().count() + rest.len() > columns
+                && line.chars().count() + rest.iter().filter(|c| **c != ' ').count() > columns
+            {
                 let room = columns - line.chars().count();
-                line.extend(word.drain(..room));
+                line.extend(rest.drain(..room));
                 lines.push(std::mem::take(&mut line));
             }
-            line.extend(word);
+            line.extend(rest);
         }
-        lines.push(line);
+        lines.push(line.trim_end().to_string());
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
     }
     lines
 }
@@ -709,6 +723,9 @@ mod tests {
         // Its own line breaks stay; a word too long for a line is cut.
         assert_eq!(wrap("a\nb", 10), ["a", "b"]);
         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        // Spaces within a line stay as typed.
+        assert_eq!(wrap("> a  b▏", 20), ["> a  b▏"]);
+        assert_eq!(wrap("", 5), [""]);
     }
 
     #[test]

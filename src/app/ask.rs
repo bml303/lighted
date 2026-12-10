@@ -2,7 +2,7 @@
 //!
 //! A question does not take the keyboard when it arrives: the user may be
 //! typing, and the next keys would answer it. It waits in the status bar
-//! ("Agent asks: … · Alt+A answers"), and the window asks for attention if
+//! ("Agent asks (Alt+A): …", cut off where the bar ends), and the window asks for attention if
 //! it is not in front. Alt+A, or a click on that line, opens it in the
 //! palette: the question above the input, the answers the agent offers
 //! listed below, and any other typed answer taken as it is. Esc closes the
@@ -91,7 +91,8 @@ impl Application {
         self.questions.iter().find(|q| q.outcome.is_none())
     }
 
-    /// What the status bar says while a question waits.
+    /// What the status bar says while a question waits (cut to fit by
+    /// `update_status`).
     pub(crate) fn question_status_line(&self) -> Option<String> {
         let question = self.waiting_question()?;
         let first = question.text.lines().next().unwrap_or("");
@@ -105,7 +106,8 @@ impl Application {
             0 => String::new(),
             n => format!(" (+{n} more)"),
         };
-        Some(format!("Agent asks: {first}{more} · Alt+A answers"))
+        // (The key first: the question may not fit.)
+        Some(format!("Agent asks (Alt+A){more}: {first}"))
     }
 
     /// Alt+A, or a click on the status line: open the question waiting
