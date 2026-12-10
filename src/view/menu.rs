@@ -87,6 +87,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::BlameLine,
             Command::AcceptChange,
             Command::RejectChange,
+            Command::RejectChangeWithReason,
         ],
     },
     MenuDef {

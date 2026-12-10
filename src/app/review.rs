@@ -16,6 +16,7 @@
 //! fit; if one no longer does, nothing changes and the proposal can only
 //! be rejected.
 
+use crate::view::palette::PaletteMode;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -338,7 +339,9 @@ impl Application {
             1 => String::new(),
             n => format!(" ({n} files)"),
         };
-        Some(format!("{what}{files} · Alt+Enter accepts · Esc rejects"))
+        Some(format!(
+            "{what}{files} · Alt+Enter accepts · Esc rejects · Alt+R rejects with a reason"
+        ))
     }
 
     /// The proposal waiting for the active tab's file, if there is just
@@ -369,22 +372,8 @@ impl Application {
     /// reject the proposal the active tab shows, or else the one waiting
     /// for the active tab's file.
     pub(crate) fn decide_active_proposal(&mut self, accept: bool) {
-        let found = match self.active_proposal() {
-            Some(id) => Ok(id),
-            None => self.proposal_for_active_file(),
-        };
-        let id = match found {
-            Ok(id) => id,
-            Err(0) => {
-                self.notify("No proposed change is waiting for this file".to_string());
-                return;
-            }
-            Err(n) => {
-                self.notify(format!(
-                    "{n} proposed changes are waiting for this file: decide in their tabs"
-                ));
-                return;
-            }
+        let Some(id) = self.proposal_to_decide() else {
+            return;
         };
         if !accept {
             self.decide(id, Decision::Rejected("the user rejected it".to_string()));
@@ -394,6 +383,65 @@ impl Application {
             Ok(done) => self.decide(id, Decision::Accepted(done)),
             Err(why) => self.notify(format!("{why} · Esc rejects the proposal")),
         }
+    }
+
+    /// The proposal the active tab shows, or else the one waiting for the
+    /// active tab's file; if there is none, or more than one, the user is
+    /// told so.
+    fn proposal_to_decide(&mut self) -> Option<u64> {
+        let found = match self.active_proposal() {
+            Some(id) => Ok(id),
+            None => self.proposal_for_active_file(),
+        };
+        match found {
+            Ok(id) => Some(id),
+            Err(0) => {
+                self.notify("No proposed change is waiting for this file".to_string());
+                None
+            }
+            Err(n) => {
+                self.notify(format!(
+                    "{n} proposed changes are waiting for this file: decide in their tabs"
+                ));
+                None
+            }
+        }
+    }
+
+    /// Alt+R: ask why, then reject the proposal `decide_active_proposal`
+    /// would decide; the agent is told the reason.
+    pub(crate) fn reject_with_reason_prompt(&mut self) {
+        let Some(id) = self.proposal_to_decide() else {
+            return;
+        };
+        let summary = self
+            .proposals
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.summary.clone())
+            .unwrap_or_default();
+        let what = format!(
+            "\n  Enter rejects \"{summary}\" and tells the agent why · Esc keeps it waiting"
+        );
+        if let Some(state) = self.window_state.as_mut() {
+            state.open_palette(PaletteMode::RejectReason { id, what }, String::new());
+        }
+    }
+
+    /// Reject proposal `id`, for `reason` (none given: just rejected).
+    pub(crate) fn reject_with_reason(&mut self, id: u64, reason: String) {
+        let still_waiting = self
+            .proposals
+            .iter()
+            .any(|p| p.id == id && p.decision.is_none());
+        if !still_waiting {
+            return;
+        }
+        let why = match reason.trim() {
+            "" => "the user rejected it".to_string(),
+            reason => format!("the user rejected it: {reason}"),
+        };
+        self.decide(id, Decision::Rejected(why));
     }
 
     /// Make the changes of proposal `id`: all of them, or (if one no

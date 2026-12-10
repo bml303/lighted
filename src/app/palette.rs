@@ -161,6 +161,7 @@ impl Application {
             PaletteChoice::Action(index) => self.run_code_action(index),
             PaletteChoice::Commit(message) => self.commit(message),
             PaletteChoice::AgentNote(note) => self.send_to_agent(note),
+            PaletteChoice::Reject { id, reason } => self.reject_with_reason(id, reason),
             PaletteChoice::Answer { id, text } => self.answer_question(id, text),
             PaletteChoice::Branch { name, create } => self.switch_branch(name, create),
             PaletteChoice::Symbol {
