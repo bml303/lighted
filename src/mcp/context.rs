@@ -84,7 +84,12 @@ fn list(names: &[String]) -> String {
 fn describe(state: &Value, cwd: &Path) -> String {
     let mut lines = vec!["What the user has open in lighted, their editor, right now:".to_string()];
     let active = &state["active"];
-    if active.is_object() {
+    // An empty new document (no file, nothing typed or selected) says
+    // nothing about what the user means.
+    let blank = active["path"].is_null()
+        && active["unsaved_changes"] != true
+        && active["selection"]["text"].is_null();
+    if active.is_object() && !blank {
         let mut line = format!(
             "- Active: {}, line {}, column {}",
             name(active, cwd),
@@ -249,5 +254,11 @@ add
         assert!(!text.contains(&"x".repeat(MAX_SELECTION + 1)));
         // No active document, nothing open: nothing to say.
         assert_eq!(describe(&json!({ "documents": [] }), Path::new("/p")), "");
+        // Nor an empty new document.
+        let blank = json!({
+            "active": { "title": "untitled", "unsaved_changes": false, "cursor": { "line": 1, "column": 1 } },
+            "documents": [ { "title": "untitled", "unsaved_changes": false, "errors": 0, "warnings": 0 } ],
+        });
+        assert_eq!(describe(&blank, Path::new("/p")), "");
     }
 }
