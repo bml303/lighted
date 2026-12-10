@@ -77,6 +77,11 @@ pub(crate) enum PaletteMode {
         id: u64,
         lines: Vec<String>,
         choices: Vec<String>,
+        /// Typing does not narrow the choices down: they are listed only
+        /// while nothing is typed, and anything typed is the answer. For a
+        /// question whose choices grant something (running a command),
+        /// so that a typed "run it later" is not taken for "Run it".
+        strict: bool,
     },
 }
 
@@ -200,7 +205,13 @@ impl WindowState {
     /// Open the palette on an agent's question: `question` wrapped to the
     /// palette's width (at most `QUESTION_LINES` lines), and the answers
     /// it offers.
-    pub(crate) fn open_question(&mut self, id: u64, question: &str, choices: Vec<String>) {
+    pub(crate) fn open_question(
+        &mut self,
+        id: u64,
+        question: &str,
+        choices: Vec<String>,
+        strict: bool,
+    ) {
         let width = FILE_PALETTE_WIDTH.min(self.width() - 40.0).max(100.0);
         let char_width = self.char_width * MENU_FONT / self.font_size;
         let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).max(10);
@@ -211,7 +222,13 @@ impl WindowState {
                 last.push('…');
             }
         }
-        self.open_palette(PaletteMode::Question { id, lines, choices }, String::new());
+        let mode = PaletteMode::Question {
+            id,
+            lines,
+            choices,
+            strict,
+        };
+        self.open_palette(mode, String::new());
     }
 
     pub(crate) fn close_palette(&mut self) {
@@ -260,6 +277,17 @@ impl WindowState {
                 (0..rows.len())
                     .filter(|i| query.is_empty() || rows[*i].label.to_lowercase().contains(&query))
                     .collect()
+            }
+            PaletteMode::Question {
+                choices,
+                strict: true,
+                ..
+            } => {
+                if palette.query.is_empty() {
+                    (0..choices.len()).collect()
+                } else {
+                    Vec::new()
+                }
             }
             PaletteMode::Question { choices, .. } => {
                 let mut scored: Vec<(i32, usize)> = choices
@@ -491,6 +519,9 @@ impl WindowState {
                 PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
                 PaletteMode::Question { .. } if empty_query => {
                     "\n  type your answer · Enter answers · Esc answers later"
+                }
+                PaletteMode::Question { strict: true, .. } => {
+                    "\n  Enter refuses, with what you typed as the reason"
                 }
                 PaletteMode::Question { .. } => "\n  Enter answers with what you typed",
                 PaletteMode::Actions { .. } => "\n  no matching actions",

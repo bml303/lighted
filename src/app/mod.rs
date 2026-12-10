@@ -21,6 +21,7 @@ mod palette;
 mod preview;
 mod problems;
 mod review;
+mod run;
 mod scm;
 mod search;
 mod session;
@@ -150,6 +151,10 @@ pub(crate) struct Application {
     /// answer, and the last id given to a proposal or a question.
     proposals: Vec<review::Proposal>,
     questions: Vec<ask::Question>,
+    /// Commands agents asked to run in the terminal (see `app::run`), and
+    /// whether the user allowed all of them.
+    runs: Vec<run::Run>,
+    runs_allowed: bool,
     waiters: Vec<review::Waiter>,
     next_request: u64,
     /// The code actions a server offered an agent last (see
@@ -275,6 +280,8 @@ impl Application {
             proposals: Vec::new(),
             waiters: Vec::new(),
             questions: Vec::new(),
+            runs: Vec::new(),
+            runs_allowed: false,
             next_request: 0,
             mcp_actions: None,
             clipboard: None,

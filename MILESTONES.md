@@ -23,7 +23,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0) and asks you questions (0.6.0); still to come: it runs commands where you see them | Done: 6 sessions. Left: 2–3 |
+| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1); still to come: telling it what changed | Done: 7 sessions. Left: 1 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | 1–2 sessions |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
@@ -96,11 +96,11 @@ MCP has a feature of its own for this ("elicitation"), but there it is the *agen
 
 ### 7. Running commands where you see them (1–2 sessions)
 
-`run_in_terminal(command, wait_seconds)` types a command into the integrated terminal, runs it, and returns its output and exit status once it is done (or what it printed so far, after `wait_seconds`). The agent could run it itself; the point is that you see it, in your shell, with your environment.
+*Built in 0.6.1.* `run_in_terminal(command, wait_seconds)` types a command into the integrated terminal, runs it, and returns its output and exit status once it is done (or what it printed so far, after `wait_seconds`; `command_status` waits further). The agent could run it itself; the point is that you see it, in your shell, with your environment.
 
-- **Your permission.** A command does not run before you allow it. The window shows it with Enter to run and Escape to refuse, and "always for this project" as a choice, kept in the session.
-- **Not while you type.** If the shell is busy, or you are typing at its prompt, the command is refused with a reason rather than mixed into your input. An agent's command starts on an empty prompt only.
-- **Knowing when it is done.** The terminal does not know where a command's output ends. lighted wraps the command so that the shell prints an invisible marker with the exit status when it finishes, and reads its output from the terminal's text between the command line and the marker. That needs care for each shell (fish, bash, zsh): this is the riskiest part of the plan.
+- **Your permission.** A command does not run before you allow it. It is a question as in step 6 ("Run `…` in the terminal?", Alt+A), with three answers: run it, run every command agents ask for until lighted closes, or don't. A typed answer refuses it, and is the reason the agent is given. (The "every command" choice lasts until lighted closes, not in the session: a new start asks again.)
+- **Not while you type.** If a program runs in the terminal (its foreground process is not the shell), or you have typed at the prompt since your last Enter or Ctrl+C, the command is refused with a reason rather than mixed into your input. The panel opens if it was closed, without taking the keyboard.
+- **Knowing when it is done.** The terminal does not know where a command's output ends. lighted wraps the command, ` printf '\033]777;lighted-run\007'; COMMAND; printf '\033]777;lighted-ran;%d\007' $?` (`$status` in fish), so that the shell prints an invisible marker before it and one with the exit status after it. The output between them is read by a screen of its own, so progress bars and colors come out as plain text. The leading space keeps the line out of the shell's history. You see the wrapped line at the prompt.
 - **Only one terminal.** There is one integrated terminal now; the agent shares it with you. A second terminal for the agent would need tabs in the terminal panel, which is a feature of its own.
 
 ### 8. Telling the agent what changed (1 session, an experiment)

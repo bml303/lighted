@@ -32,6 +32,105 @@ pub(crate) struct Terminal {
     /// The start of an escape sequence the output so far ended in the
     /// middle of (see `questions`).
     unfinished: Vec<u8>,
+    /// The shell is fish (its exit status is `$status`, not `$?`).
+    fish: bool,
+    /// The user has typed at the prompt since they last pressed Enter or
+    /// Ctrl+C: a command run now would be mixed into their input.
+    pub(crate) typed: bool,
+    /// The command run for an agent, while its output is collected (see
+    /// `run`).
+    capture: Option<Capture>,
+}
+
+/// The output of a command run for an agent: what the shell wrote after
+/// the start marker, read by a screen of its own, until the end marker
+/// with the exit status.
+struct Capture {
+    /// The output since the command was sent, not yet looked through for
+    /// the markers (as far as it might hold part of one).
+    pending: Vec<u8>,
+    started: bool,
+    parser: vt100::Parser,
+    /// The exit status, once the command has finished.
+    pub(crate) status: Option<i32>,
+}
+
+/// What a command run for an agent printed, as far as it has come.
+pub(crate) struct RunOutput {
+    pub(crate) lines: Vec<String>,
+    /// `None` while it runs.
+    pub(crate) status: Option<i32>,
+}
+
+/// The escape sequences the wrapped command prints before and after it
+/// (an operating-system command no terminal acts on), and the wrapper's
+/// text for them. `\033` and `\007` are written for `printf` to turn into
+/// ESC and BEL: the line the shell echoes holds them as text, not as the
+/// sequence.
+const START: &[u8] = b"\x1b]777;lighted-run\x07";
+const END: &[u8] = b"\x1b]777;lighted-ran;";
+
+/// The line typed for `command`: it between the two markers, the second
+/// with the exit status. A leading space keeps it out of the history of
+/// bash (with the usual `ignorespace`), zsh (`HIST_IGNORE_SPACE`) and fish.
+fn wrapped(command: &str, fish: bool) -> String {
+    let status = if fish { "$status" } else { "$?" };
+    format!(
+        " printf '\\033]777;lighted-run\\007'; {command}; printf '\\033]777;lighted-ran;%d\\007' {status}\r"
+    )
+}
+
+/// Where `needle` is in `hay`, if it is.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+impl Capture {
+    fn new(cols: u16) -> Capture {
+        let (rows, cols) = size(50, cols);
+        Capture {
+            pending: Vec::new(),
+            started: false,
+            parser: vt100::Parser::new(rows, cols, 20_000),
+            status: None,
+        }
+    }
+
+    /// Take in output of the shell.
+    fn take(&mut self, bytes: &[u8]) {
+        if self.status.is_some() {
+            return;
+        }
+        self.pending.extend_from_slice(bytes);
+        if !self.started {
+            let Some(at) = find(&self.pending, START) else {
+                // (Keep only what could be the start of the marker.)
+                let keep = self.pending.len().saturating_sub(START.len());
+                self.pending.drain(..keep);
+                return;
+            };
+            self.pending.drain(..at + START.len());
+            self.started = true;
+        }
+        if let Some(at) = find(&self.pending, END) {
+            let rest = &self.pending[at + END.len()..];
+            let Some(bel) = rest.iter().position(|b| *b == 0x07) else {
+                return; // the status is still to come
+            };
+            let status = std::str::from_utf8(&rest[..bel])
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(-1);
+            self.parser.process(&self.pending[..at]);
+            self.pending.clear();
+            self.status = Some(status);
+            return;
+        }
+        // All but what could be the start of the end marker is output.
+        let safe = self.pending.len().saturating_sub(END.len() + 12);
+        self.parser.process(&self.pending[..safe]);
+        self.pending.drain(..safe);
+    }
 }
 
 /// Something a program asks the terminal, and waits to hear back about.
@@ -148,6 +247,9 @@ impl Terminal {
             .openpty(pty_size(rows, cols))
             .map_err(|e| e.to_string())?;
         let shell = shell.map_or_else(user_shell, String::from);
+        let fish = Path::new(&shell)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("fish"));
         let mut command = CommandBuilder::new(shell);
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
@@ -190,6 +292,9 @@ impl Terminal {
             output,
             exited: false,
             unfinished: Vec::new(),
+            fish,
+            typed: false,
+            capture: None,
         })
     }
 
@@ -202,6 +307,9 @@ impl Terminal {
             match message {
                 Some(bytes) => {
                     self.parser.process(&bytes);
+                    if let Some(capture) = self.capture.as_mut() {
+                        capture.take(&bytes);
+                    }
                     for question in questions(&mut self.unfinished, &bytes) {
                         self.answer(question);
                     }
@@ -244,12 +352,60 @@ impl Terminal {
         let _ = self.master.resize(pty_size(rows, cols));
     }
 
-    /// Send input to the shell. Shows the live screen again if it was
-    /// scrolled back.
+    /// Send the user's input to the shell. Shows the live screen again if
+    /// it was scrolled back.
     pub(crate) fn send(&mut self, bytes: &[u8]) {
+        // Enter or Ctrl+C leaves the prompt empty; anything else may not.
+        self.typed = !matches!(bytes.last(), Some(b'\r' | b'\n' | 0x03));
+        self.write(bytes);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
         self.parser.screen_mut().set_scrollback(0);
         let _ = self.writer.write_all(bytes);
         let _ = self.writer.flush();
+    }
+
+    /// Is a program running in the shell (in the foreground), so that a
+    /// command typed now would go to it rather than to the shell? Unknown
+    /// counts as busy.
+    pub(crate) fn busy(&self) -> bool {
+        let shell = self.child.process_id();
+        let foreground = self.master.process_group_leader();
+        match (shell, foreground) {
+            (Some(shell), Some(foreground)) => foreground as i64 != i64::from(shell),
+            _ => true,
+        }
+    }
+
+    /// Run `command` for an agent: typed at the prompt, wrapped so that its
+    /// output and exit status can be told apart (see `run_output`). Refused,
+    /// with why, while the shell is busy, the user has typed at the prompt,
+    /// or another such command runs.
+    pub(crate) fn run(&mut self, command: &str) -> Result<(), String> {
+        if self.capture.as_ref().is_some_and(|c| c.status.is_none()) {
+            return Err("another command the agent asked for is still running".to_string());
+        }
+        if self.busy() {
+            return Err("a program is running in the terminal".to_string());
+        }
+        if self.typed {
+            return Err("the user has typed at the terminal's prompt".to_string());
+        }
+        let (_, cols) = self.size();
+        self.capture = Some(Capture::new(cols));
+        self.write(wrapped(command, self.fish).as_bytes());
+        Ok(())
+    }
+
+    /// What the command run for an agent printed so far: its last
+    /// `count` lines, and its exit status once it has finished.
+    pub(crate) fn run_output(&mut self, count: usize) -> Option<RunOutput> {
+        let capture = self.capture.as_mut()?;
+        Some(RunOutput {
+            lines: recent_lines(&mut capture.parser, count),
+            status: capture.status,
+        })
     }
 
     /// Paste `text` as if typed — marked as a paste, if the program
@@ -257,10 +413,11 @@ impl Terminal {
     pub(crate) fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if self.screen().bracketed_paste() {
-            self.send(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+            self.write(format!("\x1b[200~{text}\x1b[201~").as_bytes());
         } else {
-            self.send(text.as_bytes());
+            self.write(text.as_bytes());
         }
+        self.typed = !text.ends_with('\r');
     }
 
     /// The last `count` lines of output, earlier output kept for scrolling
@@ -453,6 +610,33 @@ pub(crate) fn ansi_rgb(index: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_wrapped_between_markers() {
+        let line = wrapped("cargo test", false);
+        assert!(
+            line.starts_with(" printf '\\033]777;lighted-run\\007'; cargo test; "),
+            "{line}"
+        );
+        assert!(line.ends_with(" $?\r"), "{line}");
+        assert!(wrapped("ls", true).ends_with(" $status\r"));
+    }
+
+    #[test]
+    fn the_output_between_the_markers_is_collected() {
+        let mut capture = Capture::new(40);
+        // The shell echoes the line (the markers as text, not sequences)…
+        capture.take(b" printf '\\033]777;lighted-run\\007'; ls\r\n");
+        assert!(!capture.started);
+        // …then runs it; the markers may come in pieces.
+        capture.take(b"\x1b]777;lighted");
+        capture.take(b"-run\x07a.txt\r\nb.txt\r\n\x1b]777;light");
+        assert_eq!(capture.status, None);
+        capture.take(b"ed-ran;2\x07");
+        capture.take(b"$ ");
+        assert_eq!(capture.status, Some(2));
+        assert_eq!(recent_lines(&mut capture.parser, 10), ["a.txt", "b.txt"]);
+    }
 
     fn press(key: KeyCode, typed: &str, mods: (bool, bool, bool), app: bool) -> Option<Vec<u8>> {
         let logical = if typed.is_empty() {

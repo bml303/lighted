@@ -175,6 +175,23 @@ impl Application {
                 );
                 continue;
             }
+            // And so is a command's end.
+            if tool == "run_in_terminal" {
+                let command = arguments["command"].as_str().unwrap_or("").to_string();
+                let wait = arguments["wait_seconds"].as_u64().unwrap_or(25);
+                self.run_in_terminal(command, Duration::from_secs(wait), reply);
+                continue;
+            }
+            if tool == "command_status" {
+                match arguments["id"].as_u64() {
+                    Some(id) => {
+                        let wait = arguments["wait_seconds"].as_u64().unwrap_or(0);
+                        self.command_status(id, Duration::from_secs(wait), reply);
+                    }
+                    None => reply.send(Err("`id` must be a number".to_string())),
+                }
+                continue;
+            }
             if tool == "user_answer" {
                 match arguments["id"].as_u64() {
                     Some(id) => {
