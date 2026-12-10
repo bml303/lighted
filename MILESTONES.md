@@ -23,7 +23,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); still to come: a "Send to agent" channel, an experiment | Done: 8 sessions. Left: 1 |
+| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3) | Done: 9 sessions |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | 1–2 sessions |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
@@ -108,7 +108,7 @@ MCP has a feature of its own for this ("elicitation"), but there it is the *agen
 The plan was MCP *resources*: the server offers the editor state, the client subscribes, and the agent learns about a new selection or new errors without asking. Claude Code's documentation does not mention resource subscriptions, so nothing says such a notice would reach the agent. Two other ways do:
 
 - **A hook (built in 0.6.2).** `lighted --context` prints, in a few lines, what you have open in the window that has the project: the active file with the cursor and the lines in view, the selection (up to 2,000 characters), files with unsaved changes, error and warning counts, and the proposals and questions waiting for you. Claude Code runs it as a `UserPromptSubmit` hook, and its output goes along with every prompt you send: "fix this" needs no `editor_state` call first. With no such window it prints nothing, and it never takes more than 2 seconds.
-- **A channel (planned, an experiment).** Claude Code's *channels* let an MCP server push a message into the running session. lighted could offer "Send to agent": your selection, with its file and lines, and a note, as a message to the agent. Channels are a research preview: a server of one's own needs `claude --dangerously-load-development-channels server:lighted` at every start. Worth trying; not worth depending on yet.
+- **A channel (built in 0.6.3, an experiment).** Claude Code's *channels* let an MCP server push a message into the running session. **Alt+S** ("Send Selection to Agent…") asks for a note and sends it, with your selection and its file and lines (or the cursor's place), as a message to the agent. The bridge declares the `claude/channel` capability and passes messages on as `notifications/claude/channel`; it waits for them with `channel_listen`, a call the window holds until there is one. Channels are a research preview: a server of one's own needs `claude --dangerously-load-development-channels server:lighted` at every start, and without it the messages are ignored. Worth trying; not worth depending on yet.
 
 ### Order and what each step depends on
 

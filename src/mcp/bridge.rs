@@ -4,7 +4,12 @@
 //! `choose`), through that instance's socket.
 //!
 //! Messages are JSON-RPC 2.0, one per line. Only what tools need is
-//! spoken: `initialize`, `ping`, `tools/list` and `tools/call`.
+//! spoken: `initialize`, `ping`, `tools/list` and `tools/call`; and, for
+//! Claude Code's channels, the `notifications/claude/channel` that pass on
+//! what the user sends to the agent from the editor (see `listen`).
+//! Claude Code acts on those only when started with the server named in
+//! `--channels` (for now, `--dangerously-load-development-channels
+//! server:lighted`); otherwise they are ignored.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +33,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "
 pub(crate) fn run() -> i32 {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
+    let mut listening = false;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -42,16 +47,84 @@ pub(crate) fn run() -> i32 {
                     .collect();
                 (!answers.is_empty()).then_some(Value::Array(answers))
             }
-            Ok(message) => handle(&message, &cwd),
+            Ok(message) => {
+                // Once the client has said it is ready, listen for what the
+                // user sends it.
+                if !listening && message["method"] == "notifications/initialized" {
+                    listening = true;
+                    let cwd = cwd.clone();
+                    std::thread::spawn(move || listen(&cwd));
+                }
+                handle(&message, &cwd)
+            }
             Err(err) => Some(error(&Value::Null, -32700, &format!("parse error: {err}"))),
         };
         if let Some(answer) = answer
-            && (writeln!(stdout, "{answer}").is_err() || stdout.flush().is_err())
+            && !write_line(&answer)
         {
             break;
         }
     }
     0
+}
+
+/// Write `message` to standard output, a line of its own. (The answers
+/// and the listener's notifications share it.) False if it is closed.
+fn write_line(message: &Value) -> bool {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{message}").is_ok() && stdout.flush().is_ok()
+}
+
+/// Pass on what the user sends to the agent from the window that has
+/// the project open (see `app::channel`), as channel notifications, for
+/// as long as the bridge runs. The window holds each `channel_listen`
+/// until there is something, or a while; one that cannot be reached is
+/// tried again later, and so is finding one.
+fn listen(cwd: &Path) {
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let pause = std::time::Duration::from_secs(10);
+    // The window listened to, and the last message seen from it.
+    let mut current: Option<(PathBuf, u64)> = None;
+    loop {
+        let running = instances(&cwd);
+        let Some(instance) = choose(&running, &cwd) else {
+            current = None;
+            std::thread::sleep(pause);
+            continue;
+        };
+        let after = match &current {
+            Some((socket, last)) if *socket == instance.socket => Some(*last),
+            _ => None,
+        };
+        let arguments = json!({ "after": after });
+        match socket::call(
+            &instance.socket,
+            "channel_listen",
+            &arguments,
+            &cwd,
+            socket::CALL_TIMEOUT,
+        ) {
+            Ok(answer) => {
+                for message in answer["messages"].as_array().into_iter().flatten() {
+                    let notification = json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/claude/channel",
+                        "params": { "content": message["content"], "meta": message["meta"] },
+                    });
+                    if !write_line(&notification) {
+                        return;
+                    }
+                }
+                let last = answer["last"].as_u64().unwrap_or(0);
+                current = Some((instance.socket.clone(), last));
+            }
+            // (An older lighted does not know `channel_listen`.)
+            Err(_) => {
+                current = None;
+                std::thread::sleep(pause);
+            }
+        }
+    }
 }
 
 fn error(id: &Value, code: i64, message: &str) -> Value {
@@ -76,7 +149,10 @@ fn handle(message: &Value, cwd: &Path) -> Option<Value> {
             };
             json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "experimental": { "claude/channel": {} },
+                },
                 "serverInfo": {
                     "name": "lighted",
                     "title": "lighted editor",
