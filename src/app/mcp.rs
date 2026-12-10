@@ -449,11 +449,20 @@ impl Application {
         let shown = if finish == start {
             let column = byte_to_char(&lines[start.line], start.index);
             format!("{name}:{}:{}", start.line + 1, column + 1)
+        } else if finish.line == start.line {
+            let text = &lines[start.line];
+            let (from, to) = (start.index.min(finish.index), start.index.max(finish.index));
+            format!(
+                "{name}, line {}, columns {}–{} selected",
+                start.line + 1,
+                byte_to_char(text, from) + 1,
+                byte_to_char(text, to)
+            )
         } else {
             format!(
                 "{name}, lines {}–{} selected",
-                start.line + 1,
-                finish.line + 1
+                start.line.min(finish.line) + 1,
+                start.line.max(finish.line) + 1
             )
         };
         self.select_span_in_active(start, finish);

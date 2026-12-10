@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.3.1
+
+- When an agent selects part of one line in the editor, it is told which line and columns ("line 323, columns 8–17 selected"), no longer "lines 323–323".
+
 ## 0.3.0
 
 - Coding agents can see what the editor knows (MCP). `lighted --mcp` is the server an agent starts; it reaches the running window that has the agent's project open. Its tools show what you are looking at (the active file, cursor, selection and the lines in view), read documents with their unsaved changes, ask the language servers for diagnostics, hover, definitions, references and symbols, and read the integrated terminal's output. One more shows you a place: it opens the file there, or selects a range (Alt+- goes back). No tool changes any text. For Claude Code: `claude mcp add --scope user lighted -- lighted --mcp`.
