@@ -20,6 +20,8 @@ use crate::mcp::socket::{Reply, Request};
 const MAX_SELECTION: usize = 20_000;
 /// The most lines `read_buffer` gives at once.
 const MAX_LINES: usize = 5_000;
+/// The most lines of the terminal given at once.
+const MAX_TERMINAL_LINES: usize = 2_000;
 /// The most places, symbols or problems given in one answer.
 const MAX_ITEMS: usize = 500;
 /// After this, a server's answer is no longer waited for (the bridge has
@@ -129,6 +131,7 @@ impl Application {
                         "editor_state" => Ok(self.mcp_editor_state()),
                         "read_buffer" => self.mcp_read_buffer(&arguments, cwd),
                         "diagnostics" => self.mcp_diagnostics(&arguments, cwd),
+                        "terminal_output" => self.mcp_terminal_output(&arguments),
                         other => Err(format!("unknown tool: {other}")),
                     });
                     continue;
@@ -359,6 +362,29 @@ impl Application {
         text.push('\n');
         for (n, line) in lines[first..=last].iter().enumerate() {
             text.push_str(&format!("{:>6}\t{line}\n", first + n + 1));
+        }
+        Ok(Value::String(text))
+    }
+
+    fn mcp_terminal_output(&mut self, arguments: &Value) -> Result<Value, String> {
+        let count = match arguments.get("lines") {
+            Some(_) => (line_argument(arguments, "lines")? + 1).min(MAX_TERMINAL_LINES),
+            None => 100,
+        };
+        let shown = self.window_state.as_ref().is_some_and(|s| s.terminal.open);
+        let Some(terminal) = self.terminal.as_mut() else {
+            return Err("The integrated terminal is not running in lighted.".to_string());
+        };
+        let lines = terminal.recent_lines(count);
+        let (rows, cols) = terminal.size();
+        let mut text = format!(
+            "The terminal ({rows}×{cols}, {}): its last {} lines\n",
+            if shown { "showing" } else { "hidden" },
+            lines.len()
+        );
+        for line in lines {
+            text.push_str(&line);
+            text.push('\n');
         }
         Ok(Value::String(text))
     }

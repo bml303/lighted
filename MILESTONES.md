@@ -53,4 +53,4 @@ Left out on purpose: typing into buffers or driving the UI. Changes go to disk a
 
 1. **Read-only, items 1–3** (2–3 sessions): the socket, `lighted --mcp`, and tools for editor state, buffers and LSP queries. These carry no risk and settle the protocol. *Built in 0.3.0:* `editor_state`, `read_buffer`, `diagnostics`, `hover`, `definition`, `references`, `document_symbols`, `workspace_symbols`.
 2. **Showing things, item 4** (1–2 sessions): open at a location, highlight, and a diff to accept or reject. That last part needs UI work.
-3. **Terminal output, item 5** (1 session).
+3. **Terminal output, item 5** (1 session). *Built in 0.3.0:* `terminal_output`.

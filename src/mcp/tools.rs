@@ -20,6 +20,8 @@ Read the user's version with read_buffer, and say so before you change it.
 - For where something is defined or used, its type, or the current errors, \
 the language-server tools (definition, references, hover, diagnostics, \
 symbols) are more accurate than searching the text, and need no build.
+- When the user mentions an error they just saw or a command they ran, \
+terminal_output shows the editor's integrated terminal.
 
 Lines and columns are 1-based; columns count characters. Positions refer to \
 the text as the editor holds it, which can differ from the disk when a file \
@@ -122,6 +124,19 @@ pub(crate) fn list() -> Vec<Value> {
                     "path": { "type": "string", "description": "The file: absolute, or relative to the current directory." },
                 },
                 "required": ["path"],
+            }),
+        ),
+        tool(
+            "terminal_output",
+            "Terminal output",
+            "The last lines of the editor's integrated terminal: what the user ran \
+             there and what it printed, earlier output kept for scrolling back \
+             included. Text only, without colors.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "lines": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "How many lines, counted from the end. Default: 100." },
+                },
             }),
         ),
         tool(

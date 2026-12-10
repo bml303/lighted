@@ -4,7 +4,7 @@ What changed in each version, newest first. Every pull request has a version of 
 
 ## 0.3.0
 
-- Coding agents can see what the editor knows (MCP). `lighted --mcp` is the server an agent starts; it reaches the running window that has the agent's project open. Its tools show what you are looking at (the active file, cursor, selection and the lines in view), read documents with their unsaved changes, and ask the language servers for diagnostics, hover, definitions, references and symbols. Nothing in the editor is changed. For Claude Code: `claude mcp add lighted -- lighted --mcp`.
+- Coding agents can see what the editor knows (MCP). `lighted --mcp` is the server an agent starts; it reaches the running window that has the agent's project open. Its tools show what you are looking at (the active file, cursor, selection and the lines in view), read documents with their unsaved changes, ask the language servers for diagnostics, hover, definitions, references and symbols, and read the integrated terminal's output. Nothing in the editor is changed. For Claude Code: `claude mcp add lighted -- lighted --mcp`.
 
 ## 0.2.5
 
