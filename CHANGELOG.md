@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.2.5
+
+- The milestones are brought up to date: what is done, and what is planned, with an MCP interface as a new milestone so a coding agent can see what the editor knows.
+
 ## 0.2.4
 
 - Fixed: the editor could crash ("Buffer with 'glyphon vertices' label has been destroyed") while a dropdown, the command palette, a completion list or a hover popup was open. The popup text now has its own text renderer.
