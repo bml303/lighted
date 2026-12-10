@@ -279,7 +279,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 claude mcp add lighted -- lighted --mcp
 ```
 
-- The tools only read; nothing in the editor is changed. `editor_state` gives the project folder, the active document with its cursor, selection and the lines in view, the panes, and every open document with whether it has unsaved changes. `read_buffer` gives a document's text as the editor holds it. `diagnostics`, `hover`, `definition`, `references`, `document_symbols` and `workspace_symbols` ask the language servers lighted runs. `terminal_output` gives the last lines of the integrated terminal, scrollback included.
+- No tool changes any text. `show_in_editor` opens a file at a place or selects a range, for when you ask the agent to show you something (Alt+- goes back); the others only read. `editor_state` gives the project folder, the active document with its cursor, selection and the lines in view, the panes, and every open document with whether it has unsaved changes. `read_buffer` gives a document's text as the editor holds it. `diagnostics`, `hover`, `definition`, `references`, `document_symbols` and `workspace_symbols` ask the language servers lighted runs. `terminal_output` gives the last lines of the integrated terminal, scrollback included.
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
 
 **File tree shortcuts:**

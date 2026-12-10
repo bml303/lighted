@@ -103,23 +103,31 @@ impl Application {
     /// into view, a third of the way down. Out-of-range positions (the file
     /// changed since it was searched) are clamped.
     pub(crate) fn select_in_active(&mut self, line: usize, start: usize, end: usize) {
+        self.select_span_in_active(Cursor::new(line, start), Cursor::new(line, end));
+    }
+
+    /// Select from `anchor` to `cursor` (each a line and a byte index) in
+    /// the active document, and scroll the start into view a third of the
+    /// way down. Out-of-range positions are clamped.
+    pub(crate) fn select_span_in_active(&mut self, anchor: Cursor, cursor: Cursor) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
         let editor = &mut self.editors[state.active_doc()];
-        let line = line.min(editor.lines().len() - 1);
-        let text = &editor.lines()[line];
-        let clamp = |index: usize| {
-            let mut index = index.min(text.len());
+        let clamp = |at: Cursor| {
+            let line = at.line.min(editor.lines().len() - 1);
+            let text = &editor.lines()[line];
+            let mut index = at.index.min(text.len());
             while !text.is_char_boundary(index) {
                 index -= 1;
             }
-            index
+            Cursor::new(line, index)
         };
-        let (start, end) = (clamp(start), clamp(end));
+        let (anchor, cursor) = (clamp(anchor), clamp(cursor));
         editor.clear_extras();
-        editor.anchor = Cursor::new(line, start);
-        editor.cursor = Cursor::new(line, end);
+        editor.anchor = anchor;
+        editor.cursor = cursor;
+        let line = anchor.line.min(cursor.line);
         let visible = visible_rows(state.text_viewport_height(), state.line_height);
         let top = line
             .saturating_sub(visible / 3)

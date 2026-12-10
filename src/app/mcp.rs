@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::app::Application;
 use crate::app::language::server_key;
 use crate::lsp;
-use crate::mcp::position::{byte_to_char, char_to_utf16, utf16_to_char};
+use crate::mcp::position::{byte_to_char, char_to_byte, char_to_utf16, utf16_to_char};
 use crate::mcp::socket::{Reply, Request};
 
 /// The most selected text given, in characters.
@@ -132,6 +132,7 @@ impl Application {
                         "read_buffer" => self.mcp_read_buffer(&arguments, cwd),
                         "diagnostics" => self.mcp_diagnostics(&arguments, cwd),
                         "terminal_output" => self.mcp_terminal_output(&arguments),
+                        "show_in_editor" => self.mcp_show(&arguments, cwd),
                         other => Err(format!("unknown tool: {other}")),
                     });
                     continue;
@@ -364,6 +365,68 @@ impl Application {
             text.push_str(&format!("{:>6}\t{line}\n", first + n + 1));
         }
         Ok(Value::String(text))
+    }
+
+    /// Open the document `arguments` name and put the cursor at the place
+    /// they give, or select the range.
+    fn mcp_show(&mut self, arguments: &Value, cwd: Option<&Path>) -> Result<Value, String> {
+        if self.window_state.is_none() {
+            return Err("the window is not open yet".to_string());
+        }
+        let given = string_argument(arguments, "path")?;
+        let line = line_argument(arguments, "line")?;
+        let column = match arguments.get("column") {
+            Some(_) => line_argument(arguments, "column")?,
+            None => 0,
+        };
+        let end = match arguments.get("end_line") {
+            Some(_) => Some((
+                line_argument(arguments, "end_line")?,
+                match arguments.get("end_column") {
+                    Some(_) => Some(line_argument(arguments, "end_column")?),
+                    None => None,
+                },
+            )),
+            None => None,
+        };
+        let target = self.mcp_target(given, cwd);
+        if let Target::File(path) = &target
+            && !path.is_file()
+        {
+            return Err(format!("{given} is not a file"));
+        }
+        // (So that Alt+- goes back to where the user was.)
+        self.remember_place();
+        match target {
+            Target::Document(doc) => self.activate_doc(doc),
+            Target::File(path) => self.open_file_transient(path),
+        }
+        let Some(state) = self.window_state.as_ref() else {
+            return Err("the window has closed".to_string());
+        };
+        let editor = &self.editors[state.active_doc()];
+        let lines = editor.lines();
+        let at = |line: usize, column: Option<usize>| {
+            let line = line.min(lines.len() - 1);
+            let text = &lines[line];
+            let index = column.map_or(text.len(), |column| char_to_byte(text, column));
+            Cursor::new(line, index)
+        };
+        let start = at(line, Some(column));
+        let finish = end.map_or(start, |(line, column)| at(line, column));
+        let name =
+            absolute_source(editor).map_or_else(|| editor.title(), |p| p.display().to_string());
+        let shown = if finish == start {
+            format!("{name}:{}:{}", start.line + 1, column + 1)
+        } else {
+            format!(
+                "{name}, lines {}–{} selected",
+                start.line + 1,
+                finish.line + 1
+            )
+        };
+        self.select_span_in_active(start, finish);
+        Ok(Value::String(format!("Showing {shown}.")))
     }
 
     fn mcp_terminal_output(&mut self, arguments: &Value) -> Result<Value, String> {

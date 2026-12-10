@@ -5,6 +5,13 @@
 //! UTF-16 code units. These convert to and from characters; a place past
 //! the end of the line is taken as its end.
 
+/// The byte offset of 0-based character `column` in `line`.
+pub(crate) fn char_to_byte(line: &str, column: usize) -> usize {
+    line.char_indices()
+        .nth(column)
+        .map_or(line.len(), |(byte, _)| byte)
+}
+
 /// The 0-based character at byte offset `byte` of `line`.
 pub(crate) fn byte_to_char(line: &str, byte: usize) -> usize {
     line.get(..byte.min(line.len()))
@@ -36,6 +43,10 @@ mod tests {
     fn columns_convert_between_units() {
         // "é" is two bytes and one UTF-16 unit; "𝄞" four bytes and two.
         let line = "aé𝄞b";
+        assert_eq!(char_to_byte(line, 0), 0);
+        assert_eq!(char_to_byte(line, 2), 3);
+        assert_eq!(char_to_byte(line, 3), 7);
+        assert_eq!(char_to_byte(line, 9), line.len());
         assert_eq!(byte_to_char(line, 0), 0);
         assert_eq!(byte_to_char(line, 3), 2);
         assert_eq!(byte_to_char(line, 7), 3);
@@ -45,6 +56,7 @@ mod tests {
         assert_eq!(utf16_to_char(line, 99), 4);
         for column in 0..=4 {
             assert_eq!(utf16_to_char(line, char_to_utf16(line, column)), column);
+            assert_eq!(byte_to_char(line, char_to_byte(line, column)), column);
         }
     }
 }

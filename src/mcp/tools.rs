@@ -22,6 +22,9 @@ the language-server tools (definition, references, hover, diagnostics, \
 symbols) are more accurate than searching the text, and need no build.
 - When the user mentions an error they just saw or a command they ran, \
 terminal_output shows the editor's integrated terminal.
+- show_in_editor opens a file at a place, or selects a range, for the user \
+to see. Use it when they ask to be shown something; it moves their view. \
+The other tools change nothing.
 
 Lines and columns are 1-based; columns count characters. Positions refer to \
 the text as the editor holds it, which can differ from the disk when a file \
@@ -52,7 +55,35 @@ pub(crate) fn list() -> Vec<Value> {
             "annotations": read_only,
         })
     };
+    // (Changes what the editor shows, not any text.)
+    let shows = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+    });
     vec![
+        json!({
+            "name": "show_in_editor",
+            "title": "Show in the editor",
+            "description": "Show the user a place in a file: open it in the editor (in a \
+                preliminary tab, if it was not open) and put the cursor there, or select \
+                a range. Use it when the user asks to be shown something, or to point at \
+                what you are explaining; it moves their view, so not otherwise. Alt+- \
+                takes them back to where they were.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file (absolute, or relative to the current directory), or the title of an untitled document." },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line." },
+                    "column": { "type": "integer", "minimum": 1, "description": "1-based column, in characters. Default: 1." },
+                    "end_line": { "type": "integer", "minimum": 1, "description": "To select a range: its last line (1-based)." },
+                    "end_column": { "type": "integer", "minimum": 1, "description": "To select a range: the column just after it ends (1-based, in characters). Default: the end of end_line." },
+                },
+                "required": ["path", "line"],
+            },
+            "annotations": shows,
+        }),
         tool(
             "editor_state",
             "Editor state",
@@ -190,6 +221,7 @@ mod tests {
             }
         }
         assert!(exists("editor_state"));
+        assert!(exists("show_in_editor"));
         assert!(!exists("describe"));
     }
 }

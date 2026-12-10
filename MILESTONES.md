@@ -52,5 +52,5 @@ Left out on purpose: typing into buffers or driving the UI. Changes go to disk a
 ### Steps
 
 1. **Read-only, items 1–3** (2–3 sessions): the socket, `lighted --mcp`, and tools for editor state, buffers and LSP queries. These carry no risk and settle the protocol. *Built in 0.3.0:* `editor_state`, `read_buffer`, `diagnostics`, `hover`, `definition`, `references`, `document_symbols`, `workspace_symbols`.
-2. **Showing things, item 4** (1–2 sessions): open at a location, highlight, and a diff to accept or reject. That last part needs UI work.
+2. **Showing things, item 4** (1–2 sessions): open at a location, highlight, and a diff to accept or reject. That last part needs UI work. *Built in 0.3.0:* `show_in_editor`, which opens a file at a place or selects a range (the selection is the highlight). *Still to do:* the diff to accept or reject.
 3. **Terminal output, item 5** (1 session). *Built in 0.3.0:* `terminal_output`.
