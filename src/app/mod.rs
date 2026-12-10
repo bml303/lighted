@@ -167,6 +167,9 @@ pub(crate) struct Application {
     /// The code actions a server offered an agent last (see
     /// `app::mcp::refactor`).
     mcp_actions: Option<mcp::refactor::OfferedActions>,
+    /// While a server runs a code action's command for an agent: the
+    /// server, and the changes it asked to make meanwhile, held for review.
+    mcp_caught: Option<mcp::refactor::Caught>,
 
     /// System clipboard handle, created on first use and then kept alive:
     /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
@@ -295,6 +298,7 @@ impl Application {
             listeners: Vec::new(),
             next_request: 0,
             mcp_actions: None,
+            mcp_caught: None,
             clipboard: None,
             dialog_tx,
             dialog_rx,

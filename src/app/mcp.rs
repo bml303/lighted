@@ -60,6 +60,11 @@ enum Question {
     Actions {
         version: refactor::Version,
     },
+    /// The server runs a code action's command: the changes it asks to
+    /// make meanwhile are caught (see `refactor::Caught`) and proposed.
+    Command {
+        title: String,
+    },
 }
 
 /// A language-server request made for a tool, waiting for its answer.
@@ -139,6 +144,14 @@ impl Application {
     pub(crate) fn drain_mcp(&mut self) {
         self.mcp_pending
             .retain(|pending| pending.asked.elapsed() < PENDING_LIFETIME);
+        // (A command that never answered catches nothing any more.)
+        if !self
+            .mcp_pending
+            .iter()
+            .any(|p| matches!(p.question, Question::Command { .. }))
+        {
+            self.mcp_caught = None;
+        }
         while let Some(request) = self.mcp.as_ref().and_then(|listener| listener.next()) {
             let Request {
                 tool,
@@ -176,6 +189,26 @@ impl Application {
                 continue;
             }
             // And so is a command's end.
+            // A code action whose command the server runs is answered
+            // when it has run; one with edits, at once.
+            if tool == "apply_code_action" {
+                match self.mcp_apply_action(&arguments) {
+                    Ok(refactor::Applied::Now(answer)) => reply.send(Ok(answer)),
+                    Ok(refactor::Applied::Running {
+                        server,
+                        id,
+                        question,
+                    }) => self.mcp_pending.push(Pending {
+                        server,
+                        id,
+                        question,
+                        reply,
+                        asked: Instant::now(),
+                    }),
+                    Err(why) => reply.send(Err(why)),
+                }
+                continue;
+            }
             // A message for the agent is sent when the user sends one.
             if tool == "channel_listen" {
                 self.channel_listen(arguments["after"].as_u64(), reply);
@@ -236,7 +269,6 @@ impl Application {
                         "terminal_output" => self.mcp_terminal_output(&arguments),
                         "show_in_editor" => self.mcp_show(&arguments, cwd),
                         "propose_change" => self.mcp_propose(&arguments, cwd),
-                        "apply_code_action" => self.mcp_apply_action(&arguments),
                         other => Err(format!("unknown tool: {other}")),
                     });
                     continue;
@@ -917,6 +949,9 @@ impl Application {
             return false;
         };
         let pending = self.mcp_pending.remove(index);
+        if matches!(pending.question, Question::Command { .. }) && message.get("error").is_some() {
+            self.mcp_caught = None;
+        }
         let answer = match message.get("error") {
             Some(error) => Err(format!(
                 "the language server says: {}",
@@ -970,9 +1005,10 @@ impl Application {
                 None => Value::String("That place is in no call the server knows of.".into()),
             },
             // (Answered by `mcp_refactor_answer`.)
-            Question::Rename { .. } | Question::Format { .. } | Question::Actions { .. } => {
-                Value::Null
-            }
+            Question::Rename { .. }
+            | Question::Format { .. }
+            | Question::Actions { .. }
+            | Question::Command { .. } => Value::Null,
             Question::DocumentSymbols(_) | Question::WorkspaceSymbols => {
                 let uri = match question {
                     Question::DocumentSymbols(uri) => uri.as_str(),

@@ -232,7 +232,8 @@ impl Application {
                     // (Changes it wants made: a command of its own at work.)
                     let result = if method == "workspace/applyEdit" {
                         redraw = true;
-                        self.apply_edit_request(&msg["params"])
+                        self.catch_edits(&server, &msg["params"])
+                            .unwrap_or_else(|| self.apply_edit_request(&msg["params"]))
                     } else {
                         serde_json::Value::Null
                     };

@@ -403,9 +403,9 @@ pub(crate) fn list() -> Vec<Value> {
             "name": "apply_code_action",
             "title": "Apply a code action",
             "description": "Show the change of one of the actions code_actions listed last \
-                to the user for review, like propose_change. Only actions whose change \
-                the server describes can be shown; the others the user applies in the \
-                editor.",
+                to the user for review, like propose_change. An action that runs a \
+                command of the language server's own is run, and the changes the \
+                command asks for are shown for review instead of made.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

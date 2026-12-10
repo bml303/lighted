@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.4
+
+- An agent's `apply_code_action` works for actions that only run a command of the language server's own: the command runs, and the changes it asks for are shown for review like any proposal, instead of being refused.
+
 ## 0.7.3
 
 - A review tab follows its file: when you edit the file (or it changes on disk) while a proposed change waits, the diff shows the change applied to the text as it is now. If the change no longer fits, the status line says so at once, rather than when you try to accept it.

@@ -25,6 +25,25 @@ use crate::mcp::position::char_to_utf16;
 pub(super) type Version = Option<(u64, u64)>;
 
 /// The code actions a server offered last, for `apply_code_action`.
+/// What `apply_code_action` comes to: an answer now, or a command the
+/// server runs, answered when it has.
+pub(super) enum Applied {
+    Now(Value),
+    Running {
+        server: String,
+        id: i64,
+        question: Question,
+    },
+}
+
+/// The changes a server asks to make (`workspace/applyEdit`) while it runs
+/// a code action's command for an agent: they are not made, but proposed
+/// once the command has run.
+pub(crate) struct Caught {
+    server: String,
+    files: Vec<(String, Vec<TextEdit>)>,
+}
+
 pub(crate) struct OfferedActions {
     server: String,
     version: Version,
@@ -237,21 +256,21 @@ impl Application {
                 let edits = lsp::parse_text_edits(result);
                 self.propose_server_edits(format!("Format {name}"), vec![(uri.clone(), edits)])
             }
+            Question::Command { title } => {
+                let files = self.mcp_caught.take().map(|c| c.files).unwrap_or_default();
+                if files.is_empty() {
+                    return Some(Ok(Value::String(format!(
+                        "\"{title}\" ran, and changed nothing in the text."
+                    ))));
+                }
+                self.propose_server_edits(title.clone(), files)
+            }
             Question::Actions { version } => {
                 let actions = lsp::parse_code_actions(result);
                 let list: Vec<Value> = actions
                     .iter()
                     .enumerate()
-                    .map(|(n, action)| {
-                        let mut entry = json!({ "number": n + 1, "title": action.title });
-                        if action.edits.is_empty() {
-                            entry["note"] = json!(
-                                "runs a command of the server's own: it cannot be proposed, \
-                                 only applied by the user in the editor (Ctrl+.)"
-                            );
-                        }
-                        entry
-                    })
+                    .map(|(n, action)| json!({ "number": n + 1, "title": action.title }))
                     .collect();
                 self.mcp_actions = Some(OfferedActions {
                     server: server.to_string(),
@@ -274,7 +293,7 @@ impl Application {
 
     /// `apply_code_action`: propose the change of an action the server
     /// offered last.
-    pub(super) fn mcp_apply_action(&mut self, arguments: &Value) -> Result<Value, String> {
+    pub(super) fn mcp_apply_action(&mut self, arguments: &Value) -> Result<Applied, String> {
         let number = line_argument(arguments, "number")?;
         let Some(offered) = self.mcp_actions.as_ref() else {
             return Err("Ask for the code actions first.".to_string());
@@ -290,15 +309,48 @@ impl Application {
             .get(number)
             .ok_or_else(|| format!("There is no action {}.", number + 1))?;
         if action.edits.is_empty() {
-            return Err(format!(
-                "\"{}\" runs a command of the language server's own, which changes the \
-                 text without saying how beforehand: lighted cannot show it for review. \
-                 The user can apply it in the editor (Ctrl+. at that place).",
-                action.title
-            ));
+            let Some((command, command_arguments)) = action.command.clone() else {
+                return Err(format!("\"{}\" does nothing.", action.title));
+            };
+            if self.mcp_caught.is_some() {
+                return Err(
+                    "Another code action's command is still running; try again.".to_string()
+                );
+            }
+            let (title, server) = (action.title.clone(), offered.server.clone());
+            let id = self
+                .lsp_clients
+                .get_mut(&server)
+                .and_then(|client| client.execute_command(&command, &command_arguments))
+                .ok_or("The language server has stopped.")?;
+            self.mcp_caught = Some(Caught {
+                server: server.clone(),
+                files: Vec::new(),
+            });
+            let question = Question::Command { title };
+            return Ok(Applied::Running {
+                server,
+                id,
+                question,
+            });
         }
         let (title, edits) = (action.title.clone(), action.edits.clone());
-        self.propose_server_edits(title, edits)
+        self.propose_server_edits(title, edits).map(Applied::Now)
+    }
+
+    /// The server asks for changes to be made: while it runs a command
+    /// for an agent, they are caught, to be proposed (and the server is
+    /// told they were not made). Returns the answer for the server, or
+    /// `None` if they are not caught.
+    pub(crate) fn catch_edits(&mut self, server: &str, params: &Value) -> Option<Value> {
+        let caught = self.mcp_caught.as_mut().filter(|c| c.server == server)?;
+        caught
+            .files
+            .extend(lsp::parse_workspace_edit(&params["edit"]));
+        Some(json!({
+            "applied": false,
+            "failureReason": "held for the user's review in the editor",
+        }))
     }
 
     /// Propose a server's edits, file by file (as URIs): each file's whole
