@@ -34,9 +34,41 @@ pub(crate) struct Question {
     asked: Instant,
     /// The answer; `None` for a question that expired unanswered.
     outcome: Option<Option<String>>,
+    /// Whether to run a command for the agent (see `app::run`): its answer
+    /// is not the agent's to read, but decides the command's fate.
+    for_run: bool,
 }
 
 impl Application {
+    /// Put a question to the user: it waits in the status bar, and the
+    /// window asks for attention if it is not in front. `for_run` marks
+    /// the question whether to run a command (see `app::run`). Returns its id.
+    pub(super) fn put_question(
+        &mut self,
+        text: String,
+        choices: Vec<String>,
+        for_run: bool,
+    ) -> u64 {
+        self.next_request += 1;
+        let id = self.next_request;
+        self.questions.push(Question {
+            id,
+            text,
+            choices,
+            asked: Instant::now(),
+            outcome: None,
+            for_run,
+        });
+        if let Some(state) = self.window_state.as_ref()
+            && !state.window.has_focus()
+        {
+            state
+                .window
+                .request_user_attention(Some(UserAttentionType::Informational));
+        }
+        id
+    }
+
     /// `ask_user`: put a question to the user, and answer `reply` with
     /// their answer, or after `wait` with the question's id.
     pub(crate) fn ask_user(
@@ -46,22 +78,7 @@ impl Application {
         wait: Duration,
         reply: Reply,
     ) {
-        self.next_request += 1;
-        let id = self.next_request;
-        self.questions.push(Question {
-            id,
-            text,
-            choices,
-            asked: Instant::now(),
-            outcome: None,
-        });
-        if let Some(state) = self.window_state.as_ref()
-            && !state.window.has_focus()
-        {
-            state
-                .window
-                .request_user_attention(Some(UserAttentionType::Informational));
-        }
+        let id = self.put_question(text, choices, false);
         self.wait_for(id, wait, reply);
     }
 
@@ -77,12 +94,27 @@ impl Application {
     /// What became of question `id`, if it is answered or expired.
     pub(super) fn question_outcome(&self, id: u64) -> Option<Value> {
         let question = self.questions.iter().find(|q| q.id == id)?;
+        if question.for_run {
+            return self.run_outcome(id);
+        }
         Some(match question.outcome.clone()? {
             Some(answer) => json!({ "status": "answered", "answer": answer }),
             None => json!({
                 "status": "unanswered",
                 "note": "The question waited too long and was dropped.",
             }),
+        })
+    }
+
+    /// What a call waiting for question `id` is told when its time is up.
+    pub(super) fn question_pending(&self, id: u64) -> Value {
+        if self.questions.iter().any(|q| q.id == id && q.for_run) {
+            return self.run_pending(id);
+        }
+        json!({
+            "status": "pending",
+            "id": id,
+            "note": "The user has not answered yet. Call user_answer with this id to keep waiting.",
         })
     }
 
@@ -125,8 +157,13 @@ impl Application {
 
     /// The user answered question `id`.
     pub(crate) fn answer_question(&mut self, id: u64, answer: String) {
+        let mut for_run = false;
         if let Some(question) = self.questions.iter_mut().find(|q| q.id == id) {
-            question.outcome = Some(Some(answer));
+            question.outcome = Some(Some(answer.clone()));
+            for_run = question.for_run;
+        }
+        if for_run {
+            self.run_permission(id, &answer);
         }
         self.answer_waiters();
         if self.waiting_question().is_some() {
@@ -137,14 +174,19 @@ impl Application {
     /// Called whenever the event loop is about to sleep: questions waiting
     /// too long are dropped, and old answers forgotten.
     pub(crate) fn sync_questions(&mut self) {
-        let mut expired = false;
+        let mut expired = Vec::new();
         for question in &mut self.questions {
             if question.outcome.is_none() && question.asked.elapsed() > QUESTION_LIFETIME {
                 question.outcome = Some(None);
-                expired = true;
+                expired.push((question.id, question.for_run));
             }
         }
-        if expired {
+        for &(id, for_run) in &expired {
+            if for_run {
+                self.run_refused(id, "the user did not answer whether to run it".to_string());
+            }
+        }
+        if !expired.is_empty() {
             self.answer_waiters();
         }
         let answered = self

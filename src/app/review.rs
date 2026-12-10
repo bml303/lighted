@@ -537,13 +537,12 @@ impl Application {
                 waiting.push(waiter);
                 continue;
             }
+            if question {
+                self.run_output_so_far(waiter.id);
+            }
             let answer = outcome.unwrap_or_else(|| {
                 if question {
-                    json!({
-                        "status": "pending",
-                        "id": waiter.id,
-                        "note": "The user has not answered yet. Call user_answer with this id to keep waiting.",
-                    })
+                    self.question_pending(waiter.id)
                 } else {
                     json!({
                         "status": "pending",

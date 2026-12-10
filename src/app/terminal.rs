@@ -43,6 +43,22 @@ impl Application {
             return;
         }
         state.sidebar_focused = false;
+        if let Err(why) = self.show_terminal() {
+            self.notify(format!("Could not start a terminal: {why}"));
+        }
+    }
+
+    /// Show the terminal panel, starting a shell if none is running,
+    /// without giving it the keyboard.
+    pub(crate) fn show_terminal(&mut self) -> Result<(), String> {
+        let Some(state) = self.window_state.as_mut() else {
+            return Err("the window is not open".to_string());
+        };
+        if !state.terminal.open {
+            let focused = state.terminal.focused;
+            state.set_terminal_open(true);
+            state.terminal.focused = focused;
+        }
         if self.terminal.is_none() {
             // In the project's folder, as far as we know it.
             let cwd = state
@@ -62,12 +78,12 @@ impl Application {
                 Ok(terminal) => self.terminal = Some(terminal),
                 Err(err) => {
                     state.set_terminal_open(false);
-                    self.notify(format!("Could not start a terminal: {err}"));
-                    return;
+                    return Err(err);
                 }
             }
         }
         self.refresh_terminal();
+        Ok(())
     }
 
     /// Redraw the panel from the terminal's screen.
@@ -92,9 +108,11 @@ impl Application {
             if let Some(state) = self.window_state.as_mut() {
                 state.set_terminal_open(false);
             }
+            self.sync_runs();
             return;
         }
         self.refresh_terminal();
+        self.sync_runs();
     }
 
     /// Keep the terminal's screen the size of the panel (the window, the

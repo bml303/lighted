@@ -31,6 +31,9 @@ the server works out the change, and the user reviews it like a \
 propose_change.
 - To ask the user something about what they see in the editor, ask_user \
 asks there, without taking the keyboard from them.
+- run_in_terminal runs a command in the editor's terminal, once the user \
+allows it, for when they should see it run (building, running their \
+program). It returns the output and exit status.
 - When the user mentions an error they just saw or a command they ran, \
 terminal_output shows the editor's integrated terminal.
 - show_in_editor opens a file at a place, or selects a range, for the user \
@@ -285,6 +288,50 @@ pub(crate) fn list() -> Vec<Value> {
                 "properties": {
                     "id": { "type": "integer", "minimum": 1, "description": "The id ask_user returned." },
                     "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 25, "description": "How long to wait for the answer, at most 25. Default: 0 (answer at once)." },
+                },
+                "required": ["id"],
+            }),
+        ),
+        json!({
+            "name": "run_in_terminal",
+            "title": "Run a command in the editor's terminal",
+            "description": "Run a shell command in the editor's integrated terminal, where \
+                the user sees it run, in their shell and environment. It runs only once \
+                the user allows it (they are asked in the editor; they may allow every \
+                command until the editor closes, or refuse with a reason), and only on \
+                an empty prompt: not while a program runs there or the user is typing. \
+                Returns the exit status and output (its last 500 lines) once it ends, \
+                within wait_seconds; otherwise the command's id for command_status. \
+                Use it when the user should see the command, e.g. building or running \
+                what they work on; run your own quick checks yourself. One line, no \
+                trailing comment.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "The command line, as typed at the shell's prompt." },
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 25, "description": "How long to wait for it to end, at most 25. Default: 25." },
+                },
+                "required": ["command"],
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true,
+            },
+        }),
+        tool(
+            "command_status",
+            "State of a command run in the terminal",
+            "How a command run_in_terminal returned an id for is doing: \"waiting for \
+             permission\", \"not run\" (with why), \"running\" (with its output so \
+             far) or \"finished\" (with its exit status and output). With \
+             wait_seconds, waits up to that long for it to end.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1, "description": "The id run_in_terminal returned." },
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 25, "description": "How long to wait, at most 25. Default: 0 (answer at once)." },
                 },
                 "required": ["id"],
             }),
