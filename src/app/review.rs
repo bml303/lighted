@@ -85,17 +85,102 @@ pub(crate) fn apply_edits(text: &str, edits: &[(String, String)]) -> Result<Stri
             text = new.clone();
             continue;
         }
-        match text.matches(old.as_str()).count() {
-            1 => text = text.replacen(old.as_str(), new, 1),
-            0 => return Err(format!("{which}old_text does not occur in the text")),
-            count => {
+        let found: Vec<usize> = occurrences(&text, old).take(2).collect();
+        match found[..] {
+            [at] => text.replace_range(at..at + old.len(), new),
+            [] => return Err(format!("{which}old_text does not occur in the text")),
+            _ => {
                 return Err(format!(
-                    "{which}old_text occurs {count} times; give more of the text around it"
+                    "{which}old_text occurs more than once; give more of the text around it"
                 ));
             }
         }
     }
     Ok(text)
+}
+
+/// Where `pattern` occurs in `text`, overlapping occurrences included
+/// ("aa" occurs twice in "aaa").
+fn occurrences<'a>(text: &'a str, pattern: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + text.get(from..)?.find(pattern)?;
+        // On to the next character, so that a later start is found too.
+        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        Some(at)
+    })
+}
+
+/// Lines of context kept around each changed block by `edits_between`.
+const CONTEXT: usize = 2;
+
+/// Edits (as `propose_change` takes them) that make `old` into `new`: one
+/// for each block of changed lines, with up to `CONTEXT` unchanged lines
+/// around it so that its text occurs once. Blocks whose context would
+/// touch are one edit. If that does not give `new` (a block's text occurs
+/// twice even so), the whole text is one edit.
+///
+/// Edits of a block each keep a proposal acceptable while the text
+/// changes elsewhere; one edit of the whole text would not be.
+pub(crate) fn edits_between(old: &str, new: &str) -> Vec<(String, String)> {
+    let whole = vec![(old.to_string(), new.to_string())];
+    if old.is_empty() {
+        return whole;
+    }
+    let (a, b): (Vec<&str>, Vec<&str>) = (
+        old.split_inclusive('\n').collect(),
+        new.split_inclusive('\n').collect(),
+    );
+    // The changed blocks: their lines in `a` and in `b`, from–to.
+    let mut blocks: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let mut open: Option<(usize, usize)> = None;
+    for step in linediff::diff(&a, &b) {
+        match step {
+            Line::Same(..) => {
+                if let Some((i0, j0)) = open.take() {
+                    blocks.push((i0, i, j0, j));
+                }
+                i += 1;
+                j += 1;
+            }
+            Line::Removed(_) => {
+                open.get_or_insert((i, j));
+                i += 1;
+            }
+            Line::Added(_) => {
+                open.get_or_insert((i, j));
+                j += 1;
+            }
+        }
+    }
+    if let Some((i0, j0)) = open {
+        blocks.push((i0, i, j0, j));
+    }
+    // Each with its context; those that then touch, together. (Outside
+    // the blocks the lines are the same, so the context is the same on
+    // both sides.)
+    let mut spans: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (i0, i1, j0, j1) in blocks {
+        let before = CONTEXT.min(i0);
+        let after = CONTEXT.min(a.len() - i1);
+        let span = (i0 - before, i1 + after, j0 - before, j1 + after);
+        match spans.last_mut() {
+            Some(last) if last.1 >= span.0 => {
+                last.1 = span.1;
+                last.3 = span.3;
+            }
+            _ => spans.push(span),
+        }
+    }
+    let edits: Vec<(String, String)> = spans
+        .into_iter()
+        .map(|(i0, i1, j0, j1)| (a[i0..i1].concat(), b[j0..j1].concat()))
+        .collect();
+    match apply_edits(old, &edits) {
+        Ok(made) if made == new => edits,
+        _ => whole,
+    }
 }
 
 /// The lines of `text`, as the editor holds them: without the final
@@ -158,7 +243,7 @@ fn pos_of(text: &str, offset: usize) -> Pos {
 impl Application {
     /// The text the editor holds for `path`: its document's, if it is
     /// open, or else the file's. A file that does not exist is empty.
-    fn current_text(&self, path: &Path) -> Result<(String, Option<usize>), String> {
+    pub(super) fn current_text(&self, path: &Path) -> Result<(String, Option<usize>), String> {
         if let Some(doc) = self.editor_of(path) {
             // As it will be saved: with a final newline (which the editor
             // does not hold), so that edits fit as they would on disk.
@@ -530,7 +615,10 @@ mod tests {
         let missing = apply_edits("abc", &edits(&[("z", "y")])).unwrap_err();
         assert!(missing.contains("does not occur"), "{missing}");
         let twice = apply_edits("a a", &edits(&[("a", "b")])).unwrap_err();
-        assert!(twice.contains("2 times"), "{twice}");
+        assert!(twice.contains("more than once"), "{twice}");
+        // Occurrences that overlap count, too.
+        let overlapping = apply_edits("aaa", &edits(&[("aa", "b")])).unwrap_err();
+        assert!(overlapping.contains("more than once"), "{overlapping}");
         let second = apply_edits("abc", &edits(&[("a", "x"), ("a", "y")])).unwrap_err();
         assert!(second.starts_with("edit 2:"), "{second}");
     }
@@ -547,6 +635,46 @@ mod tests {
         // Characters are not split.
         let (start, end, text) = changed_span("é", "è");
         assert_eq!((start, end, text), (0, 2, "è"));
+    }
+
+    #[test]
+    fn a_change_is_proposed_as_edits_of_its_blocks() {
+        let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        let new = old
+            .replace("line 3\n", "line three\n")
+            .replace("line 15\n", "line 15\nline 15½\n");
+        let edits = edits_between(&old, &new);
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        assert_eq!(edits[0].0, "line 1\nline 2\nline 3\nline 4\nline 5\n");
+        assert_eq!(edits[1].1, "line 14\nline 15\nline 15½\nline 16\nline 17\n");
+        assert_eq!(apply_edits(&old, &edits).unwrap(), new);
+        // A change elsewhere does not get in their way.
+        let edited = old.replace("line 10\n", "line ten\n");
+        assert!(apply_edits(&edited, &edits).is_ok());
+    }
+
+    #[test]
+    fn blocks_close_together_are_one_edit() {
+        let old = "a\nb\nc\nd\ne\n";
+        let new = "A\nb\nc\nD\ne\n";
+        assert_eq!(edits_between(old, new).len(), 1);
+        assert_eq!(apply_edits(old, &edits_between(old, new)).unwrap(), new);
+    }
+
+    #[test]
+    fn a_block_whose_text_repeats_falls_back_to_the_whole_text() {
+        // Five lines alike: no context of two lines tells them apart.
+        let old = "x\nx\nx\nx\nx\nx\nx\n";
+        let new = "x\nx\nx\ny\nx\nx\nx\n";
+        assert_eq!(
+            edits_between(old, new),
+            [(old.to_string(), new.to_string())]
+        );
+        // And a new file is its whole text.
+        assert_eq!(
+            edits_between("", "n\n"),
+            [(String::new(), "n\n".to_string())]
+        );
     }
 
     #[test]

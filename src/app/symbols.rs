@@ -24,7 +24,7 @@ use crate::view::style::lsp_char_to_byte;
 
 /// `text` with `edits` made to it. The edits are positions in `text` as
 /// it is, in any order.
-fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
+pub(super) fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
     // Where each line starts.
     let starts: Vec<usize> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))

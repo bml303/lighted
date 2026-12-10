@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.5.0
+
+- An agent can have the language server rename a symbol (`rename_symbol`), format a file (`format_document`) or apply one of the fixes and rewrites it offers (`code_actions`, `apply_code_action`). The change is proposed for you to review, as `propose_change` does; nothing changes until you accept. `signature_help` gives the signature of the call at a place.
+- A server's change is proposed as edits of the blocks it changes, with a little context, so you can still accept it after editing elsewhere in the file.
+- An edit an agent proposes must fit its text in exactly one place: occurrences that overlap now count as more than one.
+
 ## 0.4.0
 
 - An agent can propose a change for you to review (MCP `propose_change`). Each file's change opens in a review tab as a diff against the document as the editor holds it, unsaved changes included. Alt+Enter accepts it and Esc rejects it; closing its tabs rejects it too. An accepted change goes into the open document as one undo step (and is saved, if the document had no unsaved changes), or onto disk for a file that is not open. The agent learns your decision from `proposal_status`, which can wait for it.
