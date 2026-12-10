@@ -5,6 +5,8 @@ What changed in each version, newest first. Every pull request has a version of 
 ## 0.6.3
 
 - **Alt+S** ("Send Selection to Agent…") sends your selection, with its file and lines, and a note to a coding agent, as a message in its session. An experiment with Claude Code's channels (a research preview): Claude Code must be started with `--dangerously-load-development-channels server:lighted`. The status bar says when no agent is listening.
+- Alt+S and Alt+A work while the terminal has the keyboard too, so they reach lighted when an agent runs in its terminal.
+- `terminal_font_size` sets the terminal's font size in percent of the documents' (at the same zoom): `80` is smaller, `120` larger.
 
 ## 0.6.2
 

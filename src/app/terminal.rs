@@ -21,6 +21,10 @@ const PASS_THROUGH: &[Command] = &[
     Command::NextTab,
     Command::PrevTab,
     Command::Quit,
+    // An agent's question and Send to Agent: when the agent runs in this
+    // terminal, these are for lighted, not for it.
+    Command::AnswerAgent,
+    Command::SendToAgent,
 ];
 
 impl Application {

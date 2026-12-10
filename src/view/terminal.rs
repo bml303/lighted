@@ -113,8 +113,8 @@ impl WindowState {
     /// How many rows and columns of cells fit the panel.
     pub(crate) fn terminal_grid(&self) -> (u16, u16) {
         let (_, _, w, h) = self.terminal_rect().unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let rows = ((h - TOP_PAD) / self.line_height).floor();
-        let cols = ((w - 2.0 * PADDING) / self.char_width).floor();
+        let rows = ((h - TOP_PAD) / self.terminal_line_height).floor();
+        let cols = ((w - 2.0 * PADDING) / self.terminal_char_width).floor();
         (
             rows.clamp(2.0, 500.0) as u16,
             cols.clamp(10.0, 1000.0) as u16,
@@ -235,10 +235,10 @@ impl WindowState {
     fn terminal_cells(&self, row: u16, col: u16, cells: u16) -> Option<MenuRect> {
         let (ox, oy) = self.terminal_origin()?;
         Some((
-            ox + col as f32 * self.char_width,
-            oy + row as f32 * self.line_height,
-            cells as f32 * self.char_width,
-            self.line_height,
+            ox + col as f32 * self.terminal_char_width,
+            oy + row as f32 * self.terminal_line_height,
+            cells as f32 * self.terminal_char_width,
+            self.terminal_line_height,
         ))
     }
 

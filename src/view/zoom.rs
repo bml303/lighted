@@ -46,6 +46,27 @@ impl WindowState {
         self.window.request_redraw();
     }
 
+    /// Set the terminal's font size, in percent of the document's (see
+    /// `set_font_size`, which applies it).
+    pub(crate) fn set_terminal_percent(&mut self, percent: f32) {
+        self.terminal_percent = percent;
+        self.set_font_size(self.font_size);
+    }
+
+    /// The advance width of one monospace digit at `metrics`.
+    fn measure_char(&mut self, metrics: Metrics) -> f32 {
+        let mut probe = glyphon::Buffer::new(&mut self.font_system, metrics);
+        probe.set_size(None, None);
+        probe.set_text("0", &base_attrs(&self.theme), Shaping::Advanced, None);
+        probe.shape_until_scroll(&mut self.font_system, false);
+        probe
+            .layout_runs()
+            .next()
+            .map(|run| run.line_w)
+            .filter(|w| *w > 0.0)
+            .unwrap_or(metrics.font_size * 0.6)
+    }
+
     /// Set the document font size (clamped) and re-lay-out everything that
     /// depends on it: every tab's text, the line-number column and its
     /// width. (Zooming does not go through here; it scales everything.)
@@ -56,18 +77,14 @@ impl WindowState {
 
         // Measure one monospace digit at the new size; the line-number
         // column width derives from it.
-        let mut probe = glyphon::Buffer::new(&mut self.font_system, metrics);
-        probe.set_size(None, None);
-        probe.set_text("0", &base_attrs(&self.theme), Shaping::Advanced, None);
-        probe.shape_until_scroll(&mut self.font_system, false);
-        self.char_width = probe
-            .layout_runs()
-            .next()
-            .map(|run| run.line_w)
-            .filter(|w| *w > 0.0)
-            .unwrap_or(self.font_size * 0.6);
+        self.char_width = self.measure_char(metrics);
 
-        self.terminal.buffer.set_metrics(metrics);
+        // The terminal's text is a size of its own.
+        let terminal_size = (self.font_size * self.terminal_percent / 100.0).max(4.0);
+        self.terminal_line_height = line_height_for(terminal_size);
+        let terminal_metrics = Metrics::new(terminal_size, self.terminal_line_height);
+        self.terminal_char_width = self.measure_char(terminal_metrics);
+        self.terminal.buffer.set_metrics(terminal_metrics);
         for view in &mut self.views {
             view.text_buffer.set_metrics(metrics);
             view.line_number_buffer.set_metrics(metrics);

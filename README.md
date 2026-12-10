@@ -140,6 +140,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `zoom` — 0.5 to 3.
   - `hover_delay_ms` — how long the mouse rests on a name before the hover popup appears, default 500.
   - `terminal_shell` — the program the terminal runs. Default: your login shell.
+  - `terminal_font_size` — the terminal's font size in percent of the documents' (at the same zoom), 50 to 200, default 100: `80` is smaller, `120` larger.
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
