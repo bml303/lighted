@@ -84,7 +84,7 @@ lighted already asks servers to rename, format and fix (code actions), and appli
 A server's change is proposed as edits of the blocks it changes, each with two lines of context, rather than as the file's whole new text: then a proposal can still be accepted after you edit elsewhere in the file.
 
 - `rename_symbol(path, line, column, new_name)`: every file the server would change, as one proposal.
-- `code_actions(path, line, column, end_line?, end_column?)` lists the fixes and rewrites the server offers there, by number; `apply_code_action(number)` turns the chosen one into a proposal. *Still to do:* actions that only run a server command (their edits come back afterwards, as `workspace/applyEdit` requests) are refused, with a note that you can apply them in the editor (Ctrl+.); catching those edits into a proposal is left for later.
+- `code_actions(path, line, column, end_line?, end_column?)` lists the fixes and rewrites the server offers there, by number; `apply_code_action(number)` turns the chosen one into a proposal. An action that only runs a server command (its edits come back afterwards, as `workspace/applyEdit` requests) is run, and those edits are caught into a proposal instead of made; the server is told they are held for review (0.7.4).
 - `format_document(path)`: the formatting as a proposal (often a no-op, which is said instead).
 - `signature_help(path, line, column)`: read-only, like hover.
 
