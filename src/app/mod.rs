@@ -104,8 +104,9 @@ pub(crate) struct Application {
     /// Highlighters for the code blocks of Markdown previews, by the file
     /// name standing for their language.
     preview_highlighters: HashMap<String, crate::highlight::Highlighter>,
-    /// The integrated terminal's shell, once it has been started.
-    terminal: Option<crate::terminal::Terminal>,
+    /// The terminals of the panel, one per tab, and which one shows.
+    terminals: Vec<crate::terminal::Terminal>,
+    active_terminal: usize,
     /// The completion request that is waiting for its answer, if any.
     completion_pending: Option<completion::PendingCompletion>,
     /// The hover and definition requests waiting for their answers, when
@@ -277,7 +278,8 @@ impl Application {
             signature_asked: false,
             hover_due: None,
             places: Vec::new(),
-            terminal: None,
+            terminals: Vec::new(),
+            active_terminal: 0,
             preview_highlighters: HashMap::new(),
             watcher,
             lsp_wakeup: Some(wakeup),

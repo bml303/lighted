@@ -112,7 +112,28 @@ impl Application {
         }
     }
 
-    /// Type command `id` into the terminal (started and shown if need be).
+    /// The agents' terminal, started if need be, and shown, unless the
+    /// user has the keyboard in another: then its tab is marked instead,
+    /// rather than their typing going to it. Returns its index.
+    fn open_agent_terminal(&mut self) -> Result<usize, String> {
+        let index = match self.terminals.iter().position(|t| t.agent) {
+            Some(index) => index,
+            None => self.spawn_agent_terminal()?,
+        };
+        let typing = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.terminal.open && s.terminal.focused);
+        if typing && index != self.active_terminal {
+            self.terminals[index].marked = true;
+        } else {
+            self.show_terminal()?;
+            self.show_terminal_tab(index);
+        }
+        Ok(index)
+    }
+
+    /// Type command `id` into the agents' terminal.
     fn start_run(&mut self, id: u64) {
         let Some(command) = self
             .runs
@@ -122,13 +143,9 @@ impl Application {
         else {
             return;
         };
-        let started = match self.show_terminal() {
-            Ok(()) => match self.terminal.as_mut() {
-                Some(terminal) => terminal.run(&command),
-                None => Err("the terminal could not be started".to_string()),
-            },
-            Err(why) => Err(why),
-        };
+        let started = self
+            .open_agent_terminal()
+            .and_then(|index| self.terminals[index].run(&command));
         match started {
             Ok(()) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
@@ -155,8 +172,7 @@ impl Application {
             return;
         };
         let output = self
-            .terminal
-            .as_mut()
+            .agent_terminal()
             .and_then(|t| t.run_output(MAX_OUTPUT_LINES));
         match output {
             Some(output) => {
@@ -215,8 +231,8 @@ impl Application {
         let Some(run) = self.runs.iter_mut().find(|r| r.id == id) else {
             return;
         };
-        if let (State::Running { so_far }, Some(terminal)) =
-            (&mut run.state, self.terminal.as_mut())
+        let terminal = self.terminals.iter_mut().find(|t| t.agent);
+        if let (State::Running { so_far }, Some(terminal)) = (&mut run.state, terminal)
             && let Some(output) = terminal.run_output(MAX_OUTPUT_LINES)
         {
             *so_far = output.lines;

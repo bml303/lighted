@@ -40,6 +40,11 @@ pub(crate) struct Terminal {
     /// The command run for an agent, while its output is collected (see
     /// `run`).
     capture: Option<Capture>,
+    /// The terminal agents' commands run in (see `app::run`).
+    pub(crate) agent: bool,
+    /// An agent's command ran here while another terminal was showing:
+    /// its tab is marked until it is shown.
+    pub(crate) marked: bool,
 }
 
 /// The output of a command run for an agent: what the shell wrote after
@@ -321,6 +326,8 @@ impl Terminal {
             fish,
             typed: false,
             capture: None,
+            agent: false,
+            marked: false,
         })
     }
 
@@ -390,6 +397,20 @@ impl Terminal {
         self.parser.screen_mut().set_scrollback(0);
         let _ = self.writer.write_all(bytes);
         let _ = self.writer.flush();
+    }
+
+    /// The name of the program in the foreground: the shell's, or that
+    /// of what it runs (as `/proc` has it).
+    pub(crate) fn program(&self) -> String {
+        let pid = self
+            .master
+            .process_group_leader()
+            .map(|pid| pid as u32)
+            .or_else(|| self.child.process_id());
+        pid.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "terminal".to_string())
     }
 
     /// Is a program running in the shell (in the foreground), so that a
