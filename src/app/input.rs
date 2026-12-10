@@ -159,9 +159,16 @@ impl Application {
                 self.decide_active_proposal(false);
                 return;
             }
-            // Enter in a diff goes to that line of the file.
-            if matches!(key_code, Enter | NumpadEnter) && self.diff_goto_file() {
-                return;
+            // Enter in a diff goes to that line of the file; in a review
+            // tab it would leave the proposal, so it says how to decide.
+            if matches!(key_code, Enter | NumpadEnter) {
+                if let Some(line) = self.proposal_status_line() {
+                    self.notify(line);
+                    return;
+                }
+                if self.diff_goto_file() {
+                    return;
+                }
             }
             let moves = matches!(
                 key_code,

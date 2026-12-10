@@ -285,7 +285,7 @@ claude mcp add --scope user lighted -- lighted --mcp
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
 
 **File tree shortcuts:**
-- **Ctrl+B** — toggle the file-tree sidebar (or click **◧** at the left end of the status bar; **±** next to it shows the source-control list, and **>_** at the right end the terminal)
+- **Ctrl+B** — toggle the file-tree sidebar (or click the small tree at the left end of the status bar; the branch next to it shows the source-control list, and **>_** at the right end the terminal)
 - **↑/↓**, **PageUp/PageDown**, **Home/End** — move through the tree (while the sidebar is focused); **→** opens a directory, **←** closes it or moves to the enclosing directory
 - **Mouse wheel** over the tree scrolls it; **drag its right edge** to change its width
 - **Enter** — open the selected entry

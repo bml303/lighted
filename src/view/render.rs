@@ -4,6 +4,7 @@ use glyphon::{Attrs, Cursor, Family, Resolution, Shaping, TextArea, TextBounds};
 
 use crate::editor::{Editor, PADDING};
 use crate::view::WindowState;
+use crate::view::bars::BarButton;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
     STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabHit,
@@ -663,6 +664,17 @@ impl WindowState {
             bar,
         );
         push_rect(&mut vertices, 0.0, h - STATUS_BAR_HEIGHT, w, line_h, line);
+        // The drawn buttons, bright while what they show is showing.
+        for button in [BarButton::Files, BarButton::Changes] {
+            let color = if self.button_on(button) {
+                rgba(self.theme.foreground)
+            } else {
+                rgba(self.theme.hint)
+            };
+            for (x, y, w, h) in self.icon(button) {
+                push_rect(&mut vertices, x, y, w, h, color);
+            }
+        }
 
         // Everything above is drawn *behind* the text; everything below is
         // drawn *in front of* it (and, for the dropdown, above the text but

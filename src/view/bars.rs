@@ -29,8 +29,9 @@ impl BarButton {
 
     fn symbol(self) -> &'static str {
         match self {
-            BarButton::Files => "◧",
-            BarButton::Changes => "±",
+            // (Drawn, not characters: see `icon`. The spaces keep their
+            // room.)
+            BarButton::Files | BarButton::Changes => "  ",
             BarButton::Terminal => ">_",
         }
     }
@@ -141,6 +142,46 @@ impl WindowState {
                 (b.index(), left + BUTTON_PADDING, top, self.button_on(b))
             })
             .collect()
+    }
+
+    /// A drawn button's symbol, as rectangles (left, top, width, height):
+    /// the file tree's is a small tree, the source-control list's a
+    /// branch. The fonts have no such symbols. The terminal's is text.
+    pub(crate) fn icon(&self, button: BarButton) -> Vec<(f32, f32, f32, f32)> {
+        const SIZE: f32 = 12.0;
+        const LINE: f32 = 1.5;
+        let (left, width) = self.button_span(button);
+        let x = left + (width - SIZE) / 2.0;
+        let y = self.height() - STATUS_BAR_HEIGHT + (STATUS_BAR_HEIGHT - SIZE) / 2.0;
+        match button {
+            BarButton::Files => {
+                let node = |nx: f32, ny: f32| (x + nx, y + ny, 6.0, 3.0);
+                vec![
+                    // The folder at the top, and the stem down from it…
+                    node(0.0, 0.0),
+                    (x + 1.0, y + 3.0, LINE, 7.5),
+                    // …with two entries branching off.
+                    (x + 1.0, y + 5.25, 4.0, LINE),
+                    node(5.0, 4.5),
+                    (x + 1.0, y + 9.75, 4.0, LINE),
+                    node(5.0, 9.0),
+                ]
+            }
+            BarButton::Changes => {
+                let commit = |cx: f32, cy: f32| (x + cx, y + cy, 4.0, 4.0);
+                vec![
+                    // A line with two commits…
+                    commit(0.5, 0.0),
+                    (x + 1.75, y + 4.0, LINE, 4.0),
+                    commit(0.5, 8.0),
+                    // …and a branch off it, joining in between.
+                    commit(7.5, 0.0),
+                    (x + 8.75, y + 4.0, LINE, 2.5),
+                    (x + 3.25, y + 5.0, 5.5, LINE),
+                ]
+            }
+            BarButton::Terminal => Vec::new(),
+        }
     }
 
     /// The status-bar button at `(x, y)`, if any.

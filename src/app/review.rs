@@ -256,12 +256,50 @@ impl Application {
         Some(format!("{what}{files} · Alt+Enter accepts · Esc rejects"))
     }
 
+    /// The proposal waiting for the active tab's file, if there is just
+    /// one; how many there are, otherwise.
+    fn proposal_for_active_file(&self) -> Result<u64, usize> {
+        let path = self
+            .window_state
+            .as_ref()
+            .and_then(|state| self.editors[state.active_doc()].source.as_deref())
+            .map(|source| std::path::absolute(source).unwrap_or_else(|_| source.into()));
+        let waiting: Vec<u64> = self
+            .proposals
+            .iter()
+            .filter(|p| p.decision.is_none())
+            .filter(|p| {
+                path.as_ref()
+                    .is_some_and(|path| p.files.iter().any(|f| &f.path == path))
+            })
+            .map(|p| p.id)
+            .collect();
+        match waiting[..] {
+            [id] => Ok(id),
+            _ => Err(waiting.len()),
+        }
+    }
+
     /// Alt+Enter, Escape (in a review tab), or the commands: accept or
-    /// reject the proposal the active tab shows.
+    /// reject the proposal the active tab shows, or else the one waiting
+    /// for the active tab's file.
     pub(crate) fn decide_active_proposal(&mut self, accept: bool) {
-        let Some(id) = self.active_proposal() else {
-            self.notify("This tab shows no proposed change".to_string());
-            return;
+        let found = match self.active_proposal() {
+            Some(id) => Ok(id),
+            None => self.proposal_for_active_file(),
+        };
+        let id = match found {
+            Ok(id) => id,
+            Err(0) => {
+                self.notify("No proposed change is waiting for this file".to_string());
+                return;
+            }
+            Err(n) => {
+                self.notify(format!(
+                    "{n} proposed changes are waiting for this file: decide in their tabs"
+                ));
+                return;
+            }
         };
         if !accept {
             self.decide(id, Decision::Rejected("the user rejected it".to_string()));
