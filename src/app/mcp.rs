@@ -334,6 +334,9 @@ impl Application {
             return state_json;
         };
         state_json["project_root"] = json!(state.sidebar_root);
+        if let Some((program, text)) = self.terminal_selection() {
+            state_json["terminal_selection"] = json!({ "terminal": program, "text": text });
+        }
         let proposals = self.pending_proposals();
         if proposals.as_array().is_some_and(|list| !list.is_empty()) {
             state_json["proposals_waiting"] = proposals;

@@ -52,6 +52,13 @@ pub(crate) struct TerminalView {
     /// What the row of tabs was last made from (it is made again only
     /// when that changes).
     tabs_shown: String,
+    /// Text selected with the mouse: where the press was and where the
+    /// mouse is (row, column of the cells showing), and whether the
+    /// button is still down.
+    pub(crate) selection: Option<((u16, u16), (u16, u16))>,
+    pub(crate) selecting: bool,
+    /// The cell the mouse was last pressed on.
+    pub(crate) press: (u16, u16),
 }
 
 /// What a click on the row of tabs is on.
@@ -88,6 +95,9 @@ impl TerminalView {
             tab_places: Vec::new(),
             active_tab: None,
             tabs_shown: String::new(),
+            selection: None,
+            selecting: false,
+            press: (0, 0),
         }
     }
 }
@@ -393,6 +403,29 @@ impl WindowState {
             cells as f32 * self.terminal_char_width,
             self.terminal_line_height,
         ))
+    }
+
+    /// The selection, first cell to last (both in it), if any.
+    pub(crate) fn terminal_selected(&self) -> Option<((u16, u16), (u16, u16))> {
+        let (a, b) = self.terminal.selection?;
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+
+    /// The selection's rectangles: row by row, from the first cell to the
+    /// end of its row, whole rows between, and the last row up to the last
+    /// cell.
+    pub(crate) fn terminal_selection_rects(&self) -> Vec<MenuRect> {
+        let Some(((r0, c0), (r1, c1))) = self.terminal_selected() else {
+            return Vec::new();
+        };
+        let (_, cols) = self.terminal_grid();
+        (r0..=r1)
+            .filter_map(|row| {
+                let from = if row == r0 { c0 } else { 0 };
+                let to = if row == r1 { c1 } else { cols - 1 };
+                (to >= from).then(|| self.terminal_cells(row, from, to - from + 1))?
+            })
+            .collect()
     }
 
     /// The backgrounds of the cells that have one, with their colors.

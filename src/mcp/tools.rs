@@ -163,7 +163,8 @@ pub(crate) fn list() -> Vec<Value> {
             "What the user has open in the editor: the project folder, the active \
              document with its cursor, selection (with the selected text) and the \
              lines in view, the panes, and every open document with whether it has \
-             unsaved changes and how many errors and warnings it has.",
+             unsaved changes and how many errors and warnings it has. Text the user \
+             selected in the terminal is in terminal_selection.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(

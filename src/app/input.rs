@@ -345,6 +345,8 @@ impl Application {
             }
             if inside {
                 s.sidebar_focused = false;
+                let cell = s.terminal_cell_at(mx, my);
+                self.terminal_press(cell, clicks);
                 return;
             }
         }

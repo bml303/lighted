@@ -241,9 +241,10 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 **Terminal:**
 - **Ctrl+`** opens a terminal panel below the documents and gives it the keyboard; pressed again there, it hides the panel (the shell keeps running). It runs your login shell — the one set with `chsh` — in the project folder.
 - **Several terminals:** a row of tabs along the panel's top, one per terminal, named after the program running in it (`fish`, `cargo`, `claude`). **Ctrl+Shift+`** or the `+` opens another, **Alt+PageDown** / **Alt+PageUp** or a click switches, and the `×` closes one (so does `exit`).
-- While the terminal has the keyboard, keys go to the shell (Ctrl+C, arrows, Tab …). The editor keeps only: Ctrl+`, the terminal keys above, the palette, go to file, find in files, zoom, Ctrl+Tab, Alt+A, Alt+S and quit. **Ctrl+Shift+V** pastes. Click into a document to type there again, into the panel to return.
+- While the terminal has the keyboard, keys go to the shell (Ctrl+C, arrows, Tab …). The editor keeps only: Ctrl+`, the terminal keys above, the palette, go to file, find in files, zoom, Ctrl+Tab, Alt+A, Alt+S and quit. **Ctrl+Shift+V** pastes.
+- **Selecting:** drag over the terminal's text, double-click a word (or a path, `src/app/run.rs:42`), triple-click a row; **Ctrl+Shift+C** copies it. A key press, a click or scrolling ends the selection. An agent sees it too: `editor_state` and `lighted --context` include it, and **Alt+S** from the terminal sends it. Click into a document to type there again, into the panel to return.
 - The mouse wheel scrolls back through earlier output; drag the panel's top edge to resize it. The panel closes when the shell exits.
-- Colors (16, 256 and true color), bold, italic and full-screen programs (`vim`, `htop`, `less`) work. The wheel scrolls programs that take over the screen. Not yet: selecting and copying text, clicks inside programs.
+- Colors (16, 256 and true color), bold, italic and full-screen programs (`vim`, `htop`, `less`) work. The wheel scrolls programs that take over the screen. Not yet: clicks inside programs.
 
 **Word wrap:**
 - **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered, see *Settings*). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
@@ -296,7 +297,7 @@ claude mcp add --scope user lighted -- lighted --mcp
     }
   }
   ```
-- **Alt+S** ("Send Selection to Agent…") sends your selection, with its file and lines, and a note you type, to the agent as a message: it arrives in Claude Code's session as if you had written it there. This uses Claude Code's *channels*, a research preview: start Claude Code with `claude --dangerously-load-development-channels server:lighted` (and confirm), or the messages are ignored. The status bar says when no agent is listening.
+- **Alt+S** ("Send Selection to Agent…") sends your selection, with its file and lines (or, from the terminal, what is selected there), and a note you type, to the agent as a message: it arrives in Claude Code's session as if you had written it there. This uses Claude Code's *channels*, a research preview: start Claude Code with `claude --dangerously-load-development-channels server:lighted` (and confirm), or the messages are ignored. The status bar says when no agent is listening.
 - Each window listens on a socket in `$XDG_RUNTIME_DIR/lighted/` that only you can open. Without `XDG_RUNTIME_DIR` there is none (a line on standard error says so), and the window works as before.
 
 **File tree shortcuts:**

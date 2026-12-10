@@ -46,6 +46,10 @@ impl Application {
         let state = self.mcp_editor_state();
         let active = &state["active"];
         let what = match (active["selection"]["text"].as_str(), active.is_object()) {
+            _ if self.terminal_pick().is_some() => {
+                "\n  Enter sends what is selected in the terminal and this note to the agent"
+                    .to_string()
+            }
             (Some(_), _) => format!(
                 "\n  Enter sends the selection ({}) and this note to the agent",
                 place(active, &state)
@@ -68,7 +72,15 @@ impl Application {
         let active = &state["active"];
         let mut content = note.trim().to_string();
         let mut meta = serde_json::Map::new();
-        if active.is_object() {
+        if let Some((program, text)) = self.terminal_pick() {
+            let place = format!("the terminal (the {program} tab)");
+            let shown: String = text.chars().take(MAX_SELECTION).collect();
+            content.push_str(&format!(
+                "\n\nSelected in {place}:\n```\n{}\n```",
+                shown.trim_end_matches('\n')
+            ));
+            meta.insert("place".to_string(), json!(place));
+        } else if active.is_object() {
             let place = place(active, &state);
             meta.insert("place".to_string(), json!(place));
             match active["selection"]["text"].as_str() {
@@ -105,6 +117,17 @@ impl Application {
         } else {
             "No agent is listening: Claude Code needs --dangerously-load-development-channels server:lighted".to_string()
         });
+    }
+
+    /// What is selected in the terminal, when the terminal has the
+    /// keyboard: then that is what Alt+S sends, rather than the document's
+    /// selection.
+    fn terminal_pick(&self) -> Option<(String, String)> {
+        let state = self.window_state.as_ref()?;
+        if !(state.terminal.open && state.terminal.focused) {
+            return None;
+        }
+        self.terminal_selection()
     }
 
     /// The bridge's `channel_listen`: the messages after `after`, at once
