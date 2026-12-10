@@ -150,8 +150,10 @@ impl Application {
             return;
         };
         let (id, text, choices) = (question.id, question.text.clone(), question.choices.clone());
+        // (Whether to run a command: only a choice picked runs it.)
+        let strict = question.for_run;
         if let Some(state) = self.window_state.as_mut() {
-            state.open_question(id, &text, choices);
+            state.open_question(id, &text, choices, strict);
         }
     }
 
