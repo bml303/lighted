@@ -4,7 +4,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-**Current state: 0.2, usable day to day on Linux.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions. It runs on Wayland and X11, on x86_64 and aarch64, and (built from source, for now) on macOS with Apple Silicon; [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for each, and [CHANGELOG.md](CHANGELOG.md) says what changed.
+**Current state: usable day to day on Linux and macOS.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions; and an interface for AI coding agents such as Claude Code (MCP), whose changes you review before they are made. It runs on Linux (Wayland and X11, x86_64 and aarch64) and on macOS (Apple Silicon); [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for Linux and a signed app for the Mac, and [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
 
 ## The stack
 
@@ -73,7 +73,7 @@ ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
 
 To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
 
-**Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
+**Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag vX.Y.Z && git push origin vX.Y.Z` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
 
 The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:
 - `MACOS_CERTIFICATE` — the *Developer ID Application* certificate with its private key, exported from Keychain Access as a `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MACOS_CERTIFICATE_PASSWORD`, the password it was exported with;
@@ -663,6 +663,11 @@ So the plan for Phase 4:
    (`wasm32-wasip2` + Wasmtime), our own interface. If Zed compatibility ever
    matters, the WIT definitions are the seam: vendor a *subset* of Zed's
    interfaces and adapt the host side, rather than chasing the full ABI.
+
+Later: languages became their own step before 3, *language packs*: Zed's
+language extensions read as data (a WASM grammar, its queries and
+`config.toml`), with the language server's command from the settings. See
+[MILESTONES.md](MILESTONES.md).
 
 ## Notes
 
