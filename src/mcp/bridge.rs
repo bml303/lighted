@@ -280,7 +280,10 @@ pub(crate) fn call_editor_within(
     timeout: std::time::Duration,
 ) -> Result<Value, String> {
     if socket::socket_dir().is_none() {
-        return Err("XDG_RUNTIME_DIR is not set, so lighted cannot be reached".to_string());
+        return Err(format!(
+            "{}, so lighted cannot be reached",
+            socket::NO_RUNTIME_DIR
+        ));
     }
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let running = instances(&cwd);

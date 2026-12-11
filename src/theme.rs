@@ -4,7 +4,8 @@
 //! JSON and fully portable, so lighted reads them straight from its own
 //! themes folder (`~/.config/lighted/themes`), where any Zed theme file
 //! can be put, and from Zed's extensions directory
-//! (`~/.local/share/zed/extensions/{installed,work}`).
+//! (`~/.local/share/zed/extensions/{installed,work}`, on a Mac
+//! `~/Library/Application Support/Zed/extensions/…`).
 //!
 //! A theme file holds a family of variants ("Ayu Dark", "Ayu Light", …).
 //! A theme is asked for by a variant's name, by part of a file's name (its
@@ -289,16 +290,14 @@ fn theme_files() -> Vec<PathBuf> {
     files
 }
 
-/// Candidate Zed data directories (XDG-compliant, like Zed itself).
-/// Shared with `highlight.rs`, which looks for `highlights.scm` assets.
+/// Candidate Zed extension directories (where Zed itself keeps them on
+/// this system). Shared with `highlight.rs`, which looks for
+/// `highlights.scm` assets.
 pub(crate) fn zed_extension_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(data) = std::env::var("XDG_DATA_HOME") {
-        dirs.push(PathBuf::from(data));
-    } else if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/share"));
-    }
-    dirs.into_iter().map(|d| d.join("zed/extensions")).collect()
+    crate::platform::zed_data_dirs()
+        .into_iter()
+        .map(|d| d.join("extensions"))
+        .collect()
 }
 
 /// Parse `#rrggbb` or `#rrggbbaa` (alpha ignored) into RGB.

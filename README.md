@@ -4,7 +4,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-**Current state: 0.2, usable day to day on Linux.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions. It runs on Wayland and X11, on x86_64 and aarch64; [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for each, and [CHANGELOG.md](CHANGELOG.md) says what changed.
+**Current state: 0.2, usable day to day on Linux.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions. It runs on Wayland and X11, on x86_64 and aarch64, and (built from source, for now) on macOS with Apple Silicon; [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for each, and [CHANGELOG.md](CHANGELOG.md) says what changed.
 
 ## The stack
 
@@ -83,7 +83,7 @@ A file that does not exist yet opens empty and is made by saving. One that canno
 
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
 
-Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux: `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
+Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux and on macOS (Apple Silicon): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
 
 **Keyboard controls:**
 - **Type** to insert text

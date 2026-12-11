@@ -25,7 +25,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 |---|---|---|
 | **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3); then terminal tabs (0.7.0), the terminal's selection for the agent (0.7.1), rejecting with a reason (0.7.2), a review tab that follows its file (0.7.3) and command-only code actions held for review (0.7.4) | Done: 14 sessions, released as 0.7.4 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | Done: 1 session (0.7.5) |
-| **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup |
+| **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup; step 1 done (0.8.0) |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
 - **MCP interface**: see the section below.
@@ -171,7 +171,7 @@ lighted runs on Linux only. Most of what it is built on already works on a Mac: 
 
 ### Steps
 
-1. **It builds and starts** (1 session): CI on macOS (build, clippy, tests), the sockets in `$TMPDIR`, the login shell and tab names without `/proc`, the PATH from the login shell, Zed's folders. Tested on the Mac: a window, the terminal, a language server.
+1. **It builds and starts** (1 session): CI on macOS (build, clippy, tests), the sockets in `$TMPDIR`, the login shell and tab names without `/proc`, the PATH from the login shell, Zed's folders. Tested on the Mac: a window, the terminal, a language server. *Built in 0.8.0:* everything Linux-specific is in `src/platform.rs`. The sockets go in the folder the system names for the user's temporary files (`confstr`, the same folder `$TMPDIR` names), so the app from the Dock and the bridge from a terminal agree; the PATH is taken only when lighted was not started from a terminal (no `TERM`), and waits at most 3 seconds for the shell.
 2. **Keys** (1–2 sessions): Cmd for the editor, Option as Alt by the physical key, the Mac's motions, the menu labels showing ⌘ and ⌥. The keymap file learns `cmd-`.
 3. **Menu and title bar** (1 session): the menus in the Mac's menu bar, the transparent title bar.
 4. **The app and the release** (1–2 sessions): the bundle, the icon, signing and notarization, the release workflow, the README's install section for a Mac.

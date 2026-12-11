@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.8.0
+
+- macOS, step 1: lighted builds and runs on a Mac (Apple Silicon), built from source for now. What asked Linux directly is in one place (`src/platform.rs`):
+  - The MCP sockets go in the user's own temporary folder (`/var/folders/…/T/lighted`) when `XDG_RUNTIME_DIR` is not set, as on a Mac.
+  - The terminal's login shell comes from the system's user database rather than `/etc/passwd`, and a tab's program name from libproc rather than `/proc`.
+  - Zed's themes and queries are looked for in `~/Library/Application Support/Zed/extensions`.
+  - Started from the Dock or Finder, lighted takes the PATH from your login shell, so that language servers in `~/.cargo/bin` or `/opt/homebrew/bin` are found.
+- CI also builds, lints and tests on macOS.
+
 ## 0.7.9
 
 - Planned: a macOS milestone in MILESTONES.md (Apple Silicon): what has to change for lighted to run on a Mac, in four steps, and what Windows would add after it.

@@ -1,7 +1,9 @@
 //! The socket a running lighted answers on, and how the bridge
 //! (`lighted --mcp`) talks to it.
 //!
-//! Each instance listens on `$XDG_RUNTIME_DIR/lighted/<pid>.sock`. The
+//! Each instance listens on `$XDG_RUNTIME_DIR/lighted/<pid>.sock` (on a
+//! Mac without it, in the user's temporary folder: see
+//! `platform::runtime_dir`). The
 //! directory is the user's own (mode 0700) and the socket is too (0600),
 //! so only the user's own programs can connect.
 //!
@@ -42,11 +44,14 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// is seen.
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(35);
 
-/// The directory the sockets are in. `None` without `XDG_RUNTIME_DIR`:
-/// there is then no place that is private to the user for certain.
+/// Why there is no socket, when there is no folder for it.
+pub(crate) const NO_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR is not set";
+
+/// The directory the sockets are in. `None` without a runtime folder
+/// (on Linux, `XDG_RUNTIME_DIR`): there is then no place that is private
+/// to the user for certain.
 pub(crate) fn socket_dir() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
-    Some(PathBuf::from(runtime).join("lighted"))
+    Some(crate::platform::runtime_dir()?.join("lighted"))
 }
 
 /// The answer to a request, once the editor has it.
@@ -79,7 +84,7 @@ impl Listener {
     /// Listen on this instance's socket. `wake` is called when a request
     /// is waiting, from another thread.
     pub(crate) fn start(wake: impl Fn() + Send + Sync + 'static) -> Result<Listener, String> {
-        let dir = socket_dir().ok_or("XDG_RUNTIME_DIR is not set")?;
+        let dir = socket_dir().ok_or(NO_RUNTIME_DIR)?;
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
