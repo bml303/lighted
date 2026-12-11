@@ -1,6 +1,6 @@
-# A tag `vX.Y.Z` makes a release: the binary for each architecture, packed
-# with its launcher, icon and licences, with checksums and the notes from
-# CHANGELOG.md. A pull request that changes this file or the scripts it
+# A tag `vX.Y.Z` makes a release: the binary for each Linux architecture,
+# packed with its launcher, icon and licences, and lighted.app for Apple
+# Silicon Macs, with checksums and the notes from CHANGELOG.md. A pull request that changes this file or the scripts it
 # runs only builds the archives, to try them.
 name: Release
 
@@ -65,10 +65,85 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # lighted.app for Apple Silicon. With the Apple secrets set in the
+  # repository, it is signed with the Developer ID and notarized;
+  # without them it is signed ad hoc (see scripts/package-macos.sh).
+  build-macos:
+    name: build (macos-15)
+    runs-on: macos-15
+    env:
+      # (A step's condition cannot see a secret, only whether it is set.)
+      SIGNING: ${{ secrets.MACOS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || {
+            echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          }
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build
+        run: cargo build --locked --release
+
+      # The Developer ID certificate (a .p12, base64) into a keychain of
+      # its own, for this run only.
+      - name: Signing certificate
+        id: certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        if: env.SIGNING == 'true'
+        run: |
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 16)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
+          [ -n "$identity" ] || { echo "::error::no Developer ID Application identity"; exit 1; }
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Pack
+        env:
+          MACOS_SIGN_IDENTITY: ${{ steps.certificate.outputs.identity }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          # (Notarizing needs the Developer ID signature.)
+          [ -n "$MACOS_SIGN_IDENTITY" ] || unset NOTARY_APPLE_ID
+          scripts/package-macos.sh dist
+          # It runs, and knows its version.
+          ditto -x -k dist/*.zip "$RUNNER_TEMP/app"
+          "$RUNNER_TEMP"/app/lighted.app/Contents/MacOS/lighted --version
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lighted-macos-15
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: release
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

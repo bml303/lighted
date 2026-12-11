@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- lighted.app's description for macOS. scripts/package-macos.sh puts in
+     the version (@VERSION@). -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>lighted</string>
+	<key>CFBundleDisplayName</key>
+	<string>lighted</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.bml303.lighted</string>
+	<key>CFBundleExecutable</key>
+	<string>lighted</string>
+	<key>CFBundleIconFile</key>
+	<string>lighted</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Beat M. Liechti. MIT License.</string>
+</dict>
+</plist>

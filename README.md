@@ -56,7 +56,30 @@ cp -r lighted-*-linux/bin lighted-*-linux/share ~/.local/
 
 (They are built on Ubuntu 22.04 and so need its C library or a newer one: glibc 2.35.)
 
-**Making a release.** Every pull request has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both architectures, packs them with `scripts/package.sh` and publishes them with that section as the notes.
+**On a Mac** (Apple Silicon, macOS 11 or later), the releases page has `lighted-*-arm64-macos.zip` with `lighted.app` in it. Check it, unpack it and move the app to Applications:
+
+```sh
+shasum -a 256 -c lighted-*-arm64-macos.zip.sha256
+ditto -x -k lighted-*-arm64-macos.zip /Applications
+```
+
+An app that is not notarized by Apple is stopped the first time it is opened ("cannot be verified"). Until lighted's releases are signed with a Developer ID, let it through once: open it, then in System Settings → Privacy & Security choose *Open Anyway*, or take the download mark off it with `xattr -dr com.apple.quarantine /Applications/lighted.app`. Started from the Dock or the Finder, lighted takes the `PATH` from your login shell, so it finds the language servers a terminal would.
+
+To start it from a terminal as well (`lighted .`), link the program inside the app to a folder on the `PATH`:
+
+```sh
+ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
+```
+
+To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
+
+**Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
+
+The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:
+- `MACOS_CERTIFICATE` — the *Developer ID Application* certificate with its private key, exported from Keychain Access as a `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MACOS_CERTIFICATE_PASSWORD`, the password it was exported with;
+- `NOTARY_APPLE_ID` (the Apple ID's email), `NOTARY_TEAM_ID` (the team's ten-character ID, on developer.apple.com under Membership) and `NOTARY_PASSWORD` (an app-specific password, made at account.apple.com).
+
+The app's icon, `assets/macos/lighted.icns`, is made from the SVG icon by `scripts/macos-icon.sh` (with `rsvg-convert`, from Homebrew's `librsvg`); run it again when the SVG changes.
 
 **In the desktop's menus.** `assets/desktop/` has what a desktop needs to list the app, show its icon and offer it for text files and folders ("Open With"): a launcher, an icon and a description for software centres. For one user, with the binary somewhere on the `PATH`:
 
