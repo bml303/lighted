@@ -51,6 +51,11 @@ pub struct Theme {
     pub modified: Rgb,
     pub created: Rgb,
     pub deleted: Rgb,
+    /// Indent guides, and those of the block the cursor is in (Zed's
+    /// `editor.indent_guide` and `editor.indent_guide_active`, laid over
+    /// the background). `None`: faded from the foreground.
+    pub indent_guide: Option<Rgb>,
+    pub indent_guide_active: Option<Rgb>,
 }
 
 impl Theme {
@@ -126,6 +131,8 @@ impl Theme {
             modified: (0xE5, 0xC0, 0x7B),
             created: (0x98, 0xC3, 0x79),
             deleted: (0xF4, 0x47, 0x47),
+            indent_guide: None,
+            indent_guide_active: None,
         }
     }
 
@@ -200,6 +207,12 @@ impl Theme {
         pick("modified", &mut theme.modified);
         pick("created", &mut theme.created);
         pick("deleted", &mut theme.deleted);
+        let over = |key: &str| {
+            let color = style.get(key).and_then(Value::as_str)?;
+            parse_hex_over(color, theme.background)
+        };
+        theme.indent_guide = over("editor.indent_guide");
+        theme.indent_guide_active = over("editor.indent_guide_active");
 
         // Syntax scopes: { "keyword": { "color": "#ff6d7e" }, ... }
         if let Some(syntax) = style.get("syntax").and_then(Value::as_object) {
@@ -325,9 +338,38 @@ fn parse_hex(s: &str) -> Option<Rgb> {
     Some((channel(0)?, channel(2)?, channel(4)?))
 }
 
+/// A `#rrggbb(aa)` color laid over `background`: what a translucent one
+/// looks like there.
+fn parse_hex_over(s: &str, background: Rgb) -> Option<Rgb> {
+    let (r, g, b) = parse_hex(s)?;
+    let alpha = s
+        .strip_prefix('#')
+        .filter(|h| h.len() == 8)
+        .and_then(|h| u8::from_str_radix(&h[6..], 16).ok())
+        .map_or(1.0, |a| a as f32 / 255.0);
+    let mix = |c: u8, under: u8| (c as f32 * alpha + under as f32 * (1.0 - alpha)).round() as u8;
+    Some((
+        mix(r, background.0),
+        mix(g, background.1),
+        mix(b, background.2),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_colors_are_laid_over_the_background() {
+        let bg = (0, 0, 0);
+        assert_eq!(parse_hex_over("#ffffff", bg), Some((255, 255, 255)));
+        assert_eq!(parse_hex_over("#ffffff80", bg), Some((128, 128, 128)));
+        assert_eq!(
+            parse_hex_over("#20406000", (10, 10, 10)),
+            Some((10, 10, 10))
+        );
+        assert_eq!(parse_hex_over("nope", bg), None);
+    }
 
     #[test]
     fn parses_hex_colors() {

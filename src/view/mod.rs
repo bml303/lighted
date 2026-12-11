@@ -7,6 +7,7 @@ pub(crate) mod bars;
 pub(crate) mod completion;
 pub(crate) mod doc;
 pub(crate) mod folds;
+pub(crate) mod guides;
 pub(crate) mod hints;
 pub(crate) mod hover;
 pub(crate) mod layout;
@@ -106,6 +107,8 @@ pub(crate) struct WindowState {
     /// Keep the lines the top of a pane is inside of in sight (see
     /// `view::sticky`).
     pub(crate) sticky_scroll: bool,
+    /// Indent guides in the documents (see `view::guides`).
+    pub(crate) indent_guides: bool,
     /// The terminal panel below the documents (see `view::terminal`).
     pub(crate) terminal: terminal::TerminalView,
     /// The sidebar lists the repository's changes, not the file tree
@@ -405,6 +408,7 @@ impl WindowState {
             terminal: terminal::TerminalView::new(terminal_buffer, terminal_tab_buffer),
             word_wrap: true,
             sticky_scroll: true,
+            indent_guides: true,
             sidebar_changes: false,
             branch: String::new(),
             branch_buffer,

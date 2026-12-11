@@ -600,6 +600,36 @@ impl WindowState {
             }
         }
 
+        // Indent guides, behind the selections; those of the cursor's
+        // block brighter.
+        if self.indent_guides {
+            let fg = self.theme.foreground;
+            let faded = |share: f32| {
+                let mut color = rgba(fg);
+                color[3] = share;
+                color
+            };
+            let guide = self.theme.indent_guide.map_or(faded(0.12), rgba);
+            let active = self.theme.indent_guide_active.map_or(faded(0.3), rgba);
+            let width = crate::editor::indent_width();
+            for &(_, v) in &shown {
+                let view = &self.views[v];
+                let lines = editors[view.doc].lines();
+                let cursor_line = (v == self.active).then_some(self.cursor_line);
+                for ((rx, ry, rw, rh), lit) in self.indent_guide_rects(v, lines, cursor_line, width)
+                {
+                    push_rect(
+                        &mut vertices,
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        if lit { active } else { guide },
+                    );
+                }
+            }
+        }
+
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
