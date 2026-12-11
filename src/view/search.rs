@@ -119,7 +119,10 @@ impl WindowState {
         let find = self.find.as_ref()?;
         let caret = |active: bool| if find.focused && active { "▏" } else { "" };
         let count = if find.query.is_empty() && find.replace.is_some() {
-            "Tab: switch field · Enter: replace · Ctrl+Enter: replace all · Esc: close".to_string()
+            format!(
+                "Tab: switch field · Enter: replace · {}: replace all · Esc: close",
+                self.replace_all_key
+            )
         } else if find.query.is_empty() {
             "Enter: next · Shift+Enter: previous · Esc: close".to_string()
         } else if find.matches.is_empty() {

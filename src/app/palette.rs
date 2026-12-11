@@ -7,7 +7,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::Application;
-use crate::command::{Chord, Command};
+use crate::command::{Chord, Command, Mods};
 use crate::project;
 use crate::view::WindowState;
 use crate::view::layout::visible_rows;
@@ -191,20 +191,11 @@ impl Application {
         let PhysicalKey::Code(key_code) = key_event.physical_key else {
             return true;
         };
-        let (ctrl, shift, alt) = (
-            state.modifiers.control_key(),
-            state.modifiers.shift_key(),
-            state.modifiers.alt_key(),
-        );
+        let mods = Mods::from_state(state.modifiers);
+        let (ctrl, alt) = (mods.ctrl, mods.alt);
         // The palette's own shortcuts close it or switch what it lists;
         // other shortcuts are ignored while it is open.
-        let chord = Chord::from_key(
-            &key_event.logical_key,
-            key_event.physical_key,
-            ctrl,
-            shift,
-            alt,
-        );
+        let chord = Chord::from_event(key_event, mods);
         match chord.and_then(|c| self.keymap.lookup(&c)) {
             Some(Command::ShowPalette) => {
                 self.toggle_palette();
@@ -224,7 +215,8 @@ impl Application {
             }
             _ => {}
         }
-        if ctrl || alt {
+        // (Option on a Mac types characters, as `@` on some layouts.)
+        if ctrl || mods.cmd || (alt && !cfg!(target_os = "macos")) {
             return true;
         }
         match key_code {

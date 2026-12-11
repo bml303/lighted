@@ -12,6 +12,7 @@
 //! enough, or else from `user_answer`, which waits for it like
 //! `proposal_status` waits for a decision (see `app::review`).
 
+use crate::command::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -139,7 +140,8 @@ impl Application {
             n => format!(" (+{n} more)"),
         };
         // (The key first: the question may not fit.)
-        Some(format!("Agent asks (Alt+A){more}: {first}"))
+        let key = self.keymap.key_name(Command::AnswerAgent);
+        Some(format!("Agent asks ({key}){more}: {first}"))
     }
 
     /// Alt+A, or a click on the status line: open the question waiting
@@ -169,7 +171,8 @@ impl Application {
         }
         self.answer_waiters();
         if self.waiting_question().is_some() {
-            self.notify("Answered · another question waits (Alt+A)".to_string());
+            let key = self.keymap.key_name(Command::AnswerAgent);
+            self.notify(format!("Answered · another question waits ({key})"));
         }
     }
 

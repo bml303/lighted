@@ -550,8 +550,8 @@ impl winit::application::ApplicationHandler for Application {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                // Everything works in logical pixels (see `ui_scale`).
-                let scale = self.window_state.as_ref().map_or(1.0, |s| s.ui_scale);
+                // Everything works in logical pixels (see `scale`).
+                let scale = self.window_state.as_ref().map_or(1.0, |s| s.scale());
                 let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                 let dragging = self
                     .window_state
@@ -689,7 +689,7 @@ impl winit::application::ApplicationHandler for Application {
                     && state.open_menu.is_none()
                     && state.on_title_bar(x, y)
                 {
-                    let scale = state.ui_scale as f64;
+                    let scale = state.scale() as f64;
                     state
                         .window
                         .show_window_menu(winit::dpi::PhysicalPosition::new(
@@ -724,8 +724,8 @@ impl winit::application::ApplicationHandler for Application {
                         MouseScrollDelta::LineDelta(x, y) => (-y, -x * 4.0 * state.char_width),
                         MouseScrollDelta::PixelDelta(pos) => {
                             // Convert pixels to lines via the editor line height.
-                            let lh = state.line_height * state.ui_scale;
-                            (-(pos.y as f32) / lh, -(pos.x as f32) / state.ui_scale)
+                            let lh = state.line_height * state.scale();
+                            (-(pos.y as f32) / lh, -(pos.x as f32) / state.scale())
                         }
                     };
                     // With Shift, the wheel scrolls sideways instead.
@@ -776,6 +776,19 @@ impl winit::application::ApplicationHandler for Application {
                         state.scroll_view_by(view, d_lines);
                         state.scroll_view_sideways(view, sideways);
                     }
+                    state.window.request_redraw();
+                }
+            }
+
+            // Moved to a screen with another scale factor (or the system's
+            // was changed): the same logical layout, in new physical pixels.
+            // A `Resized` follows with the new physical size.
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(state) = self.window_state.as_mut() {
+                    state.dpi = scale_factor as f32;
+                    state.reflow_text();
+                    state.sidebar_scroll_by(0);
+                    state.reshape_sidebar();
                     state.window.request_redraw();
                 }
             }

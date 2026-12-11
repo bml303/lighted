@@ -5,7 +5,7 @@ use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind};
-use crate::command::{Chord, Command};
+use crate::command::{Chord, Command, Mods};
 use crate::editor::{Editor, PADDING};
 use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::menu::MENUS;
@@ -73,29 +73,20 @@ impl Application {
         // Shortcuts: a key press that is bound in the keymap runs its
         // command, whatever has focus. (Bindings use the *logical* key for
         // characters, so they follow the keyboard layout — see `Chord`.)
-        let (ctrl, shift, alt) = self
+        let mods = self
             .window_state
             .as_ref()
-            .map_or((false, false, false), |s| {
-                (
-                    s.modifiers.control_key(),
-                    s.modifiers.shift_key(),
-                    s.modifiers.alt_key(),
-                )
-            });
-        let chord = Chord::from_key(
-            &key_event.logical_key,
-            key_event.physical_key,
-            ctrl,
-            shift,
-            alt,
-        );
+            .map_or(Mods::default(), |s| Mods::from_state(s.modifiers));
+        let (shift, alt) = (mods.shift, mods.alt);
+        let chord = Chord::from_event(&key_event, mods);
         if let Some(command) = chord.and_then(|c| self.keymap.lookup(&c)) {
             self.run_command(command);
             return;
         }
-        if ctrl {
-            return; // an unbound Ctrl combination must not type its letter
+        // An unbound Ctrl (or Cmd) combination must not type its letter.
+        // (Option on a Mac types characters: Option+7 is | on some layouts.)
+        if mods.ctrl || mods.cmd {
+            return;
         }
 
         // Escape closes an open menu before anything else sees the key.
@@ -470,8 +461,14 @@ impl Application {
         if !add {
             self.editors[state.active_doc()].clear_extras();
         }
-        // Ctrl+click goes to the definition of what was clicked.
-        let follow = clicks == 1 && state.modifiers.control_key() && !shift;
+        // Ctrl+click (Cmd+click on a Mac) goes to the definition of what
+        // was clicked.
+        let follow_key = if cfg!(target_os = "macos") {
+            state.modifiers.super_key()
+        } else {
+            state.modifiers.control_key()
+        };
+        let follow = clicks == 1 && follow_key && !shift;
         // A single press starts a drag selection; it ends on button release.
         // (Double/triple clicks select a word/line and don't drag, so mouse
         // jitter can't shrink that selection.)
@@ -634,6 +631,7 @@ impl Application {
                     | Command::FormatDocument
                     | Command::CodeActions
                     | Command::DeleteWordLeft
+                    | Command::DeleteToLineStart
                     | Command::ToggleComment
                     | Command::MoveLineUp
                     | Command::MoveLineDown
@@ -700,7 +698,10 @@ impl Application {
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
             Command::ZoomReset => self.zoom(None),
-            Command::DeleteWordLeft => self.delete_word_left(),
+            Command::DeleteWordLeft => self.delete_left_to(Motion::LeftWord),
+            Command::DeleteToLineStart => self.delete_left_to(Motion::Home),
+            Command::LineStart => self.layout_motion(Motion::Home),
+            Command::LineEnd => self.layout_motion(Motion::End),
             // Word / document motions need the text layout: they run
             // through the shaped buffer.
             Command::WordLeft => self.layout_motion(Motion::LeftWord),

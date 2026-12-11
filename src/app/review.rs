@@ -16,6 +16,7 @@
 //! fit; if one no longer does, nothing changes and the proposal can only
 //! be rejected.
 
+use crate::command::Command;
 use crate::view::palette::PaletteMode;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -465,17 +466,19 @@ impl Application {
                     .zip(&proposal.unfit)
                     .find(|(_, u)| u.is_some())
             });
+        let reason = self.keymap.key_name(Command::RejectChangeWithReason);
         if let Some((file, Some(why))) = unfit {
             let name = file.path.file_name().map_or_else(
                 || file.path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
             return Some(format!(
-                "{what}: no longer fits {name} · Esc rejects · Alt+R rejects with a reason · {why}"
+                "{what}: no longer fits {name} · Esc rejects · {reason} rejects with a reason · {why}"
             ));
         }
+        let accept = self.keymap.key_name(Command::AcceptChange);
         Some(format!(
-            "{what}{files} · Alt+Enter accepts · Esc rejects · Alt+R rejects with a reason"
+            "{what}{files} · {accept} accepts · Esc rejects · {reason} rejects with a reason"
         ))
     }
 

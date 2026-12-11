@@ -2,6 +2,17 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.8.1
+
+- macOS, step 2: the Mac's keys. Cmd where Linux has Ctrl (Cmd+S, Cmd+C, Cmd+P, Cmd+Shift+P …), Option as Alt, and the Mac's own keys where it has them: Option+arrows by word, Cmd+arrows to the line's and the document's ends, Option/Cmd+Backspace, Cmd+G, Cmd+Option+F, Cmd+click for a definition. Ctrl stays for completion (Ctrl+Space), the terminal (Ctrl+\`) and the shell. The README's "On a Mac" lists them all.
+- Option shortcuts go by the key, not by the character the layout puts on Option with it; any other Option combination types its character, in the editor, the palette and the terminal (where Option+7 is | on a Swiss layout, say).
+- In the terminal on a Mac, Cmd+C and Cmd+V copy and paste, and the other Cmd keys are the editor's.
+- A keymap file can name `cmd-` keys (Cmd on a Mac, Super elsewhere), and on a Mac menus show keys as ⌘ ⌥ ⇧ ⌃. The status bar's hints (Alt+A, Alt+R, Ctrl+Z …) show the keys actually bound.
+- Cmd+Q asks about unsaved changes: winit's own Mac menu, whose Quit ended lighted at once, is gone (the Mac's menu bar comes in step 3).
+- Text and everything else are drawn at the display's scale: on a Retina (or other HiDPI) screen they were half the size they should be. Moving the window to a screen of another scale redraws it at that one.
+- New commands: `line-start`, `line-end`, `delete-to-line-start`.
+- Everywhere: Shift with a word or document motion that has no binding of its own selects (Ctrl+Shift+← selects a word on Linux, which did nothing before).
+
 ## 0.8.0
 
 - macOS, step 1: lighted builds and runs on a Mac (Apple Silicon), built from source for now. What asked Linux directly is in one place (`src/platform.rs`):

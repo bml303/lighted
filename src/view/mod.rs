@@ -95,11 +95,11 @@ pub(crate) struct WindowState {
     pub(crate) sidebar_focused: bool,
     /// Currently highlighted row (when the sidebar is focused).
     pub(crate) sidebar_selected: usize,
-    /// The zoom factor: how many physical pixels one logical pixel is.
-    /// Everything — layout, hit-testing, the sizes in `view::layout` — is
-    /// in logical pixels; only the renderer and incoming mouse positions
-    /// convert (see `view::zoom`).
+    /// The zoom factor the user chose (100% = 1.0; see `view::zoom`).
     pub(crate) ui_scale: f32,
+    /// The display's own scale factor: 2.0 on a Retina or other HiDPI
+    /// screen, where the system draws everything twice as large.
+    pub(crate) dpi: f32,
     /// Long lines continue on the next row (the default). When off, they
     /// run on to the right and the text scrolls sideways (see
     /// `view::scroll`). Previews always wrap.
@@ -163,6 +163,8 @@ pub(crate) struct WindowState {
     /// Dropdown rows per menu ("Save    Ctrl+S"), parallel to `MENUS` and
     /// its items. Built by `set_menu_labels` from the keymap.
     pub(crate) menu_labels: Vec<Vec<String>>,
+    /// The key for Replace All, for the find bar's hint.
+    pub(crate) replace_all_key: String,
     /// The command palette, when open, its shaped text, and the row text
     /// for every command (see `view::palette`).
     pub(crate) palette: Option<Palette>,
@@ -424,6 +426,7 @@ impl WindowState {
             sidebar_focused: false,
             sidebar_selected: 0,
             ui_scale: 1.0,
+            dpi: window.scale_factor() as f32,
             terminal: terminal::TerminalView::new(terminal_buffer, terminal_tab_buffer),
             word_wrap: true,
             sticky_scroll: true,
@@ -450,6 +453,7 @@ impl WindowState {
             menu_buffers,
             menu_hit_rects,
             menu_labels: Vec::new(),
+            replace_all_key: String::new(),
             palette: None,
             palette_buffer,
             completion: None,
@@ -532,13 +536,21 @@ impl WindowState {
         (x1 > x0).then_some((x0, y, x1 - x0, h))
     }
 
-    /// The window's size in logical pixels (see `ui_scale`).
+    /// How many physical pixels one logical pixel is: the zoom times the
+    /// display's scale factor. Everything — layout, hit-testing, the sizes
+    /// in `view::layout` — is in logical pixels; only the renderer and
+    /// incoming mouse positions convert.
+    pub(crate) fn scale(&self) -> f32 {
+        self.ui_scale * self.dpi
+    }
+
+    /// The window's size in logical pixels (see `scale`).
     pub(crate) fn width(&self) -> f32 {
-        self.surface_config.width as f32 / self.ui_scale
+        self.surface_config.width as f32 / self.scale()
     }
 
     pub(crate) fn height(&self) -> f32 {
-        self.surface_config.height as f32 / self.ui_scale
+        self.surface_config.height as f32 / self.scale()
     }
 
     /// Width available to a document's text in pane `pane`, for a

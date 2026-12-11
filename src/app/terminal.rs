@@ -8,7 +8,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::PhysicalKey;
 
 use crate::app::Application;
-use crate::command::{Chord, Command};
+use crate::command::{Chord, Command, Mods};
 use crate::terminal::{MouseEvent, Terminal, key_bytes};
 use crate::view::terminal::{TabHit, TabLabel};
 
@@ -291,20 +291,23 @@ impl Application {
         let PhysicalKey::Code(key_code) = event.physical_key else {
             return true;
         };
-        let mods = (
-            state.modifiers.control_key(),
-            state.modifiers.alt_key(),
-            state.modifiers.shift_key(),
-        );
-        let (ctrl, alt, shift) = mods;
-        let chord = Chord::from_key(&event.logical_key, event.physical_key, ctrl, shift, alt);
+        let held = Mods::from_state(state.modifiers);
+        let (ctrl, alt, shift) = (held.ctrl, held.alt, held.shift);
+        let chord = Chord::from_event(event, held);
         let command = chord.and_then(|c| self.keymap.lookup(&c));
         if command.is_some_and(|c| PASS_THROUGH.contains(&c)) {
             return false;
         }
+        // On a Mac, Cmd is lighted's and Ctrl the terminal's: Cmd+C and
+        // Cmd+V copy and paste here, and the other Cmd shortcuts are the
+        // editor's as anywhere else. (A program never gets Cmd.)
+        let mac_cmd = cfg!(target_os = "macos") && held.cmd;
+        if mac_cmd && !matches!(command, None | Some(Command::Copy | Command::Paste)) {
+            return false;
+        }
         // Ctrl+Shift+C copies, as in other terminals.
         let is = |s: &str| matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case(s));
-        if ctrl && shift && is("c") {
+        if (ctrl && shift && is("c")) || (mac_cmd && command == Some(Command::Copy)) {
             self.copy_terminal_selection();
             return true;
         }
@@ -321,9 +324,10 @@ impl Application {
             self.clear_terminal_selection();
         }
         // Ctrl+Shift+V pastes, as in other terminals.
-        let pastes = ctrl
+        let pastes = (ctrl
             && shift
-            && matches!(&event.logical_key, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case("v"));
+            && matches!(&event.logical_key, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case("v")))
+            || (mac_cmd && command == Some(Command::Paste));
         if pastes {
             if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok())
                 && let Some(terminal) = self.terminal()
@@ -332,6 +336,17 @@ impl Application {
             }
             return true;
         }
+        // (An unbound Cmd key types nothing.)
+        if mac_cmd {
+            return true;
+        }
+        // A Mac's Option types characters (Option+7 is | on some layouts),
+        // as in its Terminal: the character is sent, not Escape and the key.
+        // Option with the other keys (arrows, Backspace) is Alt still.
+        let option_types = cfg!(target_os = "macos")
+            && alt
+            && matches!(event.logical_key, winit::keyboard::Key::Character(_));
+        let mods = (ctrl, alt && !option_types, shift);
         let Some(terminal) = self.terminal() else {
             return true;
         };
