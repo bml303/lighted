@@ -1,19 +1,26 @@
-//! Settings: `lighted/settings.json` in the user's config directory, next
+//! Settings: `lighted/settings.toml` in the user's config directory, next
 //! to the keymap. The user edits it (Open Settings File; saving applies
 //! it), and the app writes to it what is changed from within — the zoom,
-//! word wrap — so that it is remembered.
+//! word wrap — so that it is remembered. Each setting in the file has a
+//! comment saying what it does; writing to the file changes only values,
+//! so the user's own comments and order stay. (Before 0.7.6 the file was
+//! `settings.json`: it is moved over once, see `migrate_json_settings`.)
 
 use std::path::PathBuf;
 
-use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::ops::Range;
+
+use toml_edit::{Document, DocumentMut, Item, Value};
 
 use crate::app::Application;
 use crate::app::keymap::config_dir;
+use crate::lsp;
 use crate::theme::Theme;
 use crate::view::layout::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
 
-/// Everything that can be set. A setting left out of the file (or set to
-/// `null`) has its default.
+/// Everything that can be set. A setting left out of the file (or
+/// commented out) has its default.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
     /// A Zed theme: part of its file name, or the path of a theme file.
@@ -72,31 +79,153 @@ impl Default for Settings {
     }
 }
 
+/// A setting, as the file describes it: its name, what it does (the
+/// comment above it), and for one that is not set by default, an example
+/// to put in (commented out).
+struct About {
+    key: &'static str,
+    what: &'static str,
+    example: Option<&'static str>,
+    /// What a value must be, for the message about one that is not.
+    expects: &'static str,
+}
+
+/// Every setting, in the order the file lists them.
+const ABOUT: &[About] = &[
+    About {
+        key: "theme",
+        what: "A Zed theme: part of its file name, or the path of a theme file. \
+               Default: the first installed theme, or the built-in colors.",
+        example: Some("\"one dark\""),
+        expects: "a theme's name in quotes",
+    },
+    About {
+        key: "font_family",
+        what: "The font of documents and the terminal, by the name of an installed font. \
+               Default: Fira Code, which comes with lighted.",
+        example: Some("\"JetBrains Mono\""),
+        expects: "a font's name in quotes",
+    },
+    About {
+        key: "font_size",
+        what: "The documents' font size in pixels, 8 to 40 (before zooming).",
+        example: None,
+        expects: "a number from 8 to 40",
+    },
+    About {
+        key: "font_ligatures",
+        what: "Set text with the font's ligatures: -> as an arrow, != as a sign.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
+        key: "zoom",
+        what: "How large the whole window is drawn, in percent, 50 to 300. \
+               Zooming in the app (Ctrl+=, Ctrl+-, Ctrl+0) writes it here.",
+        example: None,
+        expects: "a percentage from 50 to 300",
+    },
+    About {
+        key: "indent_width",
+        what: "Spaces per indentation level, 1 to 16, \
+               in documents not indented with tabs.",
+        example: None,
+        expects: "a whole number from 1 to 16",
+    },
+    About {
+        key: "word_wrap",
+        what: "Long lines continue on the next row. \
+               Toggling word wrap in the app writes it here.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
+        key: "sticky_scroll",
+        what: "Keep the lines the top of a pane is inside of in sight: \
+               the function, the impl block.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
+        key: "inlay_hints",
+        what: "Show what the language server adds to the text for the reader: \
+               the types of variables, the names of parameters.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
+        key: "format_on_save",
+        what: "Have the language server format a document before it is saved.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
+        key: "hover_delay_ms",
+        what: "How long the mouse rests on a name before the hover popup appears, \
+               in milliseconds, 0 to 10000.",
+        example: None,
+        expects: "a whole number from 0 to 10000",
+    },
+    About {
+        key: "terminal_shell",
+        what: "The program the terminal runs. Default: your login shell.",
+        example: Some("\"/usr/bin/fish\""),
+        expects: "a program in quotes",
+    },
+    About {
+        key: "terminal_font_family",
+        what: "The terminal's font, by name: a Nerd Font, say, for a prompt's symbols. \
+               Default: the documents' font.",
+        example: Some("\"FiraCode Nerd Font Mono\""),
+        expects: "a font's name in quotes",
+    },
+    About {
+        key: "terminal_font_size",
+        what: "The terminal's font size in percent of the documents', 50 to 200: \
+               80 is smaller, 120 larger.",
+        example: None,
+        expects: "a percentage from 50 to 200",
+    },
+    About {
+        key: "custom_title_bar",
+        what: "A title bar of lighted's own, with the menus in it, \
+               in place of the system's. Read when lighted starts.",
+        example: None,
+        expects: "true or false",
+    },
+];
+
+/// What the file starts with.
+const HEADER: &str = "\
+# lighted's settings. Saving this file applies them.
+# A line starting with # is a comment: a setting commented out (or left
+# out) has its default. Remove the # in front of one to set it.
+";
+
 impl Settings {
-    /// As a JSON object with every setting spelled out.
-    fn to_json(&self) -> Map<String, Value> {
+    /// The value of setting `key` as the file writes it; `None` for one
+    /// that is not set.
+    fn value(&self, key: &str) -> Option<Value> {
         let round = |x: f32| (x as f64 * 100.0).round() / 100.0;
-        let object = json!({
-            "theme": self.theme,
-            "font_family": self.font_family,
-            "font_ligatures": self.font_ligatures,
-            "font_size": round(self.font_size),
-            "indent_width": self.indent_width,
-            "word_wrap": self.word_wrap,
-            "zoom": round(self.zoom),
-            "hover_delay_ms": self.hover_delay_ms,
-            "terminal_shell": self.terminal_shell,
-            "terminal_font_family": self.terminal_font_family,
-            "terminal_font_size": round(self.terminal_font_size),
-            "format_on_save": self.format_on_save,
-            "inlay_hints": self.inlay_hints,
-            "sticky_scroll": self.sticky_scroll,
-            "custom_title_bar": self.custom_title_bar,
-        });
-        match object {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        }
+        Some(match key {
+            "theme" => self.theme.as_deref()?.into(),
+            "font_family" => self.font_family.as_deref()?.into(),
+            "font_ligatures" => self.font_ligatures.into(),
+            "font_size" => round(self.font_size).into(),
+            "indent_width" => (self.indent_width as i64).into(),
+            "word_wrap" => self.word_wrap.into(),
+            // (Percentages are whole numbers.)
+            "zoom" => ((self.zoom * 100.0).round() as i64).into(),
+            "hover_delay_ms" => (self.hover_delay_ms as i64).into(),
+            "terminal_shell" => self.terminal_shell.as_deref()?.into(),
+            "terminal_font_family" => self.terminal_font_family.as_deref()?.into(),
+            "terminal_font_size" => (self.terminal_font_size.round() as i64).into(),
+            "format_on_save" => self.format_on_save.into(),
+            "inlay_hints" => self.inlay_hints.into(),
+            "sticky_scroll" => self.sticky_scroll.into(),
+            "custom_title_bar" => self.custom_title_bar.into(),
+            _ => return None,
+        })
     }
 }
 
@@ -105,35 +234,108 @@ fn settings_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("LIGHTED_SETTINGS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    Some(config_dir()?.join("settings.json"))
+    Some(config_dir()?.join("settings.toml"))
 }
 
-/// The settings `json` holds, plus what is wrong with it, one entry per
-/// problem; a setting with a problem keeps its default. An empty file is
-/// fine: all defaults.
-fn parse(json: &str) -> (Settings, Vec<String>) {
-    let mut settings = Settings::default();
-    let mut problems = Vec::new();
-    if json.trim().is_empty() {
-        return (settings, problems);
-    }
-    let object = match serde_json::from_str(json) {
-        Ok(Value::Object(object)) => object,
-        Ok(_) => return (settings, vec!["not a JSON object".to_string()]),
-        Err(err) => return (settings, vec![format!("not valid JSON ({err})")]),
-    };
-    for (key, value) in &object {
-        if value.is_null() {
-            continue; // the default
+/// Something wrong with the settings file: what, where (bytes of the
+/// text), and whether it keeps a setting from applying (an error) or is
+/// only left out (a warning: an unknown setting, maybe one of a newer
+/// lighted).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Problem {
+    pub(crate) at: Range<usize>,
+    pub(crate) message: String,
+    pub(crate) error: bool,
+}
+
+/// The settings a text holds, what is wrong with it, and where in the
+/// text each setting's value is.
+pub(crate) struct Checked {
+    pub(crate) settings: Settings,
+    pub(crate) problems: Vec<Problem>,
+    pub(crate) values: HashMap<String, Range<usize>>,
+}
+
+/// The setting whose name is closest to `key`, if one is close enough to
+/// be what was meant (a letter or two off).
+fn meant(key: &str) -> Option<&'static str> {
+    let distance = |a: &str, b: &str| {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, &cb) in b.iter().enumerate() {
+                let above = row[j + 1];
+                row[j + 1] = (diagonal + usize::from(ca != cb))
+                    .min(above + 1)
+                    .min(row[j] + 1);
+                diagonal = above;
+            }
         }
+        row[b.len()]
+    };
+    ABOUT
+        .iter()
+        .map(|about| (distance(key, about.key), about.key))
+        .filter(|&(d, _)| d <= 2)
+        .min()
+        .map(|(_, key)| key)
+}
+
+/// Check `text`: the settings it holds (a setting with a problem keeps its
+/// default), and what is wrong with it. An empty file is fine: all
+/// defaults.
+pub(crate) fn check(text: &str) -> Checked {
+    let mut checked = Checked {
+        settings: Settings::default(),
+        problems: Vec::new(),
+        values: HashMap::new(),
+    };
+    let document = match Document::parse(text) {
+        Ok(document) => document,
+        Err(err) => {
+            let at = err.span().unwrap_or(0..0);
+            // (The parser's message can span lines.)
+            let message = err
+                .message()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            checked.problems.push(Problem {
+                at,
+                message: format!("not valid TOML: {message}"),
+                error: true,
+            });
+            return checked;
+        }
+    };
+    let settings = &mut checked.settings;
+    for (key, item) in document.iter() {
+        let key_at = document.key(key).and_then(|k| k.span()).unwrap_or(0..0);
+        let Some(value) = item.as_value() else {
+            checked.problems.push(Problem {
+                at: key_at,
+                message: format!("{key}: settings are not in tables"),
+                error: true,
+            });
+            continue;
+        };
+        let value_at = value.span().unwrap_or(key_at.clone());
         let text = || {
             value
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(String::from)
         };
-        let number = |min: f64, max: f64| value.as_f64().filter(|x| (min..=max).contains(x));
-        let ok = match key.as_str() {
+        // (A whole number will do where a fraction may be.)
+        let number = |min: f64, max: f64| {
+            value
+                .as_float()
+                .or(value.as_integer().map(|n| n as f64))
+                .filter(|x| (min..=max).contains(x))
+        };
+        let ok = match key {
             "theme" => text().map(|name| settings.theme = Some(name)),
             "font_family" => text().map(|name| settings.font_family = Some(name)),
             "font_ligatures" => value.as_bool().map(|on| settings.font_ligatures = on),
@@ -144,7 +346,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
             "indent_width" => number(1.0, 16.0)
                 .filter(|x| x.fract() == 0.0)
                 .map(|width| settings.indent_width = width as usize),
-            "zoom" => number(0.5, 3.0).map(|zoom| settings.zoom = zoom as f32),
+            "zoom" => number(50.0, 300.0).map(|percent| settings.zoom = percent as f32 / 100.0),
             "terminal_font_size" => {
                 number(50.0, 200.0).map(|percent| settings.terminal_font_size = percent as f32)
             }
@@ -157,41 +359,233 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
             "sticky_scroll" => value.as_bool().map(|on| settings.sticky_scroll = on),
             "custom_title_bar" => value.as_bool().map(|on| settings.custom_title_bar = on),
             _ => {
-                problems.push(format!("unknown setting \"{key}\""));
+                let message = match meant(key) {
+                    Some(meant) => format!("unknown setting \"{key}\" (did you mean {meant}?)"),
+                    None => format!("unknown setting \"{key}\""),
+                };
+                checked.problems.push(Problem {
+                    at: key_at,
+                    message,
+                    error: false,
+                });
                 continue;
             }
         };
         if ok.is_none() {
-            problems.push(format!("\"{key}\" cannot be {value}"));
+            let expects = ABOUT
+                .iter()
+                .find(|about| about.key == key)
+                .map_or("", |about| about.expects);
+            let shown = value.clone().decorated("", "").to_string();
+            checked.problems.push(Problem {
+                at: value_at.clone(),
+                message: format!("{key} must be {expects}, not {shown}"),
+                error: true,
+            });
         }
+        checked.values.insert(key.to_string(), value_at);
     }
-    (settings, problems)
+    checked
 }
 
-/// `json` with `entries` set. Anything else in it is kept; text that is
-/// no JSON object is replaced. With `only_missing`, entries the file
-/// already has are left as they are.
-fn updated(json: &str, entries: Map<String, Value>, only_missing: bool) -> String {
-    let mut settings = match serde_json::from_str(json) {
-        Ok(Value::Object(map)) => map,
-        _ => Map::new(),
+/// The settings `text` holds, plus what is wrong with it, one message per
+/// problem (as `check`), with its line.
+fn parse(text: &str) -> (Settings, Vec<String>) {
+    let checked = check(text);
+    let messages = checked
+        .problems
+        .into_iter()
+        .map(|p| format!("{} (line {})", p.message, position(text, p.at.start).0 + 1))
+        .collect();
+    (checked.settings, messages)
+}
+
+/// Where byte `at` of `text` is: its line and its column in UTF-16 code
+/// units, as diagnostics count them.
+fn position(text: &str, at: usize) -> (usize, usize) {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let before = &text[..at];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = before.matches('\n').count();
+    (line, before[line_start..].encode_utf16().count())
+}
+
+/// `problems` as diagnostics on `text`, to be shown like a language
+/// server's. (A problem at a single place, such as the end of the file,
+/// marks one character.)
+pub(crate) fn diagnostics(text: &str, problems: &[Problem]) -> Vec<lsp::Diagnostic> {
+    problems
+        .iter()
+        .map(|problem| {
+            let (start_line, start_char) = position(text, problem.at.start);
+            let (mut end_line, mut end_char) = position(text, problem.at.end);
+            if (end_line, end_char) <= (start_line, start_char) {
+                (end_line, end_char) = (start_line, start_char + 1);
+            }
+            lsp::Diagnostic {
+                start_line,
+                start_char,
+                end_line,
+                end_char,
+                severity: if problem.error { 1 } else { 2 },
+                message: problem.message.clone(),
+                raw: serde_json::Value::Null,
+            }
+        })
+        .collect()
+}
+
+/// A setting's place in the file: its comment, then the line that sets
+/// it, or for one that is not set, the example commented out.
+fn entry(about: &About, settings: &Settings) -> String {
+    let mut text = String::new();
+    // The comment, wrapped at 76 columns.
+    let mut line = String::from("#");
+    for word in about.what.split_whitespace() {
+        if line.len() + 1 + word.len() > 76 {
+            text.push_str(&line);
+            text.push('\n');
+            line = String::from("#");
+        }
+        line.push(' ');
+        line.push_str(word);
+    }
+    text.push_str(&line);
+    text.push('\n');
+    match (settings.value(about.key), about.example) {
+        (Some(value), _) => text.push_str(&format!("{} = {value}\n", about.key)),
+        (None, example) => text.push_str(&format!(
+            "# {} = {}\n",
+            about.key,
+            example.unwrap_or("\"\"")
+        )),
+    }
+    text
+}
+
+/// A whole settings file for `settings`, every setting with its comment.
+fn template(settings: &Settings) -> String {
+    let mut text = String::from(HEADER);
+    for about in ABOUT {
+        text.push('\n');
+        text.push_str(&entry(about, settings));
+    }
+    text
+}
+
+/// Does `text` have setting `key` commented out (`# key = …`)?
+fn commented_out(text: &str, key: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix('#')
+            .and_then(|rest| rest.trim_start().strip_prefix(key))
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    })
+}
+
+/// `text` with the settings it does not mention yet added at its end,
+/// with their defaults (or commented out). An empty file becomes the
+/// whole template; a file that is no valid TOML is left as it is.
+fn with_missing(text: &str) -> String {
+    if text.trim().is_empty() {
+        return template(&Settings::default());
+    }
+    let Ok(document) = text.parse::<DocumentMut>() else {
+        return text.to_string();
     };
-    for (key, value) in entries {
-        if !(only_missing && settings.contains_key(&key)) {
-            settings.insert(key, value);
+    let mut text = text.to_string();
+    for about in ABOUT {
+        if document.contains_key(about.key) || commented_out(&text, about.key) {
+            continue;
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&entry(about, &Settings::default()));
+    }
+    text
+}
+
+/// `text` with the settings `keys` set to their values in `settings`.
+/// Only those values change: comments, the order and everything else stay.
+/// A setting the file does not have is added at its end. A file that is
+/// no valid TOML is left as it is.
+fn with_values(text: &str, settings: &Settings, keys: &[&str]) -> String {
+    let Ok(mut document) = text.parse::<DocumentMut>() else {
+        return text.to_string();
+    };
+    for &key in keys {
+        let Some(mut value) = settings.value(key) else {
+            continue;
+        };
+        match document.get_mut(key) {
+            // (Keeping the spaces around it and a comment after it.)
+            Some(Item::Value(old)) => {
+                *value.decor_mut() = old.decor().clone();
+                *old = value;
+            }
+            _ => document[key] = Item::Value(value),
         }
     }
-    let mut text = serde_json::to_string_pretty(&Value::Object(settings)).unwrap_or_default();
-    text.push('\n');
-    text
+    document.to_string()
 }
 
 /// The settings in the file, problems left for `load_settings` to report.
 pub(crate) fn stored_settings() -> Settings {
-    let json = settings_path()
+    let text = settings_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
-    parse(&json).0
+    parse(&text).0
+}
+
+/// `json`, a settings file of before 0.7.6, as TOML: each setting that is
+/// a string, number or true/false, one per line (JSON writes them the
+/// way TOML reads them). The zoom, a factor there, becomes a percentage.
+/// `None` for text that is no JSON object.
+fn json_to_toml(json: &str) -> Option<String> {
+    let serde_json::Value::Object(object) = serde_json::from_str(json).ok()? else {
+        return None;
+    };
+    let mut text = String::new();
+    for (key, value) in object {
+        if let (Some(zoom), "zoom") = (value.as_f64(), key.as_str()) {
+            text.push_str(&format!("zoom = {}\n", (zoom * 100.0).round()));
+        } else if value.is_string() || value.is_number() || value.is_boolean() {
+            text.push_str(&format!("{key} = {value}\n"));
+        }
+    }
+    Some(text)
+}
+
+/// Move `settings.json` (lighted before 0.7.6) to `settings.toml`, once:
+/// its settings are written into a new file with every setting's comment,
+/// and the old one is kept as `settings.json.old`. What to tell the user,
+/// if anything was moved. (Not with `$LIGHTED_SETTINGS`, which names the
+/// file to use.)
+pub(crate) fn migrate_json_settings() -> Option<String> {
+    if std::env::var_os("LIGHTED_SETTINGS").is_some_and(|p| !p.is_empty()) {
+        return None;
+    }
+    let dir = config_dir()?;
+    let (json, toml) = (dir.join("settings.json"), dir.join("settings.toml"));
+    if toml.exists() || !json.exists() {
+        return None;
+    }
+    let old = std::fs::read_to_string(&json).ok()?;
+    let settings = json_to_toml(&old)
+        .map(|text| parse(&text).0)
+        .unwrap_or_default();
+    std::fs::write(&toml, template(&settings)).ok()?;
+    let _ = std::fs::rename(&json, dir.join("settings.json.old"));
+    Some(
+        "Settings moved to settings.toml, with a comment on each; \
+         the old file is settings.json.old"
+            .to_string(),
+    )
 }
 
 impl Application {
@@ -199,10 +593,10 @@ impl Application {
     /// file is saved from within the app (then `confirm` says so).
     /// Problems with the file are reported in the status bar.
     pub(crate) fn load_settings(&mut self, confirm: bool) {
-        let json = settings_path()
+        let text = settings_path()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
-        let (settings, mut problems) = parse(&json);
+        let (settings, mut problems) = parse(&text);
         problems.extend(self.apply_settings(settings));
         if !problems.is_empty() {
             let problem = format!("Settings: {}", problems.join("; "));
@@ -314,10 +708,14 @@ impl Application {
             return;
         };
         (self.settings.zoom, self.settings.word_wrap) = (state.ui_scale, state.word_wrap);
-        let mut entries = self.settings.to_json();
-        entries.retain(|key, _| key == "zoom" || key == "word_wrap");
         let before = std::fs::read_to_string(&path).unwrap_or_default();
-        let after = updated(&before, entries, false);
+        // (A new file gets every setting, with its comment.)
+        let before_or_all = if before.trim().is_empty() {
+            template(&Settings::default())
+        } else {
+            before.clone()
+        };
+        let after = with_values(&before_or_all, &self.settings, &["zoom", "word_wrap"]);
         if after == before {
             return;
         }
@@ -328,15 +726,15 @@ impl Application {
     }
 
     /// Open the settings file in a tab. Settings it does not mention yet
-    /// are written into it first, with their defaults, so that the file
-    /// shows everything there is to set.
+    /// are written into it first, with their comments and defaults, so
+    /// that the file shows everything there is to set.
     pub(crate) fn open_settings_file(&mut self) {
         let Some(path) = settings_path() else {
             self.notify("No config directory found for the settings file".to_string());
             return;
         };
         let before = std::fs::read_to_string(&path).unwrap_or_default();
-        let after = updated(&before, Settings::default().to_json(), true);
+        let after = with_missing(&before);
         if after != before {
             let written = path
                 .parent()
@@ -348,7 +746,108 @@ impl Application {
             }
         }
         self.open_file(path);
-        self.notify("Saving the file applies the settings; null means the default.".to_string());
+        self.notify("Saving the file applies the settings".to_string());
+    }
+
+    /// Check the settings file wherever it is open, as it is now (unsaved
+    /// edits too), and show what is wrong with it as a language server's
+    /// diagnostics: marked in the text, in the Problems list. Done after
+    /// each batch of events, for a document that changed since.
+    pub(crate) fn check_settings_documents(&mut self) {
+        let Some(path) = settings_path() else {
+            return;
+        };
+        let name = path.file_name();
+        let mut seen = Vec::new();
+        for doc in 0..self.editors.len() {
+            let editor = &self.editors[doc];
+            // (A cheap look at the name first: this runs often.)
+            let Some(source) = editor.source.clone() else {
+                continue;
+            };
+            if std::path::Path::new(&source).file_name() != name || !Self::is_settings_file(&source)
+            {
+                continue;
+            }
+            let (id, revision) = (editor.id, editor.revision());
+            seen.push(id);
+            if self
+                .settings_checked
+                .get(&id)
+                .is_some_and(|(checked, _)| *checked == revision)
+            {
+                continue;
+            }
+            let text = editor.text();
+            let mut checked = check(&text);
+            checked
+                .problems
+                .extend(self.missing_themes_and_fonts(&checked));
+            checked.problems.sort_by_key(|problem| problem.at.start);
+            let diagnostics = diagnostics(&text, &checked.problems);
+            let uri = lsp::path_to_uri(std::path::Path::new(&source));
+            if diagnostics.is_empty() {
+                self.problems.remove(&uri);
+            } else {
+                self.problems.insert(uri.clone(), diagnostics.clone());
+            }
+            self.editors[doc].diagnostics = diagnostics;
+            self.settings_checked.insert(id, (revision, uri));
+            if let Some(state) = self.window_state.as_ref() {
+                state.window.request_redraw();
+            }
+        }
+        // A closed settings tab takes its problems along.
+        let closed: Vec<u64> = self
+            .settings_checked
+            .keys()
+            .filter(|id| !seen.contains(id))
+            .copied()
+            .collect();
+        for id in closed {
+            if let Some((_, uri)) = self.settings_checked.remove(&id) {
+                self.problems.remove(&uri);
+            }
+        }
+    }
+
+    /// The themes and fonts `checked` names that are not there.
+    fn missing_themes_and_fonts(&mut self, checked: &Checked) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let settings = &checked.settings;
+        let at = |key: &str| checked.values.get(key).cloned().unwrap_or(0..0);
+        if let Some(name) = &settings.theme {
+            // (Looking a theme up reads theme files: once per name.)
+            let found = *self
+                .themes_found
+                .entry(name.clone())
+                .or_insert_with(|| Theme::named(name).is_some());
+            if !found {
+                problems.push(Problem {
+                    at: at("theme"),
+                    message: format!("no theme \"{name}\" found"),
+                    error: true,
+                });
+            }
+        }
+        let Some(state) = self.window_state.as_ref() else {
+            return problems;
+        };
+        for (key, name) in [
+            ("font_family", &settings.font_family),
+            ("terminal_font_family", &settings.terminal_font_family),
+        ] {
+            if let Some(name) = name
+                && !state.font_installed(name)
+            {
+                problems.push(Problem {
+                    at: at(key),
+                    message: format!("no font \"{name}\" is installed"),
+                    error: true,
+                });
+            }
+        }
+        problems
     }
 
     /// Whether `source` (a document's path) is the settings file.
@@ -368,12 +867,19 @@ mod tests {
     #[test]
     fn settings_are_read_with_defaults_for_what_is_missing() {
         assert_eq!(parse(""), (Settings::default(), Vec::new()));
-        assert_eq!(parse("{}"), (Settings::default(), Vec::new()));
+        assert_eq!(parse("# nothing set\n"), (Settings::default(), Vec::new()));
         let (settings, problems) = parse(
-            r#"{ "theme": "zedokai", "font_family": "JetBrains Mono", "font_size": 14.5,
-                 "indent_width": 2, "word_wrap": false, "zoom": 1.2,
-                 "hover_delay_ms": 300, "terminal_shell": "/bin/bash", "terminal_font_size": 80,
-                 "format_on_save": true, "inlay_hints": false }"#,
+            r#"theme = "zedokai"
+               font_family = "JetBrains Mono"
+               font_size = 14.5
+               indent_width = 2
+               word_wrap = false
+               zoom = 120
+               hover_delay_ms = 300
+               terminal_shell = "/bin/bash"
+               terminal_font_size = 80 # a whole number will do
+               format_on_save = true
+               inlay_hints = false"#,
         );
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
@@ -396,16 +902,13 @@ mod tests {
                 custom_title_bar: false,
             }
         );
-        // null is the default.
-        let (settings, problems) = parse(r#"{ "theme": null, "font_size": null }"#);
-        assert_eq!((settings, problems), (Settings::default(), Vec::new()));
     }
 
     #[test]
     fn what_is_wrong_with_a_settings_file_is_said() {
         let (settings, problems) = parse(
-            r#"{ "zoom": "big", "font_size": 400, "indent_width": 2.5, "colour": 1,
-                 "word_wrap": false }"#,
+            "zoom = \"big\"\nfont_size = 400\nindent_width = 2.5\ncolour = 1\n\
+             word_wrap = false\n[table]\n",
         );
         // What is right still counts.
         assert_eq!(
@@ -415,31 +918,97 @@ mod tests {
                 ..Settings::default()
             }
         );
-        assert_eq!(problems.len(), 4, "{problems:?}");
-        assert!(problems.contains(&"unknown setting \"colour\"".to_string()));
-        assert!(problems.contains(&"\"zoom\" cannot be \"big\"".to_string()));
+        assert_eq!(
+            problems,
+            [
+                "zoom must be a percentage from 50 to 300, not \"big\" (line 1)",
+                "font_size must be a number from 8 to 40, not 400 (line 2)",
+                "indent_width must be a whole number from 1 to 16, not 2.5 (line 3)",
+                "unknown setting \"colour\" (line 4)",
+                "table: settings are not in tables (line 6)",
+            ]
+            .map(String::from)
+        );
 
-        assert_eq!(parse("[1, 2]").1, ["not a JSON object"]);
-        assert!(parse("{ nope").1[0].starts_with("not valid JSON"));
+        let broken = parse("zoom = 100\nnope\n").1;
+        assert!(broken[0].starts_with("not valid TOML"), "{broken:?}");
+        assert!(broken[0].ends_with("(line 2)"), "{broken:?}");
     }
 
     #[test]
-    fn the_file_is_updated_without_losing_what_else_is_in_it() {
-        let mut entries = Map::new();
-        entries.insert("zoom".to_string(), json!(1.3));
-        let json = updated(
-            r#"{ "zoom": 2.0, "theme": "x", "other": [1] }"#,
-            entries,
-            false,
+    fn problems_are_marked_where_they_are() {
+        let text = "# z\nzoom = \"big\" # no\nfontsize = 12\n";
+        let checked = check(text);
+        let marks = diagnostics(text, &checked.problems);
+        // The value, quotes and all…
+        assert_eq!(
+            (marks[0].start_line, marks[0].start_char, marks[0].end_char),
+            (1, 7, 12)
         );
-        let (settings, problems) = parse(&json);
-        assert_eq!(settings.zoom, 1.3);
-        assert_eq!(settings.theme.as_deref(), Some("x"));
-        assert_eq!(problems, ["unknown setting \"other\""]);
+        assert_eq!(marks[0].severity, 1);
+        // …and an unknown setting's name, as a warning.
+        assert_eq!(
+            (marks[1].start_line, marks[1].start_char, marks[1].end_char),
+            (2, 0, 8)
+        );
+        assert_eq!(marks[1].severity, 2);
+        assert_eq!(
+            marks[1].message,
+            "unknown setting \"fontsize\" (did you mean font_size?)"
+        );
+        // Where each value is, for what is checked later (fonts, themes).
+        assert_eq!(checked.values["zoom"], 11..16);
 
-        // Filling in what is missing leaves what is there.
-        let json = updated(r#"{ "zoom": 2.0 }"#, Settings::default().to_json(), true);
-        let (settings, problems) = parse(&json);
+        // A broken file is marked where it breaks; at the very end, one
+        // character.
+        let text = "zoom = 100\nnope";
+        let marks = diagnostics(text, &check(text).problems);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].start_line, 1);
+        assert!(marks[0].end_char > marks[0].start_char);
+        // Columns count UTF-16 code units, as diagnostics do.
+        assert_eq!(position("é\n€x = 1", 6), (1, 1));
+    }
+
+    #[test]
+    fn the_template_has_every_setting_with_its_comment() {
+        let text = template(&Settings::default());
+        assert_eq!(parse(&text), (Settings::default(), Vec::new()));
+        for about in ABOUT {
+            assert!(
+                text.contains(&format!("\n{} = ", about.key)) || commented_out(&text, about.key),
+                "{} is missing",
+                about.key
+            );
+        }
+        assert!(text.contains("# theme = \"one dark\"\n"));
+        assert!(text.contains("# The documents' font size in pixels"));
+        assert!(text.lines().all(|line| line.len() <= 80), "{text}");
+    }
+
+    #[test]
+    fn writing_a_value_keeps_the_rest_of_the_file() {
+        let before = "# mine\nzoom = 200 # big\n\n# other\ntheme = \"x\"\n";
+        let settings = Settings {
+            zoom: 1.3,
+            word_wrap: false,
+            ..Settings::default()
+        };
+        let after = with_values(before, &settings, &["zoom", "word_wrap"]);
+        assert_eq!(
+            after,
+            "# mine\nzoom = 130 # big\n\n# other\ntheme = \"x\"\nword_wrap = false\n"
+        );
+        // A broken file is left alone.
+        assert_eq!(with_values("nope", &settings, &["zoom"]), "nope");
+    }
+
+    #[test]
+    fn missing_settings_are_added_once() {
+        let before = "zoom = 200\n# theme = \"mine\"\n";
+        let after = with_missing(before);
+        assert!(after.starts_with(before));
+        let (settings, problems) = parse(&after);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
             settings,
@@ -448,16 +1017,35 @@ mod tests {
                 ..Settings::default()
             }
         );
-        for key in Settings::default().to_json().keys() {
-            assert!(json.contains(&format!("\"{key}\"")), "{key} is missing");
-        }
-        // A broken file is replaced.
-        assert_eq!(
-            parse(&updated("nope", Map::new(), false)).1,
-            Vec::<String>::new()
-        );
+        // The commented-out theme is the user's: no second one.
+        assert_eq!(after.matches("theme =").count(), 1);
+        assert!(after.contains("\nfont_size = 16.0\n"));
+        assert_eq!(with_missing(&after), after);
+        assert_eq!(with_missing(""), template(&Settings::default()));
+        assert_eq!(with_missing("nope"), "nope");
     }
 
+    #[test]
+    fn json_settings_move_over() {
+        let json = r#"{ "zoom": 1.2, "theme": null, "terminal_font_family": "Fira \"Code\"",
+                        "font_size": 16.0, "indent_width": 2, "word_wrap": false }"#;
+        let (settings, problems) = parse(&json_to_toml(json).unwrap());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            settings,
+            Settings {
+                zoom: 1.2,
+                terminal_font_family: Some("Fira \"Code\"".to_string()),
+                indent_width: 2,
+                word_wrap: false,
+                ..Settings::default()
+            }
+        );
+        assert_eq!(json_to_toml("[1]"), None);
+    }
+
+    /// (Every value differs from the default: a setting missing from
+    /// `ABOUT` would be lost on the way.)
     #[test]
     fn every_setting_written_can_be_read_back() {
         let settings = Settings {
@@ -477,7 +1065,6 @@ mod tests {
             sticky_scroll: false,
             custom_title_bar: true,
         };
-        let json = updated("", settings.to_json(), false);
-        assert_eq!(parse(&json), (settings, Vec::new()));
+        assert_eq!(parse(&template(&settings)), (settings, Vec::new()));
     }
 }

@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.6
+
+- The settings file is TOML: `settings.toml`, with a comment on each setting saying what it does, its range and its default. `zoom` is in percent now, like `terminal_font_size` and the status bar (`zoom = 120`). A setting that is not set is there commented out, with an example. Zooming and toggling word wrap change only their value in the file: your comments and order stay.
+- What is wrong in the settings file is marked as you type, like a language server's diagnostics: a value of the wrong kind or out of range ("zoom must be a percentage from 50 to 300"), a theme or font that is not there, broken TOML, and as a warning an unknown setting, with the one you may have meant. They are in the Problems list too. Saving still applies whatever is right; the status bar names each problem with its line.
+- At the first start, an existing `settings.json` moves over to `settings.toml` with its values; the old file is kept as `settings.json.old`.
+
 ## 0.7.5
 
 - An opt-in title bar of lighted's own, on Linux: `"custom_title_bar": true` in the settings (read when lighted starts) puts the menus in the title bar, with the window's buttons where the desktop has them (GNOME's button layout), the window's title in the middle and the version before the buttons. Drag the bar to move the window, double-click it to maximize, right-click it for the window menu; the window's edges and corners resize it.
