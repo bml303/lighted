@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -48,3 +48,6 @@ winit = "0.30.13"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22.2", default-features = false }

@@ -54,6 +54,15 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// Is the background dark (by its perceived brightness)? (A Mac's
+    /// title bar is drawn to match.)
+    #[cfg(any(target_os = "macos", test))]
+    pub fn is_dark(&self) -> bool {
+        let (r, g, b) = self.background;
+        let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+        luma < 128.0
+    }
+
     /// Load the active theme (see module docs for the selection order).
     pub fn load() -> Theme {
         if let Ok(want) = std::env::var("LIGHTED_THEME") {
@@ -329,6 +338,14 @@ mod tests {
         assert_eq!(parse_hex("ff6d7e"), None); // no '#'
         assert_eq!(parse_hex("#fff"), None); // shorthand unsupported
         assert_eq!(parse_hex("#gggggg"), None); // not hex
+    }
+
+    #[test]
+    fn dark_and_light_backgrounds() {
+        let mut theme = Theme::default();
+        assert!(theme.is_dark());
+        theme.background = (0xfa, 0xfa, 0xfa);
+        assert!(!theme.is_dark());
     }
 
     #[test]

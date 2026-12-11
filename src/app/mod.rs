@@ -15,6 +15,8 @@ mod hints;
 pub(crate) mod input;
 pub(crate) mod keymap;
 pub(crate) mod language;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod mcp;
 mod navigate;
 mod outline;
@@ -153,6 +155,12 @@ pub(crate) struct Application {
     /// and the language-server requests made for them that wait for their
     /// answers (see `app::mcp`).
     mcp: Option<crate::mcp::socket::Listener>,
+    /// The Mac's menu bar (see `app::mac_menu`), and what was chosen in
+    /// it.
+    #[cfg(target_os = "macos")]
+    mac_menu: Option<muda::Menu>,
+    #[cfg(target_os = "macos")]
+    menu_events: Option<std::sync::mpsc::Receiver<muda::MenuId>>,
     mcp_pending: Vec<mcp::Pending>,
     /// Changes agents have proposed (see `app::review`), questions they
     /// asked (see `app::ask`), the calls waiting for a decision or an
@@ -263,6 +271,8 @@ impl Application {
         let mcp = mcp
             .inspect_err(|why| eprintln!("lighted: coding agents cannot reach this window: {why}"))
             .ok();
+        #[cfg(target_os = "macos")]
+        let menu_events = Some(mac_menu::listen(wakeup.clone()));
         Self {
             theme,
             editors: vec![editor],
@@ -295,6 +305,10 @@ impl Application {
             watcher,
             lsp_wakeup: Some(wakeup),
             mcp,
+            #[cfg(target_os = "macos")]
+            mac_menu: None,
+            #[cfg(target_os = "macos")]
+            menu_events,
             mcp_pending: Vec::new(),
             proposals: Vec::new(),
             waiters: Vec::new(),
@@ -396,9 +410,22 @@ impl winit::application::ApplicationHandler for Application {
             // Below this the chrome (menu, tabs, sidebar, status bar) leaves
             // no usable document area.
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
-            // With a title bar of lighted's own, none of the system's.
-            .with_decorations(!custom_title_bar)
+            // With a title bar of lighted's own, none of the system's
+            // (but on a Mac, whose buttons stay: see below).
+            .with_decorations(!custom_title_bar || cfg!(target_os = "macos"))
             .with_title(&title);
+        // On a Mac, the content reaches up under a transparent title bar:
+        // the window's buttons and its title over lighted's top strip. With
+        // a title bar of lighted's own, the title is lighted's to draw, with
+        // the menus beside the buttons.
+        #[cfg(target_os = "macos")]
+        let attributes = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(custom_title_bar)
+        };
         // (So that the desktop knows whose window this is: its launcher
         // and its icon go by this name.)
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -430,8 +457,13 @@ impl winit::application::ApplicationHandler for Application {
             state.use_title_bar();
             state.set_title_bar_text(&title);
         }
+        state.follow_theme();
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_menu = Some(mac_menu::install(&self.keymap));
+        }
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
         state.window.request_redraw();
         self.window_state = Some(state);
@@ -481,6 +513,8 @@ impl winit::application::ApplicationHandler for Application {
         self.drain_watcher();
         self.drain_terminal();
         self.drain_mcp();
+        #[cfg(target_os = "macos")]
+        self.drain_menu();
     }
 
     /// Runs after each batch of events: the one place the app exits, once

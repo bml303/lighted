@@ -847,9 +847,14 @@ impl Keymap {
 
     /// The (first) chord bound to `command`, for showing next to a menu item.
     pub(crate) fn chord_for(&self, command: Command) -> Option<Chord> {
+        self.chords_for(command).next()
+    }
+
+    /// Every chord bound to `command`, in the keymap's order.
+    pub(crate) fn chords_for(&self, command: Command) -> impl Iterator<Item = Chord> + '_ {
         self.bindings
             .iter()
-            .find(|(_, c)| *c == command)
+            .filter(move |(_, c)| *c == command)
             .map(|(chord, _)| *chord)
     }
 }
@@ -1052,7 +1057,10 @@ mod tests {
         assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
         assert_eq!(press("cmd-g"), Some(Command::FindNext));
         assert_eq!(press("cmd-shift-g"), Some(Command::FindPrev));
-        assert_eq!(press("cmd-h"), None); // the system's (Hide)
+        // The menu bar's own: Hide, Hide Others, Minimize, Full Screen.
+        for system in ["cmd-h", "cmd-alt-h", "cmd-m", "ctrl-cmd-f"] {
+            assert_eq!(press(system), None, "{system}");
+        }
         // Option keys stay Option keys.
         assert_eq!(press("alt-s"), Some(Command::SendToAgent));
         assert_eq!(press("alt-up"), Some(Command::MoveLineUp));

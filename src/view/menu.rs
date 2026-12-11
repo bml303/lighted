@@ -1,11 +1,13 @@
 //! The main menu bar: its static definition, and the dropdown's state and
 //! geometry on `WindowState`.
 
-use glyphon::{Attrs, Buffer, Cursor, Family, Metrics, Shaping};
+use glyphon::{Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping};
 
 use crate::command::{Command, Keymap};
 use crate::view::WindowState;
-use crate::view::layout::{MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect};
+use crate::view::layout::{
+    MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect, TabHit,
+};
 
 /// One menu-bar title and the commands in its dropdown.
 pub(crate) struct MenuDef {
@@ -112,6 +114,35 @@ pub(crate) const MENUS: &[MenuDef] = &[
         ],
     },
 ];
+
+/// The menu titles, shaped once (menus are static), and where each is in
+/// the menu bar, from its left end.
+pub(crate) fn menu_titles(font_system: &mut FontSystem) -> (Vec<Buffer>, Vec<TabHit>) {
+    let metrics = Metrics::new(MENU_FONT, MENU_FONT * 1.5);
+    let mut buffers = Vec::new();
+    let mut rects = Vec::new();
+    let mut x = 0.0;
+    for (index, menu) in MENUS.iter().enumerate() {
+        let mut buf = Buffer::new(font_system, metrics);
+        buf.set_size(None, None);
+        buf.set_text(
+            menu.title,
+            &Attrs::new().family(Family::Monospace),
+            Shaping::Advanced,
+            None,
+        );
+        buf.shape_until_scroll(font_system, false);
+        let text_w = buf
+            .cursor_position(&Cursor::new(0, menu.title.len()))
+            .map(|(x, _)| x)
+            .unwrap_or(0.0);
+        let w = text_w + MENU_PADDING_X * 2.0;
+        rects.push(TabHit { index, x, w });
+        x += w;
+        buffers.push(buf);
+    }
+    (buffers, rects)
+}
 
 impl WindowState {
     /// Build the dropdown rows for every menu: each command's title, with

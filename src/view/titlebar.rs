@@ -4,6 +4,10 @@
 //! middle. Its empty part moves the window (a double click maximizes it,
 //! a right click opens the system's window menu), and the window's edges
 //! resize it.
+//!
+//! On a Mac the window keeps its own buttons and frame, under a
+//! transparent title bar: the bar here brings the menus (also in the
+//! screen's menu bar) next to the buttons, and the title.
 
 use glyphon::{FontSystem, Metrics};
 use winit::window::{CursorIcon, ResizeDirection};
@@ -14,6 +18,10 @@ use crate::view::layout::{MENU_BAR_HEIGHT, MENU_FONT};
 
 /// The width of a window button.
 pub(crate) const BUTTON_WIDTH: f32 = 40.0;
+
+/// On a Mac, the room the window's own buttons (red, yellow, green) take
+/// at the title bar's left end.
+const MAC_BUTTONS_WIDTH: f32 = 76.0;
 
 /// How far in from the window's edge a press resizes the window.
 const RESIZE_BAND: f32 = 5.0;
@@ -67,6 +75,10 @@ pub(crate) fn button_layout(text: &str) -> (Vec<WindowButton>, Vec<WindowButton>
 /// Where the desktop puts the window's buttons. GNOME says so in its
 /// settings; elsewhere they are at the right end.
 fn desktop_layout() -> (Vec<WindowButton>, Vec<WindowButton>) {
+    // (A Mac draws its own.)
+    if cfg!(target_os = "macos") {
+        return (Vec::new(), Vec::new());
+    }
     const USUAL: &str = ":minimize,maximize,close";
     let gnome = std::env::var("XDG_CURRENT_DESKTOP")
         .is_ok_and(|desktop| desktop.split(':').any(|d| d.eq_ignore_ascii_case("gnome")));
@@ -153,11 +165,31 @@ impl WindowState {
     /// system's). The menus move right of any buttons at the left end.
     pub(crate) fn use_title_bar(&mut self) {
         let bar = TitleBar::new(&mut self.font_system);
-        let shift = bar.left.len() as f32 * BUTTON_WIDTH;
+        // (A Mac's menus are in the window only here.)
+        if self.menu_buffers.is_empty() {
+            (self.menu_buffers, self.menu_hit_rects) =
+                crate::view::menu::menu_titles(&mut self.font_system);
+        }
+        let mut shift = bar.left.len() as f32 * BUTTON_WIDTH;
+        if cfg!(target_os = "macos") {
+            shift += MAC_BUTTONS_WIDTH;
+        }
         for rect in &mut self.menu_hit_rects {
             rect.x += shift;
         }
         self.title_bar = Some(bar);
+    }
+
+    /// On a Mac, have the title bar's text and buttons drawn for a dark
+    /// or a light window, as the theme is, over the strip they share with
+    /// lighted's own colors.
+    pub(crate) fn follow_theme(&self) {
+        #[cfg(target_os = "macos")]
+        self.window.set_theme(Some(if self.theme.is_dark() {
+            winit::window::Theme::Dark
+        } else {
+            winit::window::Theme::Light
+        }));
     }
 
     /// Show `title` in the title bar.
@@ -221,9 +253,10 @@ impl WindowState {
     }
 
     /// Is the press at `(x, y)` on the title bar's empty part, which
-    /// moves the window?
+    /// moves the window? (On a Mac the top strip is under the system's
+    /// transparent title bar, which mostly moves the window itself.)
     pub(crate) fn on_title_bar(&self, x: f32, y: f32) -> bool {
-        self.title_bar.is_some()
+        (self.title_bar.is_some() || cfg!(target_os = "macos"))
             && y < MENU_BAR_HEIGHT
             && self.window_button_at(x, y).is_none()
             && !self
@@ -236,7 +269,8 @@ impl WindowState {
     /// only with lighted's own title bar, and not while the window is
     /// maximized.
     pub(crate) fn resize_edge(&self, x: f32, y: f32) -> Option<ResizeDirection> {
-        if self.title_bar.is_none() || self.window.is_maximized() {
+        // (A Mac's window keeps its frame, which resizes it.)
+        if self.title_bar.is_none() || self.window.is_maximized() || cfg!(target_os = "macos") {
             return None;
         }
         resize_direction(x, y, self.width(), self.height())

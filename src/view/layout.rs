@@ -44,8 +44,13 @@ pub(crate) const SIDEBAR_LINE_HEIGHT: f32 = 20.0;
 /// Height of the bottom status bar (diagnostic message), physical pixels.
 pub(crate) const STATUS_BAR_HEIGHT: f32 = 24.0;
 
-/// Height of the main menu bar (File / View), physical pixels.
+/// Height of the main menu bar (File / View), logical pixels. On a Mac,
+/// where the menus are in the screen's menu bar, it is the strip under
+/// the transparent title bar, as high as the Mac's own title bar.
+#[cfg(not(target_os = "macos"))]
 pub(crate) const MENU_BAR_HEIGHT: f32 = 26.0;
+#[cfg(target_os = "macos")]
+pub(crate) const MENU_BAR_HEIGHT: f32 = 28.0;
 
 /// Font size for menu titles and dropdown items.
 pub(crate) const MENU_FONT: f32 = 13.0;

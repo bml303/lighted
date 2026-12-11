@@ -56,7 +56,32 @@ cp -r lighted-*-linux/bin lighted-*-linux/share ~/.local/
 
 (They are built on Ubuntu 22.04 and so need its C library or a newer one: glibc 2.35.)
 
-**Making a release.** Every pull request has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both architectures, packs them with `scripts/package.sh` and publishes them with that section as the notes.
+**On a Mac** (Apple Silicon, macOS 11 or later), the releases page has `lighted-*-arm64-macos.zip` with `lighted.app` in it. Check it, unpack it and move the app to Applications:
+
+```sh
+shasum -a 256 -c lighted-*-arm64-macos.zip.sha256
+ditto -x -k lighted-*-arm64-macos.zip /Applications
+```
+
+The app is signed with a Developer ID and notarized by Apple (from 0.8.2), so it opens without a warning. A zip you build yourself is signed ad hoc and is not stopped either, since it was not downloaded. Started from the Dock or the Finder, lighted takes the `PATH` from your login shell, so it finds the language servers a terminal would.
+
+To start it from a terminal as well (`lighted .`), link the program inside the app to a folder on the `PATH`:
+
+```sh
+ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
+```
+
+To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
+
+**Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
+
+The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:
+- `MACOS_CERTIFICATE` — the *Developer ID Application* certificate with its private key, exported from Keychain Access as a `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MACOS_CERTIFICATE_PASSWORD`, the password it was exported with;
+- `NOTARY_APPLE_ID` (the Apple ID's email), `NOTARY_TEAM_ID` (the team's ten-character ID, on developer.apple.com under Membership) and `NOTARY_PASSWORD` (an app-specific password, made at account.apple.com).
+
+To sign and notarize on your own Mac instead, store the password in the keychain once (`xcrun notarytool store-credentials lighted-notary --apple-id … --team-id …`) and run `MACOS_SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=lighted-notary scripts/package-macos.sh`.
+
+The app's icon, `assets/macos/lighted.icns`, is made from the SVG icon by `scripts/macos-icon.sh` (with `rsvg-convert`, from Homebrew's `librsvg`); run it again when the SVG changes.
 
 **In the desktop's menus.** `assets/desktop/` has what a desktop needs to list the app, show its icon and offer it for text files and folders ("Open With"): a launcher, an icon and a description for software centres. For one user, with the binary somewhere on the `PATH`:
 
@@ -155,7 +180,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
-  - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts.
+  - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts. On a Mac it puts the menus next to the window's own buttons, and is `true` unless set to `false`.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. Only the value changes: your comments and the order of the file stay as they are.
 - Before 0.7.6 the file was `settings.json`. At the first start of a newer lighted, its settings move to `settings.toml` (each with its comment), and the old file is kept as `settings.json.old`.
 
@@ -289,6 +314,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
+- **On a Mac** the menus are in the screen's menu bar, not in the window. In front is the **lighted** menu: About, Settings and the Keymap file, the system's Services and Hide, and Quit (which asks about unsaved changes, as Cmd+Q does). Behind is the **Window** menu: Minimize (Cmd+M), Zoom, Full Screen. The menus show the shortcuts with Cmd; those with only Ctrl or Option are left to the window, so that the terminal and typing keep them. The window keeps the Mac's own buttons, under a title bar that shows through to lighted's colors. The menus are also in the window, next to those buttons, and lighted draws the title; with `custom_title_bar = false` they are only in the menu bar and the strip is empty.
 - **Title bar** — with `"custom_title_bar": true`, the menu bar is the window's title bar: the window's buttons at its ends where the desktop puts them (on GNOME, as its button layout says), the window's title in the middle and the version before the buttons. Drag its empty part to move the window, double-click it to maximize or restore, right-click it for the window menu; the window's edges and corners resize it. Without the system's title bar there is no window shadow either: a thin border frames the window instead. Off by default because KDE and other desktops draw a proper title bar of their own; on GNOME, which leaves title bars to the apps, nothing native is lost.
 
 **Coding agents (MCP):** a coding agent such as Claude Code can see what the editor knows that the files on disk do not. That is what you are looking at (the active file, the cursor and the selected text), changes you have not saved, and the language servers' answers. `lighted --mcp` is the [MCP](https://modelcontextprotocol.io) server the agent starts. It passes the agent's questions to the running lighted that has the agent's project open: the window whose folder holds the agent's current directory, or else one with a file of it open. For Claude Code:

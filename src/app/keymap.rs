@@ -87,6 +87,11 @@ impl Application {
             state.set_menu_labels(&self.keymap);
             state.set_palette_labels(&self.keymap);
         }
+        // (The old menu bar goes when the new one has taken its place.)
+        #[cfg(target_os = "macos")]
+        if self.mac_menu.is_some() {
+            self.mac_menu = Some(crate::app::mac_menu::install(&self.keymap));
+        }
         match problem {
             Some(problem) => {
                 eprintln!("lighted: {problem}");
