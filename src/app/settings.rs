@@ -45,6 +45,9 @@ pub(crate) struct Settings {
     pub(crate) inlay_hints: bool,
     /// Keep the lines the top of a pane is inside of in sight.
     pub(crate) sticky_scroll: bool,
+    /// lighted's own title bar, with the menus in it, in place of the
+    /// system's. Read when the window opens.
+    pub(crate) custom_title_bar: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +67,7 @@ impl Default for Settings {
             format_on_save: false,
             inlay_hints: true,
             sticky_scroll: true,
+            custom_title_bar: false,
         }
     }
 }
@@ -87,6 +91,7 @@ impl Settings {
             "format_on_save": self.format_on_save,
             "inlay_hints": self.inlay_hints,
             "sticky_scroll": self.sticky_scroll,
+            "custom_title_bar": self.custom_title_bar,
         });
         match object {
             Value::Object(map) => map,
@@ -150,6 +155,7 @@ fn parse(json: &str) -> (Settings, Vec<String>) {
             "format_on_save" => value.as_bool().map(|on| settings.format_on_save = on),
             "inlay_hints" => value.as_bool().map(|on| settings.inlay_hints = on),
             "sticky_scroll" => value.as_bool().map(|on| settings.sticky_scroll = on),
+            "custom_title_bar" => value.as_bool().map(|on| settings.custom_title_bar = on),
             _ => {
                 problems.push(format!("unknown setting \"{key}\""));
                 continue;
@@ -180,6 +186,14 @@ fn updated(json: &str, entries: Map<String, Value>, only_missing: bool) -> Strin
     text
 }
 
+/// The settings in the file, problems left for `load_settings` to report.
+pub(crate) fn stored_settings() -> Settings {
+    let json = settings_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    parse(&json).0
+}
+
 impl Application {
     /// Read the settings file and apply it: at start, and whenever the
     /// file is saved from within the app (then `confirm` says so).
@@ -195,7 +209,17 @@ impl Application {
             eprintln!("lighted: {problem}");
             self.notify(problem);
         } else if confirm {
-            self.notify("Settings applied".to_string());
+            // (The window was opened with or without a title bar of its
+            // own: a change shows at the next start.)
+            let title_bar = self
+                .window_state
+                .as_ref()
+                .is_some_and(|state| state.title_bar.is_some());
+            self.notify(if self.settings.custom_title_bar != title_bar {
+                "Settings applied; the title bar changes when lighted starts again".to_string()
+            } else {
+                "Settings applied".to_string()
+            });
         }
     }
 
@@ -369,6 +393,7 @@ mod tests {
                 format_on_save: true,
                 inlay_hints: false,
                 sticky_scroll: true,
+                custom_title_bar: false,
             }
         );
         // null is the default.
@@ -450,6 +475,7 @@ mod tests {
             format_on_save: true,
             inlay_hints: false,
             sticky_scroll: false,
+            custom_title_bar: true,
         };
         let json = updated("", settings.to_json(), false);
         assert_eq!(parse(&json), (settings, Vec::new()));

@@ -145,6 +145,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
+  - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. When the app writes the file, its entries end up in alphabetical order.
 
 **Multiple cursors:**
@@ -276,6 +277,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
+- **Title bar** — with `"custom_title_bar": true`, the menu bar is the window's title bar: the window's buttons at its ends where the desktop puts them (on GNOME, as its button layout says), the window's title in the middle and the version before the buttons. Drag its empty part to move the window, double-click it to maximize or restore, right-click it for the window menu; the window's edges and corners resize it. Without the system's title bar there is no window shadow either: a thin border frames the window instead. Off by default because KDE and other desktops draw a proper title bar of their own; on GNOME, which leaves title bars to the apps, nothing native is lost.
 
 **Coding agents (MCP):** a coding agent such as Claude Code can see what the editor knows that the files on disk do not. That is what you are looking at (the active file, the cursor and the selected text), changes you have not saved, and the language servers' answers. `lighted --mcp` is the [MCP](https://modelcontextprotocol.io) server the agent starts. It passes the agent's questions to the running lighted that has the agent's project open: the window whose folder holds the agent's current directory, or else one with a file of it open. For Claude Code:
 
@@ -352,7 +354,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `review.rs` — changes an agent proposes: the review tabs, accepting and rejecting, and the agents waiting for the decision.
   - `language.rs` — starting the language server and keeping it in sync. There is one server per kind of server and workspace (the nearest folder with a `Cargo.toml`, `package.json` …), so files of two projects each get answers about their own.
   - `settings.rs` — the settings file: reading it, applying it, and writing back what is changed from within the app (zoom, word wrap).
-- `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing. `bars.rs` has the version at the menu bar's right end and the buttons at the status bar's ends.
+- `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing. `bars.rs` has the version at the menu bar's right end and the buttons at the status bar's ends; `titlebar.rs` the title bar of lighted's own (window buttons, moving, resizing).
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
   - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
   - `render.rs` — the per-frame render (text areas, rectangles, the render pass).

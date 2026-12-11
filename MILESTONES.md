@@ -23,8 +23,8 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 | Milestone | What it includes | Rough effort |
 |---|---|---|
-| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3) | Done: 9 sessions |
-| **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | 1–2 sessions |
+| **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3); then terminal tabs (0.7.0), the terminal's selection for the agent (0.7.1), rejecting with a reason (0.7.2), a review tab that follows its file (0.7.3) and command-only code actions held for review (0.7.4) | Done: 14 sessions, released as 0.7.4 |
+| **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | Done: 1 session (0.7.5) |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
 - **MCP interface**: see the section below.
@@ -134,6 +134,8 @@ The window's title bar is the system's, and the menu bar is a row of its own bel
 - **macOS and Windows**, when lighted runs there, need their own way. macOS keeps its native buttons over a content area that reaches the top (a transparent title bar); Windows makes a fully custom bar awkward (Snap Layouts appear over the system's maximize button). Neither is in this milestone.
 
 ### Steps
+
+*Both built in one session, in 0.7.5: a window without the system's title bar cannot be resized at all, so the bar was not usable without the second step. Beyond the plan: a right click on the bar opens the system's window menu after all (winit asks the compositor for it), and a thin border frames the window, which has no shadow.*
 
 1. **The bar** (1 session): the setting, the buttons, moving, double-click, the menus in the bar.
 2. **Resizing and polish** (≤ 1 session): edges and corners, pointers, the button layout setting, high zoom levels.

@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.5
+
+- An opt-in title bar of lighted's own, on Linux: `"custom_title_bar": true` in the settings (read when lighted starts) puts the menus in the title bar, with the window's buttons where the desktop has them (GNOME's button layout), the window's title in the middle and the version before the buttons. Drag the bar to move the window, double-click it to maximize, right-click it for the window menu; the window's edges and corners resize it.
+- The version in the menu bar is shorter: `v0.7.5`.
+
 ## 0.7.4
 
 - An agent's `apply_code_action` works for actions that only run a command of the language server's own: the command runs, and the changes it asks for are shown for review like any proposal, instead of being refused.
