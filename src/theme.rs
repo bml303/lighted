@@ -1,14 +1,22 @@
 //! Theme loading — Phase 4a (Zed asset compatibility).
 //!
 //! Per the plugin-strategy decision in the README: Zed *themes* are plain
-//! JSON and fully portable, so lighted reads them straight from Zed's
-//! extensions directory (`~/.local/share/zed/extensions/{installed,work}`).
+//! JSON and fully portable, so lighted reads them straight from its own
+//! themes folder (`~/.config/lighted/themes`), where any Zed theme file
+//! can be put, and from Zed's extensions directory
+//! (`~/.local/share/zed/extensions/{installed,work}`).
+//!
+//! A theme file holds a family of variants ("Ayu Dark", "Ayu Light", …).
+//! A theme is asked for by a variant's name, by part of a file's name (its
+//! first variant: what Zed shows for it), or by part of a variant's name;
+//! see `pick`.
 //!
 //! Selection order:
-//!   1. `LIGHTED_THEME` env var — either a path to a theme JSON file, or a
-//!      name substring to search for (e.g. `LIGHTED_THEME=zedokai`).
-//!   2. The first theme found in Zed's extensions dirs (sorted, so
-//!      deterministic).
+//!   1. The `theme` setting, then the `LIGHTED_THEME` env var — either a
+//!      path to a theme JSON file, or a name to search for (e.g.
+//!      `LIGHTED_THEME=zedokai`).
+//!   2. The first theme found (lighted's folder first, each folder sorted,
+//!      so deterministic).
 //!   3. A built-in default palette (the classic dark One-ish scheme).
 //!
 //! What we extract from a Zed theme:
@@ -56,8 +64,8 @@ impl Theme {
         Self::search("").unwrap_or_else(Self::default)
     }
 
-    /// The theme `want` names: the path of a theme file, or part of the
-    /// file name of one of the installed Zed themes.
+    /// The theme `want` names: the path of a theme file, or the name of a
+    /// theme or one of its variants (see `pick`).
     pub fn named(want: &str) -> Option<Theme> {
         let path = PathBuf::from(want);
         if path.is_file()
@@ -111,49 +119,20 @@ impl Theme {
         }
     }
 
-    /// Search Zed's extensions directories for theme JSONs. `needle` (may be
-    /// empty) filters by file-name substring, case-insensitively. Returns the
-    /// first match in deterministic order (`installed/` before `work/`, then
-    /// sorted by path).
+    /// Search the theme files (see `theme_files`) for the theme `needle`
+    /// names (see `pick`); with an empty `needle`, the first one there is.
     fn search(needle: &str) -> Option<Theme> {
-        let needle = needle.to_lowercase();
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        for base in zed_extension_dirs() {
-            for sub in ["installed", "work"] {
-                let ext_dir = base.join(sub);
-                let Ok(exts) = std::fs::read_dir(&ext_dir) else {
-                    continue;
-                };
-                let mut paths: Vec<PathBuf> = exts
-                    .flatten()
-                    .map(|e| e.path().join("themes"))
-                    .filter(|p| p.is_dir())
-                    .flat_map(|themes_dir| {
-                        std::fs::read_dir(themes_dir)
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .map(|f| f.path())
-                    })
-                    .filter(|p| p.extension().is_some_and(|e| e == "json"))
-                    .collect();
-                paths.sort();
-                candidates.append(&mut paths);
-            }
-        }
-        for path in candidates {
-            let stem = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if !needle.is_empty() && !stem.contains(&needle) {
-                continue;
-            }
-            if let Some(theme) = Self::load_file(&path) {
-                return Some(theme);
-            }
-        }
-        None
+        let files: Vec<(String, Value)> = theme_files()
+            .into_iter()
+            .filter_map(|path| {
+                let stem = path.file_stem()?.to_string_lossy().to_string();
+                let raw = std::fs::read_to_string(&path).ok()?;
+                Some((stem, serde_json::from_str(&raw).ok()?))
+            })
+            .collect();
+        let (file, variant) = pick(needle, &files)?;
+        let (stem, value) = &files[file];
+        Some(Self::from_zed_variant(stem, value, variant))
     }
 
     /// Parse one Zed theme JSON file into a `Theme`, falling back to the
@@ -165,7 +144,7 @@ impl Theme {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown".into());
-        Some(Self::from_zed_json(&name, &value))
+        Some(Self::from_zed_variant(&name, &value, 0))
     }
 
     /// Extract colors from a Zed theme document. Structure (verified against
@@ -178,18 +157,21 @@ impl Theme {
     /// where `style` maps semantic keys (`editor.background`, `error`, …) to
     /// `#rrggbb(aa)` strings, plus a nested `syntax` object of
     /// `{ "<scope>": { "color": "#rrggbb" } }`.
+    #[cfg(test)]
     fn from_zed_json(name: &str, value: &Value) -> Theme {
-        let mut theme = Theme::default();
-        theme.name = name.to_string();
+        Self::from_zed_variant(name, value, 0)
+    }
 
-        // The first variant is what Zed shows for this theme.
-        let Some(style) = value["themes"]
-            .as_array()
-            .and_then(|v| v.first())
-            .map(|v| &v["style"])
-        else {
+    /// The theme of variant `index` in a Zed theme document, named after
+    /// the variant (or `name`, the file's, when it has none).
+    fn from_zed_variant(name: &str, value: &Value, index: usize) -> Theme {
+        let mut theme = Theme::default();
+        let Some(variant) = value["themes"].as_array().and_then(|v| v.get(index)) else {
+            theme.name = name.to_string();
             return theme;
         };
+        theme.name = variant["name"].as_str().unwrap_or(name).to_string();
+        let style = &variant["style"];
         let Some(style) = style.as_object() else {
             return theme;
         };
@@ -223,6 +205,88 @@ impl Theme {
         }
         theme
     }
+}
+
+/// The names of the variants in a Zed theme document.
+fn variant_names(value: &Value) -> Vec<&str> {
+    value["themes"]
+        .as_array()
+        .map(|variants| {
+            variants
+                .iter()
+                .map(|variant| variant["name"].as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Which theme `needle` asks for among `files` (each a file's name without
+/// `.json`, and its document): the file and the variant. In order of
+/// preference: a variant of that name ("ayu light"); a file with it in its
+/// name, which means its first variant ("zedokai"); a variant with it in its
+/// name. Case does not count. An empty `needle`: the first file's first
+/// variant.
+fn pick(needle: &str, files: &[(String, Value)]) -> Option<(usize, usize)> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return (!files.is_empty()).then_some((0, 0));
+    }
+    let mut by_file = None;
+    let mut by_part = None;
+    for (file, (stem, value)) in files.iter().enumerate() {
+        if by_file.is_none() && stem.to_lowercase().contains(&needle) {
+            by_file = Some((file, 0));
+        }
+        for (variant, name) in variant_names(value).into_iter().enumerate() {
+            let name = name.to_lowercase();
+            if name == needle {
+                return Some((file, variant));
+            }
+            if by_part.is_none() && name.contains(&needle) {
+                by_part = Some((file, variant));
+            }
+        }
+    }
+    by_file.or(by_part)
+}
+
+/// lighted's own themes folder: `themes` in its config directory.
+pub(crate) fn lighted_themes_dir() -> Option<PathBuf> {
+    Some(crate::app::keymap::config_dir()?.join("themes"))
+}
+
+/// Every theme file there is, in the order they are searched: those in
+/// lighted's own folder, then those of Zed's extensions (`installed/`
+/// before `work/`), each sorted by path.
+fn theme_files() -> Vec<PathBuf> {
+    let json_in = |dir: &Path| -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == "json"))
+            .collect();
+        paths.sort();
+        paths
+    };
+    let mut files: Vec<PathBuf> = lighted_themes_dir()
+        .map(|dir| json_in(&dir))
+        .unwrap_or_default();
+    for base in zed_extension_dirs() {
+        for sub in ["installed", "work"] {
+            let Ok(extensions) = std::fs::read_dir(base.join(sub)) else {
+                continue;
+            };
+            let mut paths: Vec<PathBuf> = extensions
+                .flatten()
+                .flat_map(|extension| json_in(&extension.path().join("themes")))
+                .collect();
+            paths.sort();
+            files.append(&mut paths);
+        }
+    }
+    files
 }
 
 /// Candidate Zed data directories (XDG-compliant, like Zed itself).
@@ -298,6 +362,38 @@ mod tests {
         // Malformed entries are skipped, defaults for untouched keys remain.
         assert!(!theme.syntax.contains_key("broken"));
         assert_eq!(theme.name, "test-theme");
+    }
+
+    #[test]
+    fn a_theme_is_found_by_its_variants_name() {
+        let family = |names: &[&str]| {
+            let variants: Vec<Value> = names
+                .iter()
+                .map(|name| serde_json::json!({ "name": name, "style": {} }))
+                .collect();
+            serde_json::json!({ "themes": variants })
+        };
+        let files = vec![
+            (
+                "ayu".to_string(),
+                family(&["Ayu Dark", "Ayu Light", "Ayu Mirage"]),
+            ),
+            ("zedokai".to_string(), family(&["Zedokai", "Zedokai Light"])),
+        ];
+        // A variant's whole name, whatever the case.
+        assert_eq!(pick("ayu light", &files), Some((0, 1)));
+        assert_eq!(pick("Ayu Mirage", &files), Some((0, 2)));
+        // A file's name: its first variant, as Zed shows it.
+        assert_eq!(pick("ayu", &files), Some((0, 0)));
+        assert_eq!(pick("zedok", &files), Some((1, 0)));
+        // Part of a variant's name.
+        assert_eq!(pick("mirage", &files), Some((0, 2)));
+        assert_eq!(pick("light", &files), Some((0, 1)));
+        assert_eq!(pick("solarized", &files), None);
+        assert_eq!(pick("", &files), Some((0, 0)));
+
+        let theme = Theme::from_zed_variant("ayu", &files[0].1, 1);
+        assert_eq!(theme.name, "Ayu Light");
     }
 
     #[test]

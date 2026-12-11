@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.7
+
+- Themes by their variants: a theme file holds several (Ayu Dark, Ayu Light, Ayu Mirage), and `theme = "ayu light"` picks one by its name. Part of a file's name still means that file's first variant.
+- A themes folder of lighted's own, `~/.config/lighted/themes/`: any Zed theme file put there is found, without Zed installed. Zed's built-in themes (Ayu, One, Gruvbox) are in Zed's repository under `assets/themes`.
+
 ## 0.7.6
 
 - The settings file is TOML: `settings.toml`, with a comment on each setting saying what it does, its range and its default. `zoom` is in percent now, like `terminal_font_size` and the status bar (`zoom = 120`). A setting that is not set is there commented out, with an example. Zooming and toggling word wrap change only their value in the file: your comments and order stay.
