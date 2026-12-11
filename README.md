@@ -130,14 +130,14 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - While the app runs, the session is written again every half minute in which something about it changed — a crash or a killed session loses little.
 
 **Settings:**
-- **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.json` (or `$XDG_CONFIG_HOME/lighted/settings.json`, or the path in `$LIGHTED_SETTINGS`) with every setting in it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. `null` means the default.
+- **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.toml` (or `$XDG_CONFIG_HOME/lighted/settings.toml`, or the path in `$LIGHTED_SETTINGS`), a [TOML](https://toml.io) file with every setting in it, each with a comment saying what it does. Settings it does not have yet are added (with their defaults) when you open it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. While you edit it, what is wrong is marked where it is, like a language server's diagnostics (hover, the status bar, the Problems list, F8): a value of the wrong kind or out of range, a theme or font that is not there, TOML that does not parse (errors), a setting lighted does not know, with the one you may have meant (a warning). A setting commented out (`# theme = "one dark"`) or left out has its default.
   - `theme` — a Zed theme: part of its file name (`"zedokai"`) or the path of a theme file. Default: the first installed one, else the built-in colors.
   - `font_family` — the font of documents and the terminal, by the name of an installed font (`"JetBrains Mono"`). Default: Fira Code, which comes with the app.
   - `font_ligatures` — set text with the font's ligatures (`->` as an arrow, `!=` as one sign), default `false`.
   - `font_size` — 8 to 40, default 16.
   - `indent_width` — spaces per indentation level, 1 to 16, default 4 (documents indented with tabs keep their tabs).
   - `word_wrap` — `true` or `false`.
-  - `zoom` — 0.5 to 3.
+  - `zoom` — in percent, 50 to 300, default 100 (zooming in the app writes it).
   - `hover_delay_ms` — how long the mouse rests on a name before the hover popup appears, default 500.
   - `terminal_shell` — the program the terminal runs. Default: your login shell.
   - `terminal_font_family` — the terminal's font, by name (`"FiraCode Nerd Font Mono"`, for a prompt's symbols). Default: the documents' font.
@@ -146,7 +146,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
   - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts.
-- Zooming and toggling word wrap write their setting to the file, so they are remembered. When the app writes the file, its entries end up in alphabetical order.
+- Zooming and toggling word wrap write their setting to the file, so they are remembered. Only the value changes: your comments and the order of the file stay as they are.
+- Before 0.7.6 the file was `settings.json`. At the first start of a newer lighted, its settings move to `settings.toml` (each with its comment), and the old file is kept as `settings.json.old`.
 
 **Multiple cursors:**
 - **Alt+click** adds a cursor. **Alt+Shift+↑/↓** adds one on the line above or below. **Ctrl+D** selects the word at the cursor, and with every further press the next place it occurs (around the end of the document), each with a cursor of its own.

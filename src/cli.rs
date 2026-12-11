@@ -53,7 +53,7 @@ Options:
   --               what follows are paths, even if they start with `-`
 
 Files (in $XDG_CONFIG_HOME/lighted, or ~/.config/lighted):
-  settings.json, keymap.json, snippets.json, session.json
+  settings.toml, keymap.json, snippets.json, session.json
 
 Environment:
   LIGHTED_SETTINGS, LIGHTED_KEYMAP, LIGHTED_SNIPPETS, LIGHTED_SESSION

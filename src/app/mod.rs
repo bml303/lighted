@@ -101,6 +101,12 @@ pub(crate) struct Application {
     /// What the servers have to say about each file, open or not, by
     /// URI (see `app::problems`). Files with nothing wrong are left out.
     problems: HashMap<String, Vec<lsp::Diagnostic>>,
+    /// The settings file's tabs as last checked (see
+    /// `check_settings_documents`): each one's revision and the URI its
+    /// problems are listed under.
+    settings_checked: HashMap<u64, (u64, String)>,
+    /// Whether a theme of each name asked for in the settings is there.
+    themes_found: HashMap<String, bool>,
     /// Highlighters for the code blocks of Markdown previews, by the file
     /// name standing for their language.
     preview_highlighters: HashMap<String, crate::highlight::Highlighter>,
@@ -267,6 +273,8 @@ impl Application {
             lsp_server: None,
             lsp_uri: None,
             problems: HashMap::new(),
+            settings_checked: HashMap::new(),
+            themes_found: HashMap::new(),
             completion_pending: None,
             hover_pending: None,
             definition_pending: None,
@@ -378,6 +386,8 @@ impl winit::application::ApplicationHandler for Application {
         let (size, maximized) = session::stored_window();
         self.session_window = size;
         let (width, height) = size.unwrap_or((900, 620));
+        // (A settings.json of before 0.7.6 becomes settings.toml first.)
+        let migrated = settings::migrate_json_settings();
         let custom_title_bar = settings::stored_settings().custom_title_bar;
         let attributes = Window::default_attributes()
             .with_inner_size(LogicalSize::new(width as f64, height as f64))
@@ -427,6 +437,9 @@ impl winit::application::ApplicationHandler for Application {
         // The user's settings, and zoom and word wrap as they were last
         // time.
         self.load_settings(false);
+        if let Some(migrated) = migrated {
+            self.notify(migrated);
+        }
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }
@@ -488,6 +501,8 @@ impl winit::application::ApplicationHandler for Application {
         }
         // The terminal panel may have changed size.
         self.sync_terminal_size();
+        // The settings file may have been opened or edited.
+        self.check_settings_documents();
         // A previewed document may have been edited, and so may a file a
         // change is proposed for.
         self.sync_previews();
