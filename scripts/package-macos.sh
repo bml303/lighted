@@ -13,6 +13,9 @@
 #                        an Apple ID, its team and an app-specific
 #                        password: the app is notarized and the ticket
 #                        stapled to it, so it opens without a warning.
+#   NOTARY_PROFILE       instead of those three, on your own Mac: a profile
+#                        stored with `xcrun notarytool store-credentials`,
+#                        so the password stays in the keychain.
 # Without them the app is signed ad hoc: it runs, but a downloaded copy
 # has to be let through Gatekeeper once (see the README).
 set -eu
@@ -42,12 +45,18 @@ else
 fi
 codesign --verify --strict --verbose=2 "$app"
 
-if [ -n "${NOTARY_APPLE_ID:-}" ]; then
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+    set -- --keychain-profile "$NOTARY_PROFILE"
+elif [ -n "${NOTARY_APPLE_ID:-}" ]; then
+    set -- --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" \
+        --password "$NOTARY_PASSWORD"
+else
+    set --
+fi
+if [ $# -gt 0 ]; then
     # (Apple takes a zip of the app, and gives back a ticket for the app.)
     ditto -c -k --keepParent "$app" "$stage/notarize.zip"
-    xcrun notarytool submit "$stage/notarize.zip" \
-        --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" \
-        --password "$NOTARY_PASSWORD" --wait
+    xcrun notarytool submit "$stage/notarize.zip" "$@" --wait
     rm "$stage/notarize.zip"
     xcrun stapler staple "$app"
     spctl --assess --type execute --verbose "$app"

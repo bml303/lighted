@@ -63,7 +63,7 @@ shasum -a 256 -c lighted-*-arm64-macos.zip.sha256
 ditto -x -k lighted-*-arm64-macos.zip /Applications
 ```
 
-An app that is not notarized by Apple is stopped the first time it is opened ("cannot be verified"). Until lighted's releases are signed with a Developer ID, let it through once: open it, then in System Settings → Privacy & Security choose *Open Anyway*, or take the download mark off it with `xattr -dr com.apple.quarantine /Applications/lighted.app`. Started from the Dock or the Finder, lighted takes the `PATH` from your login shell, so it finds the language servers a terminal would.
+The app is signed with a Developer ID and notarized by Apple (from 0.8.2), so it opens without a warning. A zip you build yourself is signed ad hoc and is not stopped either, since it was not downloaded. Started from the Dock or the Finder, lighted takes the `PATH` from your login shell, so it finds the language servers a terminal would.
 
 To start it from a terminal as well (`lighted .`), link the program inside the app to a folder on the `PATH`:
 
@@ -78,6 +78,8 @@ To build the app yourself: `cargo build --release && scripts/package-macos.sh` w
 The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:
 - `MACOS_CERTIFICATE` — the *Developer ID Application* certificate with its private key, exported from Keychain Access as a `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MACOS_CERTIFICATE_PASSWORD`, the password it was exported with;
 - `NOTARY_APPLE_ID` (the Apple ID's email), `NOTARY_TEAM_ID` (the team's ten-character ID, on developer.apple.com under Membership) and `NOTARY_PASSWORD` (an app-specific password, made at account.apple.com).
+
+To sign and notarize on your own Mac instead, store the password in the keychain once (`xcrun notarytool store-credentials lighted-notary --apple-id … --team-id …`) and run `MACOS_SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=lighted-notary scripts/package-macos.sh`.
 
 The app's icon, `assets/macos/lighted.icns`, is made from the SVG icon by `scripts/macos-icon.sh` (with `rsvg-convert`, from Homebrew's `librsvg`); run it again when the SVG changes.
 
