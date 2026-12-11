@@ -11,6 +11,7 @@ use crate::view::layout::{
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
+use crate::view::titlebar::{BUTTON_WIDTH, WindowButton};
 
 /// Turn a text area laid out in logical pixels into physical ones: its
 /// position, its clip rectangle and the size its glyphs are drawn at.
@@ -301,10 +302,53 @@ impl WindowState {
         }
 
         // The version, at the menu bar's right end (unless the window is
-        // too narrow for it beside the menus).
+        // too narrow for it beside the menus). With lighted's own title
+        // bar, the window's buttons come after it and the window's title
+        // is in the middle; when there is no room for both, the title is
+        // kept.
         let (version_left, version_top) = self.version_origin();
         let menus_end = self.menu_hit_rects.last().map_or(0.0, |r| r.x + r.w);
-        if version_left > menus_end + PADDING {
+        let mut show_version = version_left > menus_end + PADDING;
+        if let Some(bar) = &self.title_bar {
+            let title = match self.title_left(version_left).filter(|_| show_version) {
+                Some(left) => Some(left),
+                None => {
+                    show_version = false;
+                    self.title_left(self.title_bar_end())
+                }
+            };
+            if let Some(left) = title {
+                areas.push(TextArea {
+                    buffer: &bar.title.buffer,
+                    left,
+                    top: version_top,
+                    scale: 1.0,
+                    bounds,
+                    default_color: rgb(self.theme.hint),
+                    custom_glyphs: &[],
+                });
+            }
+            for (button, left) in self.window_buttons() {
+                if button != WindowButton::Close {
+                    continue;
+                }
+                let hovered = bar.hover == Some(WindowButton::Close);
+                areas.push(TextArea {
+                    buffer: &bar.close.buffer,
+                    left: left + (BUTTON_WIDTH - bar.close.width) / 2.0,
+                    top: (MENU_BAR_HEIGHT - bar.close.buffer.metrics().line_height) / 2.0,
+                    scale: 1.0,
+                    bounds,
+                    default_color: if hovered {
+                        glyphon::Color::rgb(255, 255, 255)
+                    } else {
+                        fg
+                    },
+                    custom_glyphs: &[],
+                });
+            }
+        }
+        if show_version {
             areas.push(TextArea {
                 buffer: &self.bar_labels.version.buffer,
                 left: version_left,
@@ -400,6 +444,30 @@ impl WindowState {
         // Menu bar background + bottom separator; highlight the open title.
         push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
         push_rect(&mut vertices, 0.0, MENU_BAR_HEIGHT - 1.0, w, 1.0, separator);
+        // The window's buttons in lighted's own title bar: the one under
+        // the mouse highlighted (close in red, as desktops have it).
+        if let Some(bar) = &self.title_bar {
+            for (button, left) in self.window_buttons() {
+                if bar.hover == Some(button) {
+                    let color = if button == WindowButton::Close {
+                        [0.77, 0.17, 0.11, 1.0]
+                    } else {
+                        tab_active
+                    };
+                    push_rect(
+                        &mut vertices,
+                        left,
+                        0.0,
+                        BUTTON_WIDTH,
+                        MENU_BAR_HEIGHT - 1.0,
+                        color,
+                    );
+                }
+                for (x, y, w, h) in self.window_button_icon(button, left) {
+                    push_rect(&mut vertices, x, y, w, h, rgba(self.theme.foreground));
+                }
+            }
+        }
         // A hovered title gets a fainter highlight than the open one.
         if let Some(hi) = self.menu_hover.0
             && self.open_menu != Some(hi)
@@ -799,6 +867,16 @@ impl WindowState {
             push_rect(&mut vertices, bx, by + bh - 1.0, bw, 1.0, separator);
             push_rect(&mut vertices, bx, by, 1.0, bh, separator);
             push_rect(&mut vertices, bx + bw - 1.0, by, 1.0, bh, separator);
+        }
+
+        // Without the system's title bar there is no frame either: a thin
+        // border sets the window off from what is behind it.
+        if self.title_bar.is_some() && !self.window.is_maximized() {
+            let h = self.height();
+            push_rect(&mut vertices, 0.0, 0.0, w, 1.0, separator);
+            push_rect(&mut vertices, 0.0, h - 1.0, w, 1.0, separator);
+            push_rect(&mut vertices, 0.0, 0.0, 1.0, h, separator);
+            push_rect(&mut vertices, w - 1.0, 0.0, 1.0, h, separator);
         }
 
         // Upload this frame's geometry + viewport uniforms.

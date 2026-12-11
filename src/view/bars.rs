@@ -1,7 +1,7 @@
-//! The small things at the ends of the bars: the version at the right end
-//! of the menu bar, and the buttons in the status bar that show and hide
-//! the file tree and the source-control list (at its left end) and the
-//! terminal (at its right end).
+//! The small things at the ends of the bars: the version ("v" and the
+//! number) at the right end of the menu bar, and the buttons in the
+//! status bar that show and hide the file tree and the source-control
+//! list (at its left end) and the terminal (at its right end).
 
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
@@ -48,7 +48,7 @@ pub(crate) struct Label {
 }
 
 impl Label {
-    fn new(font_system: &mut FontSystem, metrics: Metrics, text: &str) -> Label {
+    pub(crate) fn new(font_system: &mut FontSystem, metrics: Metrics, text: &str) -> Label {
         let mut buffer = Buffer::new(font_system, metrics);
         buffer.set_size(None, None);
         buffer.set_text(
@@ -77,7 +77,7 @@ impl BarLabels {
         let version = Label::new(
             font_system,
             Metrics::new(MENU_FONT, MENU_FONT * 1.5),
-            concat!("lighted ", env!("CARGO_PKG_VERSION")),
+            concat!("v", env!("CARGO_PKG_VERSION")),
         );
         let status = Metrics::new(13.0, STATUS_BAR_HEIGHT - 4.0);
         let buttons = BarButton::ALL.map(|b| Label::new(font_system, status, b.symbol()));
@@ -86,10 +86,11 @@ impl BarLabels {
 }
 
 impl WindowState {
-    /// Where the version goes in the menu bar: its left and top.
+    /// Where the version goes in the menu bar: its left and top. (With
+    /// lighted's own title bar, before the window's buttons.)
     pub(crate) fn version_origin(&self) -> (f32, f32) {
         (
-            self.width() - PADDING - self.bar_labels.version.width,
+            self.title_bar_end() - PADDING - self.bar_labels.version.width,
             (MENU_BAR_HEIGHT - MENU_FONT * 1.5) / 2.0,
         )
     }

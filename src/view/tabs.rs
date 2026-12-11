@@ -41,9 +41,10 @@ impl WindowState {
     }
 
     /// Update the OS window title for the active editor.
-    pub(crate) fn update_title(&self, editor: &Editor) {
+    pub(crate) fn update_title(&mut self, editor: &Editor) {
         let dot = if editor.dirty { " ●" } else { "" };
-        self.window
-            .set_title(&format!("lighted — {}{}", editor.title(), dot));
+        let title = format!("lighted — {}{}", editor.title(), dot);
+        self.window.set_title(&title);
+        self.set_title_bar_text(&title);
     }
 }

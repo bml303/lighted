@@ -378,13 +378,16 @@ impl winit::application::ApplicationHandler for Application {
         let (size, maximized) = session::stored_window();
         self.session_window = size;
         let (width, height) = size.unwrap_or((900, 620));
+        let custom_title_bar = settings::stored_settings().custom_title_bar;
         let attributes = Window::default_attributes()
             .with_inner_size(LogicalSize::new(width as f64, height as f64))
             .with_maximized(maximized)
             // Below this the chrome (menu, tabs, sidebar, status bar) leaves
             // no usable document area.
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
-            .with_title(title);
+            // With a title bar of lighted's own, none of the system's.
+            .with_decorations(!custom_title_bar)
+            .with_title(&title);
         // (So that the desktop knows whose window this is: its launcher
         // and its icon go by this name.)
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -412,6 +415,10 @@ impl winit::application::ApplicationHandler for Application {
                 return;
             }
         };
+        if custom_title_bar {
+            state.use_title_bar();
+            state.set_title_bar_text(&title);
+        }
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
@@ -536,8 +543,10 @@ impl winit::application::ApplicationHandler for Application {
                     .is_some_and(|s| s.scrollbar_drag.is_some());
                 if let Some(state) = self.window_state.as_mut() {
                     state.last_mouse = Some((x, y));
-                    // Menu hover highlight (and switching between open menus).
-                    if state.update_menu_hover(x, y) {
+                    // Menu hover highlight (and switching between open
+                    // menus), and the window button under the mouse.
+                    let window_button = state.update_window_button_hover(x, y);
+                    if state.update_menu_hover(x, y) || window_button {
                         state.window.request_redraw();
                     }
                     // In the palette, the row under the mouse is selected.
@@ -555,7 +564,12 @@ impl winit::application::ApplicationHandler for Application {
                     }
                     let on_edge = state.sidebar_resizing || state.on_sidebar_edge(x, y);
                     let on_terminal_edge = state.terminal.resizing || state.on_terminal_edge(x, y);
-                    state.window.set_cursor(if on_edge {
+                    let resize = (!state.sidebar_resizing && !state.terminal.resizing)
+                        .then(|| state.resize_edge(x, y))
+                        .flatten();
+                    state.window.set_cursor(if let Some(direction) = resize {
+                        crate::view::titlebar::resize_cursor(direction)
+                    } else if on_edge {
                         winit::window::CursorIcon::ColResize
                     } else if on_terminal_edge {
                         winit::window::CursorIcon::RowResize
@@ -581,7 +595,8 @@ impl winit::application::ApplicationHandler for Application {
             WindowEvent::CursorLeft { .. } => {
                 self.close_hover();
                 if let Some(state) = self.window_state.as_mut()
-                    && state.update_menu_hover(-1.0, -1.0)
+                    && (state.update_menu_hover(-1.0, -1.0)
+                        | state.update_window_button_hover(-1.0, -1.0))
                 {
                     state.window.request_redraw();
                 }
@@ -597,9 +612,12 @@ impl winit::application::ApplicationHandler for Application {
                     && let Some(state) = self.window_state.as_mut()
                     && let Some((x, y)) = state.last_mouse
                 {
-                    // The scrollbar column owns its presses: thumb drag or
-                    // track jump instead of an editor click.
-                    if state.scrollbar_press(x, y, &self.editors) {
+                    // With lighted's own title bar, the window's edges
+                    // resize it. The scrollbar column owns its presses:
+                    // thumb drag or track jump instead of an editor click.
+                    if let Some(direction) = state.resize_edge(x, y) {
+                        let _ = state.window.drag_resize_window(direction);
+                    } else if state.scrollbar_press(x, y, &self.editors) {
                         state.window.request_redraw();
                     } else {
                         // winit 0.30 doesn't report click counts, so we track
@@ -620,6 +638,23 @@ impl winit::application::ApplicationHandler for Application {
                         let clicks = state.last_click_count;
                         self.on_click(x, y, clicks);
                     }
+                }
+                // A right click on lighted's own title bar opens the
+                // system's window menu.
+                if button == MouseButton::Right
+                    && button_state == ElementState::Pressed
+                    && let Some(state) = self.window_state.as_ref()
+                    && let Some((x, y)) = state.last_mouse
+                    && state.open_menu.is_none()
+                    && state.on_title_bar(x, y)
+                {
+                    let scale = state.ui_scale as f64;
+                    state
+                        .window
+                        .show_window_menu(winit::dpi::PhysicalPosition::new(
+                            x as f64 * scale,
+                            y as f64 * scale,
+                        ));
                 }
                 // Releasing the left button ends a scrollbar drag.
                 if button == MouseButton::Left

@@ -10,6 +10,7 @@ use crate::editor::{Editor, PADDING};
 use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::menu::MENUS;
 use crate::view::search::FindJump;
+use crate::view::titlebar::WindowButton;
 
 impl Application {
     pub(crate) fn on_key(&mut self, key_event: KeyEvent) {
@@ -207,6 +208,19 @@ impl Application {
         self.signature_after_key(key_code, typed.as_deref());
     }
 
+    /// A press on one of the window's buttons in lighted's own title bar.
+    fn press_window_button(&mut self, button: WindowButton) {
+        let Some(state) = self.window_state.as_ref() else {
+            return;
+        };
+        match button {
+            WindowButton::Minimize => state.window.set_minimized(true),
+            WindowButton::Maximize => state.window.set_maximized(!state.window.is_maximized()),
+            // The same guard as File > Quit.
+            WindowButton::Close => self.request_quit(),
+        }
+    }
+
     pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
         // A click answers the unsaved-changes prompt with "cancel" and
         // dismisses any status-bar notice, then acts as a normal click.
@@ -257,7 +271,29 @@ impl Application {
 
         // 1. Menu bar? Open (or toggle) the clicked title's dropdown.
         if my <= MENU_BAR_HEIGHT {
+            // With lighted's own title bar, the window's buttons are in it…
+            let button = self
+                .window_state
+                .as_ref()
+                .and_then(|s| s.window_button_at(mx, my));
+            if let Some(button) = button {
+                if let Some(s) = self.window_state.as_mut() {
+                    s.open_menu_at(None);
+                }
+                self.press_window_button(button);
+                return;
+            }
             if let Some(state) = self.window_state.as_mut() {
+                // …and its empty part moves the window, or maximizes it
+                // with a double click (unless the press closes a menu).
+                if state.open_menu.is_none() && state.on_title_bar(mx, my) {
+                    if clicks == 2 {
+                        state.window.set_maximized(!state.window.is_maximized());
+                    } else {
+                        let _ = state.window.drag_window();
+                    }
+                    return;
+                }
                 let idx = state
                     .menu_hit_rects
                     .iter()

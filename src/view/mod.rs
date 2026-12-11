@@ -24,6 +24,7 @@ pub(crate) mod sticky;
 pub(crate) mod style;
 mod tabs;
 pub(crate) mod terminal;
+pub(crate) mod titlebar;
 pub(crate) mod zoom;
 
 use std::sync::Arc;
@@ -119,6 +120,9 @@ pub(crate) struct WindowState {
     /// The version in the menu bar and the status bar's buttons (see
     /// `view::bars`).
     pub(crate) bar_labels: bars::BarLabels,
+    /// lighted's own title bar, when the window has no system one (see
+    /// `view::titlebar`).
+    pub(crate) title_bar: Option<titlebar::TitleBar>,
     /// What the status bar says while a review tab is active (see
     /// `app::review`).
     pub(crate) review_status: Option<String>,
@@ -428,6 +432,7 @@ impl WindowState {
             branch_buffer,
             branch_width: 0.0,
             bar_labels,
+            title_bar: None,
             review_status: None,
             question_status: None,
             git_dir: None,
