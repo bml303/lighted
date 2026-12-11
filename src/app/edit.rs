@@ -162,8 +162,10 @@ impl Application {
         }
     }
 
-    /// Ctrl+Backspace: delete the word left of the cursor (VSCode binding).
-    pub(crate) fn delete_word_left(&mut self) {
+    /// Delete from each cursor back to where `motion` takes it: the word
+    /// left of it (Ctrl+Backspace, Option+Backspace on a Mac), or the line's
+    /// start (Cmd+Backspace).
+    pub(crate) fn delete_left_to(&mut self, motion: glyphon::cosmic_text::Motion) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -176,7 +178,7 @@ impl Application {
                 &mut state.font_system,
                 editor.cursor,
                 None,
-                glyphon::cosmic_text::Motion::LeftWord,
+                motion,
             );
             if let Some((new_cursor, _)) = found {
                 editor.delete_between(new_cursor, editor.cursor);

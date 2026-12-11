@@ -2,6 +2,7 @@
 //! from one to the next, taking one back, and asking who last touched a
 //! line.
 
+use crate::command::Command;
 use std::path::{Path, PathBuf};
 
 use crate::app::Application;
@@ -129,7 +130,10 @@ impl Application {
         editor.clear_extras();
         editor.apply_edits(&[edit]);
         self.sync_active_after_edit();
-        self.notify("Change taken back (not saved yet; Ctrl+Z brings it back)".to_string());
+        let undo = self.keymap.key_name(Command::Undo);
+        self.notify(format!(
+            "Change taken back (not saved yet; {undo} brings it back)"
+        ));
     }
 
     /// Say who last changed the cursor's line, when, and in which commit.

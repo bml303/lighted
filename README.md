@@ -102,6 +102,15 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Click a sidebar entry** to open a file, or to open/close a directory in the tree
 - **Scroll the mouse wheel** over the document to scroll it
 
+**On a Mac**, the keys below are the Mac's: **Cmd** wherever they say Ctrl (Cmd+S, Cmd+C, Cmd+P, Cmd+Shift+P …), and **Option** wherever they say Alt. The exceptions, where a Mac (or VS Code on a Mac) has its own key, or the system has the Cmd key:
+- **Option+← / →** move by word, **Cmd+← / →** to the line's start and end, **Cmd+↑ / ↓** to the document's; with **Shift** they select. **Option+Backspace** deletes the word before the cursor, **Cmd+Backspace** everything before it on the line.
+- **Cmd+G / Cmd+Shift+G** — next / previous match; **Cmd+Option+F** — replace
+- **Cmd+Option+→ / ←** (or **Ctrl+Tab**) — next / previous tab; **Ctrl+Cmd+→ / ←** — next / previous pane, with **Shift** move the tab there; **Cmd+Option+↑ / ↓** — add a cursor above or below
+- These keep **Ctrl**: **Ctrl+Space** (completion; Cmd+Space is Spotlight), **Ctrl+\`** (terminal), **Ctrl+Shift+G** (source control), **Ctrl+-** (go back). **Cmd+click** goes to a definition.
+- **Option** shortcuts (Option+S, Option+A, Option+R, Option+↑ …) go by the key, whatever character the layout puts on Option with it; any other Option combination types its character, as everywhere on a Mac.
+- In the terminal, **Cmd+C / Cmd+V** copy and paste, other Cmd keys are the editor's, and **Ctrl** keys go to the shell (Ctrl+C, Ctrl+R). Option types its characters there too; with the arrow keys and Backspace it is Alt.
+- Menus show the keys the Mac way: ⌘ Cmd, ⌥ Option, ⇧ Shift, ⌃ Ctrl.
+
 **Editing shortcuts:**
 - **Ctrl+C / Ctrl+X / Ctrl+V** — copy / cut / paste (system clipboard)
 - **Ctrl+Z**, **Ctrl+Shift+Z / Ctrl+Y** — undo, redo
@@ -204,8 +213,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
     "ctrl-q": null
   }
   ```
-- Keys are modifiers (`ctrl`, `shift`, `alt`) and a key joined by `-`: a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
+- Keys are modifiers (`ctrl`, `shift`, `alt`, `cmd`) and a key joined by `-`: `cmd` is Cmd on a Mac and the Super key elsewhere, `alt` is Option on a Mac (`option` and `super` are accepted too); a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
+- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Sticky scroll:**

@@ -376,7 +376,7 @@ impl WindowState {
         // Everything above is laid out in logical pixels; the zoom factor
         // turns that into the physical pixels glyphon works in.
         for area in &mut areas {
-            zoom_area(area, self.ui_scale);
+            zoom_area(area, self.scale());
         }
 
         // Shape + rasterize any dirty glyphs into the atlas.
@@ -957,7 +957,7 @@ impl WindowState {
                 default_color: fg,
                 custom_glyphs: &[],
             }];
-            zoom_area(&mut overlay_areas[0], self.ui_scale);
+            zoom_area(&mut overlay_areas[0], self.scale());
             self.overlay_renderer
                 .prepare(
                     &self.device,

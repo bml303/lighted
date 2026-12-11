@@ -94,7 +94,7 @@ fn main() {
     // extensions dir (or $LIGHTED_THEME), falling back to the built-in palette.
     let theme = Theme::load();
 
-    let event_loop = match EventLoop::new() {
+    let event_loop = match event_loop() {
         Ok(event_loop) => event_loop,
         Err(err) => {
             eprintln!(
@@ -123,4 +123,14 @@ fn main() {
     if app.failed() {
         std::process::exit(1);
     }
+}
+
+/// The event loop. On a Mac without winit's own menu: its Quit (Cmd+Q)
+/// would end lighted at once, past the question about unsaved changes,
+/// and its shortcuts would take keys before the keymap sees them.
+fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    let mut builder = EventLoop::with_user_event();
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut builder, false);
+    builder.build()
 }

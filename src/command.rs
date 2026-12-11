@@ -6,7 +6,9 @@
 //!
 //! A `Chord` is a key press with modifiers ("ctrl-shift-s"); a `Keymap`
 //! maps chords to commands. The defaults live in `DEFAULT_BINDINGS` as
-//! plain strings — the same form a user keymap file would use.
+//! plain strings — the same form a user keymap file would use. On a Mac,
+//! `MAC_BINDINGS` changes them to the Mac's ways: Cmd where Linux has
+//! Ctrl, and the Mac's motions.
 //!
 //! Only shortcuts are bound here. Plain typing, cursor movement, Enter,
 //! Backspace and Tab depend on what has focus (document, find bar, file
@@ -71,6 +73,9 @@ pub(crate) enum Command {
     ZoomOut,
     ZoomReset,
     DeleteWordLeft,
+    DeleteToLineStart,
+    LineStart,
+    LineEnd,
     WordLeft,
     WordRight,
     DocumentStart,
@@ -162,6 +167,9 @@ impl Command {
         Command::ZoomOut,
         Command::ZoomReset,
         Command::DeleteWordLeft,
+        Command::DeleteToLineStart,
+        Command::LineStart,
+        Command::LineEnd,
         Command::WordLeft,
         Command::WordRight,
         Command::DocumentStart,
@@ -272,6 +280,9 @@ impl Command {
             Command::ZoomOut => "Zoom Out",
             Command::ZoomReset => "Reset Zoom",
             Command::DeleteWordLeft => "Delete Word Left",
+            Command::DeleteToLineStart => "Delete to Line Start",
+            Command::LineStart => "Go to Line Start",
+            Command::LineEnd => "Go to Line End",
             Command::WordLeft => "Word Left",
             Command::WordRight => "Word Right",
             Command::DocumentStart => "Go to Document Start",
@@ -305,6 +316,20 @@ impl Command {
             Command::AnswerAgent => "Answer the Agent's Question",
             Command::SendToAgent => "Send Selection to Agent…",
         }
+    }
+
+    /// A cursor motion: held with Shift (unless that is bound to something
+    /// else), it extends the selection instead.
+    pub(crate) fn is_motion(self) -> bool {
+        matches!(
+            self,
+            Command::WordLeft
+                | Command::WordRight
+                | Command::LineStart
+                | Command::LineEnd
+                | Command::DocumentStart
+                | Command::DocumentEnd
+        )
     }
 }
 
@@ -344,13 +369,35 @@ pub(crate) enum ChordKey {
     Code(KeyCode),
 }
 
-/// A key press with its modifiers.
+/// A key press with its modifiers. `alt` is Option on a Mac; `cmd` is
+/// Command there, and the Super (Windows) key elsewhere.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Chord {
     pub(crate) ctrl: bool,
     pub(crate) shift: bool,
     pub(crate) alt: bool,
+    pub(crate) cmd: bool,
     pub(crate) key: ChordKey,
+}
+
+/// The modifiers held with a key.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Mods {
+    pub(crate) ctrl: bool,
+    pub(crate) shift: bool,
+    pub(crate) alt: bool,
+    pub(crate) cmd: bool,
+}
+
+impl Mods {
+    pub(crate) fn from_state(state: winit::keyboard::ModifiersState) -> Mods {
+        Mods {
+            ctrl: state.control_key(),
+            shift: state.shift_key(),
+            alt: state.alt_key(),
+            cmd: state.super_key(),
+        }
+    }
 }
 
 /// Named (non-character) keys: the name used in binding strings, the name
@@ -386,7 +433,8 @@ const NAMED_KEYS: &[(&str, &str, KeyCode)] = &[
 
 impl Chord {
     /// Parse a binding string: modifiers and a key joined by `-`, e.g.
-    /// `"ctrl-shift-s"`, `"alt-up"`, `"f3"`. Case-insensitive. Returns
+    /// `"ctrl-shift-s"`, `"alt-up"`, `"cmd-s"`, `"f3"`. Case-insensitive.
+    /// (`option` is `alt`; `super` is `cmd`.) Returns
     /// `None` for anything it doesn't understand.
     pub(crate) fn parse(text: &str) -> Option<Chord> {
         let lower = text.trim().to_lowercase();
@@ -404,13 +452,15 @@ impl Chord {
             ctrl: false,
             shift: false,
             alt: false,
+            cmd: false,
             key: ChordKey::Char(' '),
         };
         for modifier in parts {
             match modifier {
                 "ctrl" | "control" => chord.ctrl = true,
                 "shift" => chord.shift = true,
-                "alt" => chord.alt = true,
+                "alt" | "option" | "opt" => chord.alt = true,
+                "cmd" | "command" | "super" => chord.cmd = true,
                 _ => return None,
             }
         }
@@ -426,15 +476,22 @@ impl Chord {
         Some(chord)
     }
 
+    /// The chord for a key event, given the modifiers held. On a Mac,
+    /// Option changes the character a key types (Option+S is ß), so with
+    /// Option held the key is the one without it: Option+S is `alt-s`.
+    pub(crate) fn from_event(event: &winit::event::KeyEvent, mods: Mods) -> Option<Chord> {
+        #[cfg(target_os = "macos")]
+        if mods.alt {
+            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+            let plain = event.key_without_modifiers();
+            return Chord::from_key(&plain, event.physical_key, mods);
+        }
+        Chord::from_key(&event.logical_key, event.physical_key, mods)
+    }
+
     /// The chord for a key press, given the modifier state. Returns `None`
     /// for keys that can't be part of a binding (e.g. a bare modifier).
-    pub(crate) fn from_key(
-        logical: &Key,
-        physical: PhysicalKey,
-        ctrl: bool,
-        shift: bool,
-        alt: bool,
-    ) -> Option<Chord> {
+    pub(crate) fn from_key(logical: &Key, physical: PhysicalKey, mods: Mods) -> Option<Chord> {
         let PhysicalKey::Code(code) = physical else {
             return None;
         };
@@ -448,21 +505,47 @@ impl Chord {
             return None;
         };
         Some(Chord {
-            ctrl,
-            shift,
-            alt,
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+            alt: mods.alt,
+            cmd: mods.cmd,
             key,
         })
     }
 
-    /// How the chord is shown to the user: `Ctrl+Shift+S`.
+    /// The same chord without Shift.
+    pub(crate) fn without_shift(self) -> Chord {
+        Chord {
+            shift: false,
+            ..self
+        }
+    }
+
+    /// How the chord is shown to the user: `Ctrl+Shift+S`, on a Mac `⇧⌘S`.
     pub(crate) fn label(&self) -> String {
+        self.label_for(cfg!(target_os = "macos"))
+    }
+
+    /// The label as a Mac (`mac`) or another system shows it.
+    fn label_for(&self, mac: bool) -> String {
         let mut out = String::new();
-        for (held, name) in [
-            (self.ctrl, "Ctrl+"),
-            (self.alt, "Alt+"),
-            (self.shift, "Shift+"),
-        ] {
+        // (Each system's own order.)
+        let modifiers = if mac {
+            [
+                (self.ctrl, "⌃"),
+                (self.alt, "⌥"),
+                (self.shift, "⇧"),
+                (self.cmd, "⌘"),
+            ]
+        } else {
+            [
+                (self.cmd, "Super+"),
+                (self.ctrl, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (self.shift, "Shift+"),
+            ]
+        };
+        for (held, name) in modifiers {
             if held {
                 out.push_str(name);
             }
@@ -470,12 +553,35 @@ impl Chord {
         match self.key {
             ChordKey::Char(c) => out.extend(c.to_uppercase()),
             ChordKey::Code(code) => {
-                out.push_str(NAMED_KEYS.iter().find(|k| k.2 == code).map_or("?", |k| k.1))
+                let named = NAMED_KEYS.iter().find(|k| k.2 == code);
+                let mac_name = MAC_KEY_NAMES.iter().find(|k| k.0 == code);
+                match (mac, mac_name, named) {
+                    (true, Some(name), _) => out.push_str(name.1),
+                    (_, _, Some(name)) => out.push_str(name.1),
+                    _ => out.push('?'),
+                }
             }
         }
         out
     }
 }
+
+/// The names a Mac's menus give keys, where they differ.
+const MAC_KEY_NAMES: &[(KeyCode, &str)] = &[
+    (KeyCode::Enter, "↩"),
+    (KeyCode::Backspace, "⌫"),
+    (KeyCode::Delete, "⌦"),
+    (KeyCode::Escape, "⎋"),
+    (KeyCode::Tab, "⇥"),
+    (KeyCode::ArrowLeft, "←"),
+    (KeyCode::ArrowRight, "→"),
+    (KeyCode::ArrowUp, "↑"),
+    (KeyCode::ArrowDown, "↓"),
+    (KeyCode::PageUp, "⇞"),
+    (KeyCode::PageDown, "⇟"),
+    (KeyCode::Home, "↖"),
+    (KeyCode::End, "↘"),
+];
 
 /// The built-in key bindings (VSCode-compatible where there is an
 /// equivalent). When a command has several bindings, the first one listed
@@ -567,15 +673,84 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("alt-s", Command::SendToAgent),
 ];
 
+/// How a Mac's bindings differ. Every `ctrl-` binding above becomes
+/// `cmd-` there (Ctrl stays free for the terminal and for the Mac's own
+/// uses of it), except for the commands listed here, which get these
+/// bindings instead: where a Mac (or VS Code on a Mac) has another key,
+/// or where Cmd+key is the system's (Cmd+H hides, Cmd+Space is Spotlight,
+/// Ctrl+arrows switch desktops). The first binding is the one menus show.
+pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
+    (Command::NextTab, &["cmd-alt-right", "ctrl-tab"]),
+    (Command::PrevTab, &["cmd-alt-left", "ctrl-shift-tab"]),
+    (Command::Replace, &["cmd-alt-f"]),
+    (Command::FindNext, &["cmd-g", "f3"]),
+    (Command::FindPrev, &["cmd-shift-g", "shift-f3"]),
+    (Command::Complete, &["ctrl-space"]),
+    (Command::SignatureHelp, &["cmd-shift-space"]),
+    (Command::GoBack, &["ctrl--"]),
+    (Command::ToggleTerminal, &["ctrl-`"]),
+    (Command::NewTerminal, &["ctrl-shift-`"]),
+    (Command::ShowChanges, &["ctrl-shift-g"]),
+    (Command::FocusNextPane, &["ctrl-cmd-right"]),
+    (Command::FocusPrevPane, &["ctrl-cmd-left"]),
+    (Command::MoveTabRight, &["ctrl-cmd-shift-right"]),
+    (Command::MoveTabLeft, &["ctrl-cmd-shift-left"]),
+    (Command::AddCursorAbove, &["cmd-alt-up"]),
+    (Command::AddCursorBelow, &["cmd-alt-down"]),
+    (Command::WordLeft, &["alt-left"]),
+    (Command::WordRight, &["alt-right"]),
+    (Command::LineStart, &["cmd-left"]),
+    (Command::LineEnd, &["cmd-right"]),
+    (Command::DocumentStart, &["cmd-up", "cmd-home"]),
+    (Command::DocumentEnd, &["cmd-down", "cmd-end"]),
+    (Command::DeleteWordLeft, &["alt-backspace"]),
+    (Command::DeleteToLineStart, &["cmd-backspace"]),
+];
+
+/// The default bindings for a Mac (`mac`) or another system.
+fn default_bindings(mac: bool) -> Vec<(String, Command)> {
+    if !mac {
+        return DEFAULT_BINDINGS
+            .iter()
+            .map(|(text, command)| (text.to_string(), *command))
+            .collect();
+    }
+    let mut bindings = Vec::new();
+    for (text, command) in DEFAULT_BINDINGS {
+        if MAC_BINDINGS.iter().any(|(c, _)| c == command) {
+            continue;
+        }
+        let text = match text.strip_prefix("ctrl-") {
+            Some(rest) => format!("cmd-{rest}"),
+            None => text.to_string(),
+        };
+        bindings.push((text, *command));
+    }
+    for (command, texts) in MAC_BINDINGS {
+        for text in *texts {
+            bindings.push((text.to_string(), *command));
+        }
+    }
+    bindings
+}
+
 /// Maps chords to commands.
 pub(crate) struct Keymap {
     bindings: Vec<(Chord, Command)>,
 }
 
 impl Keymap {
-    /// The built-in keymap.
+    /// The built-in keymap, as this system has it.
     pub(crate) fn default_keymap() -> Keymap {
-        Keymap::from_bindings(DEFAULT_BINDINGS)
+        Keymap::defaults_for(cfg!(target_os = "macos"))
+    }
+
+    /// The built-in keymap of a Mac (`mac`) or another system.
+    fn defaults_for(mac: bool) -> Keymap {
+        let bindings = default_bindings(mac);
+        let bindings: Vec<(&str, Command)> =
+            bindings.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        Keymap::from_bindings(&bindings)
     }
 
     /// Build a keymap from `(binding string, command)` pairs. Strings that
@@ -642,12 +817,32 @@ impl Keymap {
         problems
     }
 
-    /// The command bound to `chord`, if any.
+    /// The command bound to `chord`, if any. A chord with Shift that is
+    /// not bound itself runs the motion bound without it (which then
+    /// extends the selection): Shift+Option+Left selects a word.
     pub(crate) fn lookup(&self, chord: &Chord) -> Option<Command> {
-        self.bindings
-            .iter()
-            .find(|(c, _)| c == chord)
-            .map(|(_, command)| *command)
+        let find = |chord: &Chord| {
+            self.bindings
+                .iter()
+                .find(|(c, _)| c == chord)
+                .map(|(_, command)| *command)
+        };
+        find(chord).or_else(|| {
+            chord
+                .shift
+                .then(|| find(&chord.without_shift()))
+                .flatten()
+                .filter(|command| command.is_motion())
+        })
+    }
+
+    /// What to press for `command`, for a status line: its key, or (with
+    /// none bound) its title, to find in the command palette.
+    pub(crate) fn key_name(&self, command: Command) -> String {
+        match self.chord_for(command) {
+            Some(chord) => chord.label(),
+            None => format!("“{}”", command.title()),
+        }
     }
 
     /// The (first) chord bound to `command`, for showing next to a menu item.
@@ -668,8 +863,28 @@ mod tests {
             ctrl,
             shift,
             alt,
+            cmd: false,
             key,
         }
+    }
+
+    fn mods(ctrl: bool, shift: bool, alt: bool) -> Mods {
+        Mods {
+            ctrl,
+            shift,
+            alt,
+            cmd: false,
+        }
+    }
+
+    /// The keymap of Linux, whatever this is.
+    fn linux() -> Keymap {
+        Keymap::defaults_for(false)
+    }
+
+    /// The keymap of a Mac, whatever this is.
+    fn mac() -> Keymap {
+        Keymap::defaults_for(true)
     }
 
     #[test]
@@ -744,7 +959,7 @@ mod tests {
 
     #[test]
     fn user_bindings_add_override_and_remove() {
-        let mut keymap = Keymap::default_keymap();
+        let mut keymap = linux();
         let problems = keymap.apply_user_bindings(
             r#"{
                 "ctrl-shift-d": "toggle-sidebar",
@@ -761,13 +976,13 @@ mod tests {
         assert_eq!(press("ctrl-z"), Some(Command::Undo));
         // Menus show the user's binding in preference to the default.
         let shown = keymap.chord_for(Command::ToggleSidebar).unwrap();
-        assert_eq!(shown.label(), "Ctrl+Shift+D");
+        assert_eq!(shown.label_for(false), "Ctrl+Shift+D");
         assert_eq!(keymap.chord_for(Command::Quit), None);
     }
 
     #[test]
     fn bad_user_bindings_are_reported_and_skipped() {
-        let mut keymap = Keymap::default_keymap();
+        let mut keymap = linux();
         let before = keymap.bindings.len();
         let problems = keymap.apply_user_bindings(
             r#"{ "hyper-x": "save", "ctrl-j": "frobnicate", "ctrl-k": 7, "ctrl-l": "save" }"#,
@@ -800,10 +1015,73 @@ mod tests {
             assert!(!seen.contains(&chord), "duplicate binding {text}");
             seen.push(chord);
         }
-        assert_eq!(
-            Keymap::default_keymap().bindings.len(),
-            DEFAULT_BINDINGS.len()
-        );
+        assert_eq!(linux().bindings.len(), DEFAULT_BINDINGS.len());
+        // A Mac's too, and every Mac binding names a command once.
+        let mut seen: Vec<Chord> = Vec::new();
+        for (text, _) in default_bindings(true) {
+            let chord = Chord::parse(&text).unwrap_or_else(|| panic!("bad binding {text}"));
+            assert!(!seen.contains(&chord), "duplicate Mac binding {text}");
+            seen.push(chord);
+        }
+        for (i, (command, _)) in MAC_BINDINGS.iter().enumerate() {
+            assert!(!MAC_BINDINGS[..i].iter().any(|(c, _)| c == command));
+        }
+    }
+
+    #[test]
+    fn a_mac_has_cmd_where_linux_has_ctrl() {
+        let keymap = mac();
+        let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
+        assert_eq!(press("cmd-s"), Some(Command::Save));
+        assert_eq!(press("cmd-shift-p"), Some(Command::ShowPalette));
+        assert_eq!(press("cmd-alt-s"), Some(Command::SaveAll));
+        assert_eq!(press("cmd-q"), Some(Command::Quit));
+        assert_eq!(press("ctrl-s"), None);
+        // Ctrl is the terminal's, and where a Mac has it.
+        assert_eq!(press("ctrl-c"), None);
+        assert_eq!(press("ctrl-space"), Some(Command::Complete));
+        assert_eq!(press("ctrl-`"), Some(Command::ToggleTerminal));
+        assert_eq!(press("ctrl-tab"), Some(Command::NextTab));
+        // The Mac's motions; Shift extends them.
+        assert_eq!(press("alt-left"), Some(Command::WordLeft));
+        assert_eq!(press("alt-shift-right"), Some(Command::WordRight));
+        assert_eq!(press("cmd-left"), Some(Command::LineStart));
+        assert_eq!(press("cmd-shift-right"), Some(Command::LineEnd));
+        assert_eq!(press("cmd-up"), Some(Command::DocumentStart));
+        assert_eq!(press("cmd-backspace"), Some(Command::DeleteToLineStart));
+        assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
+        assert_eq!(press("cmd-g"), Some(Command::FindNext));
+        assert_eq!(press("cmd-shift-g"), Some(Command::FindPrev));
+        assert_eq!(press("cmd-h"), None); // the system's (Hide)
+        // Option keys stay Option keys.
+        assert_eq!(press("alt-s"), Some(Command::SendToAgent));
+        assert_eq!(press("alt-up"), Some(Command::MoveLineUp));
+    }
+
+    #[test]
+    fn shift_extends_only_motions() {
+        let keymap = linux();
+        let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
+        assert_eq!(press("ctrl-shift-left"), Some(Command::WordLeft));
+        assert_eq!(press("ctrl-shift-end"), Some(Command::DocumentEnd));
+        // Not a motion: Ctrl+Shift+B is not Ctrl+B.
+        assert_eq!(press("ctrl-shift-b"), None);
+        // Bound with Shift: that binding.
+        assert_eq!(press("ctrl-shift-s"), Some(Command::SaveAs));
+    }
+
+    #[test]
+    fn cmd_bindings_parse_and_read_as_on_each_system() {
+        let chord = Chord::parse("cmd-shift-s").unwrap();
+        assert!(chord.cmd && chord.shift && !chord.ctrl);
+        assert_eq!(Chord::parse("super-s"), Chord::parse("Cmd-S"));
+        assert_eq!(Chord::parse("option-up"), Chord::parse("alt-up"));
+        assert_eq!(chord.label_for(true), "⇧⌘S");
+        assert_eq!(chord.label_for(false), "Super+Shift+S");
+        let chord = Chord::parse("ctrl-alt-shift-left").unwrap();
+        assert_eq!(chord.label_for(true), "⌃⌥⇧←");
+        assert_eq!(chord.label_for(false), "Ctrl+Alt+Shift+Left");
+        assert_eq!(Chord::parse("f12").unwrap().label_for(true), "F12");
     }
 
     #[test]
@@ -812,21 +1090,17 @@ mod tests {
         let z = Chord::from_key(
             &Key::Character("Z".into()),
             PhysicalKey::Code(KeyCode::KeyY), // e.g. a Swiss layout
-            true,
-            true,
-            false,
+            mods(true, true, false),
         );
         assert_eq!(z, Chord::parse("ctrl-shift-z"));
-        let keymap = Keymap::default_keymap();
+        let keymap = linux();
         assert_eq!(keymap.lookup(&z.unwrap()), Some(Command::Redo));
 
         // Named keys match physically, whatever text they carry.
         let enter = Chord::from_key(
             &Key::Character("\r".into()),
             PhysicalKey::Code(KeyCode::Enter),
-            true,
-            false,
-            false,
+            mods(true, false, false),
         );
         assert_eq!(keymap.lookup(&enter.unwrap()), Some(Command::ReplaceAll));
 
@@ -834,9 +1108,7 @@ mod tests {
         let a = Chord::from_key(
             &Key::Character("a".into()),
             PhysicalKey::Code(KeyCode::KeyA),
-            false,
-            false,
-            false,
+            mods(false, false, false),
         );
         assert_eq!(keymap.lookup(&a.unwrap()), None);
     }
@@ -854,13 +1126,16 @@ mod tests {
         assert_eq!(keymap.chord_for(Command::Quit), None);
 
         assert_eq!(
-            Chord::parse("ctrl-shift-s").unwrap().label(),
+            Chord::parse("ctrl-shift-s").unwrap().label_for(false),
             "Ctrl+Shift+S"
         );
-        assert_eq!(Chord::parse("alt-up").unwrap().label(), "Alt+Up");
-        assert_eq!(Chord::parse("shift-f3").unwrap().label(), "Shift+F3");
+        assert_eq!(Chord::parse("alt-up").unwrap().label_for(false), "Alt+Up");
+        assert_eq!(
+            Chord::parse("shift-f3").unwrap().label_for(false),
+            "Shift+F3"
+        );
         // Redo has two bindings; menus show the first.
-        let redo = Keymap::default_keymap().chord_for(Command::Redo).unwrap();
-        assert_eq!(redo.label(), "Ctrl+Shift+Z");
+        let redo = linux().chord_for(Command::Redo).unwrap();
+        assert_eq!(redo.label_for(false), "Ctrl+Shift+Z");
     }
 }

@@ -118,6 +118,7 @@ impl WindowState {
     /// its key binding (if it has one) in a second, aligned column. The
     /// menu font is monospace, so padding with spaces lines the column up.
     pub(crate) fn set_menu_labels(&mut self, keymap: &Keymap) {
+        self.replace_all_key = keymap.key_name(Command::ReplaceAll);
         self.menu_labels = MENUS
             .iter()
             .map(|menu| {
