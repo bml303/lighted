@@ -338,6 +338,7 @@ impl Application {
 
 /// The name the desktop knows the app by (a Wayland app id, an X11
 /// class): that of its `.desktop` file.
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) const APP_ID: &str = "io.github.bml303.lighted";
 
 impl Application {

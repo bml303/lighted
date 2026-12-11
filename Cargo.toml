@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.7.9"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -16,6 +16,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 # The released 0.12.0 is built for wgpu 30; this is the commit that moved
 # it to wgpu 31. Back to a version number with the next release.
 glyphon = { git = "https://github.com/grovesNL/glyphon.git", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
+libc = "0.2.191"
 notify = "9.0.0"
 pollster = "1.0.3"
 portable-pty = "0.9.0"

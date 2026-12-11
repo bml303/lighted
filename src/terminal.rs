@@ -252,26 +252,11 @@ fn questions(unfinished: &mut Vec<u8>, bytes: &[u8]) -> Vec<Question> {
     found
 }
 
-/// The shell field of the `/etc/passwd` line (the text `passwd`) for the
-/// user with id `uid`.
-fn shell_in_passwd(passwd: &str, uid: u32) -> Option<String> {
-    passwd.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split(':').collect();
-        let matches = fields.get(2)?.parse() == Ok(uid);
-        let shell = fields.get(6)?.trim();
-        (matches && !shell.is_empty()).then(|| shell.to_string())
-    })
-}
-
 /// The user's default shell: the login shell of their account. `$SHELL`
 /// is only a fallback — it is whatever the program that started us had,
 /// which need not be the user's choice.
 fn user_shell() -> String {
-    use std::os::unix::fs::MetadataExt;
-    // Our own process directory belongs to the user we run as.
-    let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    uid.and_then(|uid| shell_in_passwd(&passwd, uid))
+    crate::platform::login_shell()
         .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "/bin/sh".to_string())
 }
@@ -427,16 +412,14 @@ impl Terminal {
     }
 
     /// The name of the program in the foreground: the shell's, or that
-    /// of what it runs (as `/proc` has it).
+    /// of what it runs (as the system has it).
     pub(crate) fn program(&self) -> String {
         let pid = self
             .master
             .process_group_leader()
             .map(|pid| pid as u32)
             .or_else(|| self.child.process_id());
-        pid.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
+        pid.and_then(crate::platform::process_name)
             .unwrap_or_else(|| "terminal".to_string())
     }
 
@@ -891,17 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn the_login_shell_is_read_from_the_account() {
-        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
-                      me:x:1000:1000:Me,,,:/home/me:/usr/bin/fish\n\
-                      svc:x:1001:1001::/var/svc:\n";
-        assert_eq!(
-            shell_in_passwd(passwd, 1000).as_deref(),
-            Some("/usr/bin/fish")
-        );
-        assert_eq!(shell_in_passwd(passwd, 0).as_deref(), Some("/bin/bash"));
-        assert_eq!(shell_in_passwd(passwd, 1001), None); // no shell given
-        assert_eq!(shell_in_passwd(passwd, 42), None);
+    fn the_login_shell_is_a_program() {
         // Whatever it is here, it is a program that exists.
         assert!(Path::new(&user_shell()).exists());
     }

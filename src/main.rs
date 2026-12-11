@@ -46,6 +46,7 @@ mod linediff;
 mod lsp;
 mod markdown;
 mod mcp;
+mod platform;
 mod project;
 mod snippet;
 mod terminal;
@@ -78,6 +79,8 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // (Before any thread is started: it may change the environment.)
+    platform::adopt_login_path();
     let restore_session = folder.is_none() && files.is_empty();
     // The first file is the document the window opens with; the others
     // follow once it is there.
@@ -96,7 +99,12 @@ fn main() {
         Err(err) => {
             eprintln!(
                 "lighted: cannot open a window: {err}\n\
-                 (It needs a graphical session: Wayland or X11.)"
+                 {}",
+                if cfg!(target_os = "macos") {
+                    "(It needs to be started in a logged-in desktop session.)"
+                } else {
+                    "(It needs a graphical session: Wayland or X11.)"
+                }
             );
             std::process::exit(1);
         }
