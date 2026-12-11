@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## Unreleased
+
+- On a Mac, accents typed with a dead key work: ^ then e is ê, ¨ then u is ü, Option+n then n is ñ, in the document, the find bar, the palette and the terminal. lighted lets the Mac's input methods put them together (IME), which also lets input methods for other scripts type. An accent followed by a key it does not combine with gives the accent and then does what the key does (^ then Backspace leaves nothing, ^ then Enter a ^ and a new line).
+
 ## 0.8.2
 
 - macOS, step 3: the menus are in the Mac's menu bar, with the shortcuts that have Cmd. A **lighted** menu in front (About, Settings, Keymap, Services, Hide, Hide Others, Show All, Quit) and a **Window** menu behind (Minimize, Zoom, Full Screen, Bring All to Front). Cmd+H hides lighted and Cmd+M minimizes it again. A shortcut chosen from the menu does what the key does in the window: nothing while lighted asks about unsaved changes, and in the terminal Cmd+C and Cmd+V copy and paste.

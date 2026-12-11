@@ -13,8 +13,16 @@ use crate::view::search::FindJump;
 use crate::view::titlebar::WindowButton;
 
 impl Application {
-    pub(crate) fn on_key(&mut self, key_event: KeyEvent) {
-        if key_event.state != ElementState::Pressed {
+    pub(crate) fn on_key(&mut self, mut key_event: KeyEvent) {
+        if key_event.state == ElementState::Pressed {
+            self.ime_committed = false;
+        } else if std::mem::take(&mut self.ime_committed) && acts(&key_event) {
+            // An accent followed by a key it does not combine with (^ then
+            // Backspace, Enter, an arrow): the Mac commits the accent, then
+            // asks for the key's action, which winit drops after a commit.
+            // Only the key's release arrives, so it stands in for the press.
+            key_event.state = ElementState::Pressed;
+        } else {
             return;
         }
         // A signature popup stays while typing goes on in its call: the
@@ -22,6 +30,77 @@ impl Application {
         // `signature_after_key`). Anything else the key does ends it.
         self.signature_asked = false;
         self.route_key(key_event);
+        if !self.signature_asked
+            && self
+                .window_state
+                .as_ref()
+                .is_some_and(|s| s.signature_open())
+        {
+            self.close_hover();
+        }
+    }
+
+    /// Text the system's input method has finished: an accent with the
+    /// letter typed after it (^ then e is ê), or what an input method for
+    /// Japanese, say, composed. It goes where a typed character would go.
+    /// (The keys that made it never reach `on_key`.)
+    pub(crate) fn ime_commit(&mut self, text: &str) {
+        if text.is_empty() || text.chars().any(char::is_control) {
+            return;
+        }
+        self.ime_committed = true;
+        // The unsaved-changes prompt answers keys, not text.
+        if self.prompt.is_some() {
+            return;
+        }
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        if let Some(palette) = state.palette.as_mut() {
+            palette.query.push_str(text);
+            state.palette_refresh();
+            self.ask_project_symbols();
+            return;
+        }
+        if state.terminal.open && state.terminal.focused {
+            if let Some(terminal) = self.terminal() {
+                let scrolled = terminal.screen().scrollback() > 0;
+                terminal.send(text.as_bytes());
+                if scrolled {
+                    self.refresh_terminal();
+                }
+            }
+            return;
+        }
+        if state.notice.take().is_some() {
+            state.window.request_redraw();
+        }
+        if state.open_menu.is_some() {
+            state.open_menu_at(None);
+        }
+        let signature = state.signature_open();
+        if !signature {
+            self.close_hover();
+        }
+        if self.find_type(text) {
+            return;
+        }
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let doc = state.active_doc();
+        if self.editors[doc].read_only {
+            return;
+        }
+        self.editors[doc].for_each_cursor(|editor| editor.type_text(text));
+        state.sync_text_buffer(&self.editors[doc]);
+        state.rebuild_tabs(&self.editors);
+        state.update_title(&self.editors[doc]);
+        state.window.request_redraw();
+        self.notify_doc_change();
+        self.signature_asked = false;
+        self.completion_after_key(None, Some(text));
+        self.signature_after_key(None, Some(text));
         if !self.signature_asked
             && self
                 .window_state
@@ -194,9 +273,9 @@ impl Application {
         }
         // Then see whether the key calls for completions (the server must
         // know the new text first).
-        self.completion_after_key(key_code, typed.as_deref());
+        self.completion_after_key(Some(key_code), typed.as_deref());
         // And whether it is typed among the arguments of a call.
-        self.signature_after_key(key_code, typed.as_deref());
+        self.signature_after_key(Some(key_code), typed.as_deref());
     }
 
     /// A press on one of the window's buttons in lighted's own title bar.
@@ -769,4 +848,24 @@ pub(crate) fn select_word(editor: &mut Editor, pos: Cursor) {
 
     editor.anchor = Cursor::new(pos.line, start);
     editor.cursor = Cursor::new(pos.line, end);
+}
+
+/// Whether a key does something rather than type: Backspace, Enter, an
+/// arrow and the like, but not Space or a modifier.
+fn acts(key_event: &KeyEvent) -> bool {
+    use winit::keyboard::{Key, NamedKey};
+    match &key_event.logical_key {
+        Key::Named(NamedKey::Space) => false,
+        Key::Named(key) => !matches!(
+            key,
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::CapsLock
+                | NamedKey::Fn
+        ),
+        _ => false,
+    }
 }

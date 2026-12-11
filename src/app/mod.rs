@@ -143,6 +143,9 @@ pub(crate) struct Application {
     hints_pending: HashMap<u64, hints::PendingHints>,
     rename_at: Option<(u64, u64, glyphon::Cursor)>,
     signature_asked: bool,
+    /// The input method has just committed text, and no key was pressed
+    /// since (see `Application::on_key`).
+    ime_committed: bool,
     hover_due: Option<std::time::Instant>,
     places: Vec<(std::path::PathBuf, glyphon::Cursor)>,
     /// Watches the open files' directories for changes by other programs
@@ -297,6 +300,7 @@ impl Application {
             hints_pending: HashMap::new(),
             rename_at: None,
             signature_asked: false,
+            ime_committed: false,
             hover_due: None,
             places: Vec::new(),
             terminals: Vec::new(),
@@ -458,6 +462,12 @@ impl winit::application::ApplicationHandler for Application {
             state.set_title_bar_text(&title);
         }
         state.follow_theme();
+        // On a Mac, accents typed with a dead key (^ then e is ê) are put
+        // together by the system's input methods, which winit only asks
+        // when they are allowed. (On Linux, winit puts them together
+        // itself, and the keys arrive as typed text.)
+        #[cfg(target_os = "macos")]
+        state.window.set_ime_allowed(true);
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
         #[cfg(target_os = "macos")]
@@ -576,6 +586,8 @@ impl winit::application::ApplicationHandler for Application {
             WindowEvent::CloseRequested => self.request_quit(),
 
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
+            // An accent and its letter, or what an input method composed.
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.ime_commit(&text),
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 if let Some(state) = self.window_state.as_mut() {

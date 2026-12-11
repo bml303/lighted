@@ -498,7 +498,7 @@ impl Application {
     /// names) asks for the signature; while it shows, so does every key
     /// but Escape, to follow the cursor from parameter to parameter and
     /// out of the call.
-    pub(crate) fn signature_after_key(&mut self, key_code: KeyCode, typed: Option<&str>) {
+    pub(crate) fn signature_after_key(&mut self, key_code: Option<KeyCode>, typed: Option<&str>) {
         let Some(state) = self.window_state.as_ref() else {
             return;
         };
@@ -512,7 +512,7 @@ impl Application {
                 .and_then(|server| self.lsp_clients.get(server))
                 .is_some_and(|client| client.is_signature_trigger(c))
         });
-        if is_trigger || (state.signature_open() && key_code != KeyCode::Escape) {
+        if is_trigger || (state.signature_open() && key_code != Some(KeyCode::Escape)) {
             self.request_signature(false);
         }
     }
