@@ -85,20 +85,47 @@ fn wrapped(command: &str, fish: bool) -> String {
     )
 }
 
-/// A wheel turn up or down over `cell` (row, column, from 0), as a
-/// program that asked for the mouse wants it reported.
-fn wheel_event(
-    up: bool,
+/// What the mouse did, as a program that asked for the mouse is told.
+/// Buttons: 0 left, 1 middle, 2 right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MouseEvent {
+    Press(u8),
+    Release(u8),
+    /// Moved with a button held.
+    Drag(u8),
+    /// Moved with no button held.
+    Move,
+    WheelUp,
+    WheelDown,
+}
+
+/// `event` over `cell` (row, column, from 0) with `modifiers` (8 for Alt,
+/// 16 for Ctrl), as the program asked for it to be reported.
+fn mouse_event(
+    event: MouseEvent,
     (row, col): (u16, u16),
     encoding: vt100::MouseProtocolEncoding,
+    modifiers: u32,
 ) -> Vec<u8> {
-    let button: u32 = if up { 64 } else { 65 };
+    let button = match event {
+        MouseEvent::Press(button) | MouseEvent::Release(button) => u32::from(button),
+        MouseEvent::Drag(button) => 32 + u32::from(button),
+        MouseEvent::Move => 32 + 3,
+        MouseEvent::WheelUp => 64,
+        MouseEvent::WheelDown => 65,
+    } + modifiers;
     let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    let release = matches!(event, MouseEvent::Release(_));
+    // (The older encodings do not say which button was released.)
+    let old_style = if release { 3 + modifiers } else { button };
     match encoding {
-        vt100::MouseProtocolEncoding::Sgr => format!("\x1b[<{button};{x};{y}M").into_bytes(),
+        vt100::MouseProtocolEncoding::Sgr => {
+            let end = if release { 'm' } else { 'M' };
+            format!("\x1b[<{button};{x};{y}{end}").into_bytes()
+        }
         vt100::MouseProtocolEncoding::Utf8 => {
             let mut bytes = b"\x1b[M".to_vec();
-            for value in [button, x, y] {
+            for value in [old_style, x, y] {
                 let c = char::from_u32(32 + value).unwrap_or(' ');
                 bytes.extend_from_slice(c.to_string().as_bytes());
             }
@@ -106,7 +133,7 @@ fn wheel_event(
         }
         vt100::MouseProtocolEncoding::Default => {
             let byte = |value: u32| (32 + value).min(255) as u8;
-            vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
+            vec![0x1b, b'[', b'M', byte(old_style), byte(x), byte(y)]
         }
     }
 }
@@ -485,7 +512,12 @@ impl Terminal {
         let screen = self.parser.screen();
         let up = rows > 0;
         let one = if screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None {
-            wheel_event(up, cell, screen.mouse_protocol_encoding())
+            let event = if up {
+                MouseEvent::WheelUp
+            } else {
+                MouseEvent::WheelDown
+            };
+            mouse_event(event, cell, screen.mouse_protocol_encoding(), 0)
         } else if screen.alternate_screen() {
             let key = if up { 'A' } else { 'B' };
             if screen.application_cursor() {
@@ -500,6 +532,39 @@ impl Terminal {
         let bytes = one.repeat(rows.unsigned_abs() as usize);
         let _ = self.writer.write_all(&bytes);
         let _ = self.writer.flush();
+    }
+
+    /// Does the program running take the mouse? Only while the live
+    /// screen shows (not earlier output scrolled back to).
+    pub(crate) fn takes_mouse(&self) -> bool {
+        let screen = self.parser.screen();
+        screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None && screen.scrollback() == 0
+    }
+
+    /// Tell the program of `event` over `cell`, if it asked to hear of
+    /// such events (its mouse mode). `modifiers` as `mouse_event`'s.
+    pub(crate) fn mouse(&mut self, event: MouseEvent, cell: (u16, u16), modifiers: u32) {
+        use vt100::MouseProtocolMode as Mode;
+        let screen = self.parser.screen();
+        let mode = screen.mouse_protocol_mode();
+        let wanted = match event {
+            MouseEvent::Press(_) | MouseEvent::WheelUp | MouseEvent::WheelDown => {
+                mode != Mode::None
+            }
+            MouseEvent::Release(_) => {
+                matches!(
+                    mode,
+                    Mode::PressRelease | Mode::ButtonMotion | Mode::AnyMotion
+                )
+            }
+            MouseEvent::Drag(_) => matches!(mode, Mode::ButtonMotion | Mode::AnyMotion),
+            MouseEvent::Move => mode == Mode::AnyMotion,
+        };
+        if wanted {
+            let bytes = mouse_event(event, cell, screen.mouse_protocol_encoding(), modifiers);
+            let _ = self.writer.write_all(&bytes);
+            let _ = self.writer.flush();
+        }
     }
 
     /// Scroll back through earlier output by `rows` (negative: forward
@@ -688,14 +753,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wheel_turns_are_reported_as_the_program_asked() {
+    fn mouse_events_are_reported_as_the_program_asked() {
+        use MouseEvent::*;
         use vt100::MouseProtocolEncoding as E;
-        assert_eq!(wheel_event(true, (4, 9), E::Sgr), b"\x1b[<64;10;5M");
-        assert_eq!(wheel_event(false, (0, 0), E::Sgr), b"\x1b[<65;1;1M");
+        let at = |event, cell, encoding| mouse_event(event, cell, encoding, 0);
+        assert_eq!(at(WheelUp, (4, 9), E::Sgr), b"\x1b[<64;10;5M");
+        assert_eq!(at(WheelDown, (0, 0), E::Sgr), b"\x1b[<65;1;1M");
         assert_eq!(
-            wheel_event(true, (0, 0), E::Default),
+            at(WheelUp, (0, 0), E::Default),
             [0x1b, b'[', b'M', 96, 33, 33]
         );
+        // A press, a drag and the release, in SGR: the release says
+        // which button, with a lowercase m.
+        assert_eq!(at(Press(0), (2, 3), E::Sgr), b"\x1b[<0;4;3M");
+        assert_eq!(at(Drag(0), (2, 4), E::Sgr), b"\x1b[<32;5;3M");
+        assert_eq!(at(Release(0), (2, 4), E::Sgr), b"\x1b[<0;5;3m");
+        assert_eq!(at(Press(2), (0, 0), E::Sgr), b"\x1b[<2;1;1M");
+        assert_eq!(at(Move, (0, 0), E::Sgr), b"\x1b[<35;1;1M");
+        // The older encodings release "a button" (3).
+        assert_eq!(
+            at(Release(2), (0, 0), E::Default),
+            [0x1b, b'[', b'M', 35, 33, 33]
+        );
+        assert_eq!(
+            at(Press(1), (0, 0), E::Default),
+            [0x1b, b'[', b'M', 33, 33, 33]
+        );
+        // Ctrl adds 16.
+        assert_eq!(mouse_event(Press(0), (0, 0), E::Sgr, 16), b"\x1b[<16;1;1M");
     }
 
     #[test]

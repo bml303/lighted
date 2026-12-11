@@ -9,7 +9,7 @@ use winit::keyboard::PhysicalKey;
 
 use crate::app::Application;
 use crate::command::{Chord, Command};
-use crate::terminal::{Terminal, key_bytes};
+use crate::terminal::{MouseEvent, Terminal, key_bytes};
 use crate::view::terminal::{TabHit, TabLabel};
 
 /// Commands whose keys still work while the terminal has the keyboard;
@@ -351,6 +351,10 @@ impl Application {
     /// selection there (dragging extends it), two select the word, three
     /// the row.
     pub(crate) fn terminal_press(&mut self, cell: (u16, u16), clicks: u16) {
+        // (A program that takes the mouse gets the click.)
+        if self.terminal_button(0, true, cell) {
+            return;
+        }
         let row_text = match self.terminal() {
             Some(terminal) => {
                 let (_, cols) = terminal.size();
@@ -389,6 +393,96 @@ impl Application {
         };
         state.terminal.selection = Some((anchor, cell));
         state.window.request_redraw();
+    }
+
+    /// The modifiers held, as mouse events report them (Alt 8, Ctrl 16);
+    /// `None` while Shift is held, which keeps the mouse for selecting
+    /// text, as in other terminals.
+    fn mouse_modifiers(&self) -> Option<u32> {
+        let modifiers = self.window_state.as_ref()?.modifiers;
+        if modifiers.shift_key() {
+            return None;
+        }
+        Some(8 * u32::from(modifiers.alt_key()) + 16 * u32::from(modifiers.control_key()))
+    }
+
+    /// Button `button` (0 left, 1 middle, 2 right) pressed or released
+    /// over `cell`: the program running gets it if it takes the mouse.
+    /// True if it does (then the press selects nothing).
+    pub(crate) fn terminal_button(&mut self, button: u8, pressed: bool, cell: (u16, u16)) -> bool {
+        let reporting = self
+            .window_state
+            .as_ref()
+            .and_then(|state| state.terminal.reporting);
+        // (A release goes where its press went, whatever is held now.)
+        let modifiers = match (pressed, reporting) {
+            (false, Some((held, _))) if held == button => self.mouse_modifiers().unwrap_or(0),
+            (false, _) => return false,
+            (true, _) => match self.mouse_modifiers() {
+                Some(modifiers) => modifiers,
+                None => return false,
+            },
+        };
+        let Some(terminal) = self.terminal() else {
+            return false;
+        };
+        if pressed && !terminal.takes_mouse() {
+            return false;
+        }
+        let event = if pressed {
+            MouseEvent::Press(button)
+        } else {
+            MouseEvent::Release(button)
+        };
+        terminal.mouse(event, cell, modifiers);
+        self.clear_terminal_selection();
+        if let Some(state) = self.window_state.as_mut() {
+            state.terminal.reporting = pressed.then_some((button, cell));
+            state.terminal.selecting = false;
+        }
+        true
+    }
+
+    /// The mouse moved to `(x, y)`: a program that takes the mouse hears
+    /// of it, with the button held (a drag), or with none, if it asked
+    /// for every move. Only when the cell changes.
+    pub(crate) fn terminal_mouse_moved(&mut self, x: f32, y: f32) {
+        let Some(state) = self.window_state.as_ref() else {
+            return;
+        };
+        let cell = state.terminal_cell_at(x, y);
+        let (event, last) = match state.terminal.reporting {
+            Some((button, last)) => (MouseEvent::Drag(button), Some(last)),
+            None if state.in_terminal(x, y) => (MouseEvent::Move, state.terminal.hover),
+            None => return,
+        };
+        if last == Some(cell) {
+            return;
+        }
+        let Some(modifiers) = self.mouse_modifiers() else {
+            return;
+        };
+        let Some(terminal) = self.terminal() else {
+            return;
+        };
+        if !terminal.takes_mouse() {
+            return;
+        }
+        terminal.mouse(event, cell, modifiers);
+        if let Some(state) = self.window_state.as_mut() {
+            match &mut state.terminal.reporting {
+                Some((_, last)) => *last = cell,
+                None => state.terminal.hover = Some(cell),
+            }
+        }
+    }
+
+    /// The mouse button that selected text in the terminal was released:
+    /// the text goes to the clipboard, unless the settings say not to.
+    pub(crate) fn terminal_selection_ended(&mut self) {
+        if self.settings.terminal_copy_on_select {
+            self.copy_terminal_selection();
+        }
     }
 
     /// Ctrl+Shift+C: copy the selected text. True if there was some.

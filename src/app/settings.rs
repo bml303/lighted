@@ -45,6 +45,8 @@ pub(crate) struct Settings {
     pub(crate) terminal_font_family: Option<String>,
     /// The terminal's font size, in percent of the documents'.
     pub(crate) terminal_font_size: f32,
+    /// Text selected in the terminal goes to the clipboard at once.
+    pub(crate) terminal_copy_on_select: bool,
     /// Have the language server lay the document out before it is saved.
     pub(crate) format_on_save: bool,
     /// Show what the language server adds to the text for the reader:
@@ -71,6 +73,7 @@ impl Default for Settings {
             terminal_shell: None,
             terminal_font_family: None,
             terminal_font_size: 100.0,
+            terminal_copy_on_select: true,
             format_on_save: false,
             inlay_hints: true,
             sticky_scroll: true,
@@ -190,6 +193,13 @@ const ABOUT: &[About] = &[
         expects: "a percentage from 50 to 200",
     },
     About {
+        key: "terminal_copy_on_select",
+        what: "Text selected in the terminal is copied to the clipboard at once, \
+               without Ctrl+Shift+C.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
         key: "custom_title_bar",
         what: "A title bar of lighted's own, with the menus in it, \
                in place of the system's. Read when lighted starts.",
@@ -223,6 +233,7 @@ impl Settings {
             "terminal_shell" => self.terminal_shell.as_deref()?.into(),
             "terminal_font_family" => self.terminal_font_family.as_deref()?.into(),
             "terminal_font_size" => (self.terminal_font_size.round() as i64).into(),
+            "terminal_copy_on_select" => self.terminal_copy_on_select.into(),
             "format_on_save" => self.format_on_save.into(),
             "inlay_hints" => self.inlay_hints.into(),
             "sticky_scroll" => self.sticky_scroll.into(),
@@ -361,6 +372,9 @@ pub(crate) fn check(text: &str) -> Checked {
             "inlay_hints" => value.as_bool().map(|on| settings.inlay_hints = on),
             "sticky_scroll" => value.as_bool().map(|on| settings.sticky_scroll = on),
             "custom_title_bar" => value.as_bool().map(|on| settings.custom_title_bar = on),
+            "terminal_copy_on_select" => value
+                .as_bool()
+                .map(|on| settings.terminal_copy_on_select = on),
             _ => {
                 let message = match meant(key) {
                     Some(meant) => format!("unknown setting \"{key}\" (did you mean {meant}?)"),
@@ -899,6 +913,7 @@ mod tests {
                 terminal_shell: Some("/bin/bash".to_string()),
                 terminal_font_family: None,
                 terminal_font_size: 80.0,
+                terminal_copy_on_select: true,
                 format_on_save: true,
                 inlay_hints: false,
                 sticky_scroll: true,
@@ -1063,6 +1078,7 @@ mod tests {
             terminal_shell: Some("c".to_string()),
             terminal_font_family: Some("d".to_string()),
             terminal_font_size: 80.0,
+            terminal_copy_on_select: false,
             format_on_save: true,
             inlay_hints: false,
             sticky_scroll: false,

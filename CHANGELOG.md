@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.8
+
+- Clicks inside terminal programs: a program that asks for the mouse (htop, Neovim, lazygit, fzf, tmux, Midnight Commander …) gets the presses, drags and releases of all three buttons, with Ctrl and Alt, in the encoding it asked for. Shift+drag still selects text, and so does a click while earlier output is scrolled back to.
+- Copy on select: text selected in the terminal goes to the clipboard as soon as the mouse button is released (`terminal_copy_on_select`, on by default).
+
 ## 0.7.7
 
 - Themes by their variants: a theme file holds several (Ayu Dark, Ayu Light, Ayu Mirage), and `theme = "ayu light"` picks one by its name. Part of a file's name still means that file's first variant.
