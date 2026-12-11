@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.7.9
+
+- Planned: a macOS milestone in MILESTONES.md (Apple Silicon): what has to change for lighted to run on a Mac, in four steps, and what Windows would add after it.
+
 ## 0.7.8
 
 - Clicks inside terminal programs: a program that asks for the mouse (htop, Neovim, lazygit, fzf, tmux, Midnight Commander …) gets the presses, drags and releases of all three buttons, with Ctrl and Alt, in the encoding it asked for. Shift+drag still selects text, and so does a click while earlier output is scrolled back to.

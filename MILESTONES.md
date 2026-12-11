@@ -25,10 +25,12 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 |---|---|---|
 | **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3); then terminal tabs (0.7.0), the terminal's selection for the agent (0.7.1), rejecting with a reason (0.7.2), a review tab that follows its file (0.7.3) and command-only code actions held for review (0.7.4) | Done: 14 sessions, released as 0.7.4 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | Done: 1 session (0.7.5) |
+| **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup |
 | **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
 
 - **MCP interface**: see the section below.
 - **Custom title bar**: see the section at the end. After the MCP interface, or between its steps.
+- **macOS**: see the section at the end. The first platform after Linux, because it can be tested on real hardware; Windows would follow (see there).
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly. What is left is plugins that run code.
 
 ## MCP interface
@@ -139,3 +141,41 @@ The window's title bar is the system's, and the menu bar is a row of its own bel
 
 1. **The bar** (1 session): the setting, the buttons, moving, double-click, the menus in the bar.
 2. **Resizing and polish** (≤ 1 session): edges and corners, pointers, the button layout setting, high zoom levels.
+
+## macOS
+
+lighted runs on Linux only. Most of what it is built on already works on a Mac: wgpu draws with Metal, and winit, the clipboard (arboard), the file dialogs (rfd), file watching (notify, with FSEvents), the pseudo-terminal (portable-pty) and the Unix sockets of the MCP bridge are all portable. What does not carry over is a handful of places that ask Linux directly, and what a Mac user expects that a Linux user does not.
+
+### What has to change
+
+- **Where things are.**
+  - **The MCP sockets** are in `$XDG_RUNTIME_DIR`, which macOS does not set. There they go into the per-user `$TMPDIR` (`/var/folders/…`), which only the user can read.
+  - **The config** stays in `~/.config/lighted`, as command-line tools on a Mac keep it. `~/Library/Application Support` would be the Mac's own place, but the folder is meant to be edited by hand.
+  - **Zed's extensions**, where themes and queries are also looked for, are in `~/Library/Application Support/Zed/extensions` on a Mac.
+- **What runs in the terminal.**
+  - **The login shell** is read from `/etc/passwd`, which a Mac does not use for its users. It would come from the system's user database instead (`getpwuid`).
+  - **A tab's name** is the program running in it, read from `/proc/<pid>/comm`; a Mac has no `/proc`. There it comes from `proc_name` (libproc).
+  - **Whether the terminal is busy** (process groups, `tcgetpgrp`) works the same on a Mac.
+- **The PATH.** An app started from the Dock or Finder does not get the PATH a shell sets up: `rust-analyzer` in `~/.cargo/bin`, `node` from nvm or Homebrew's `/opt/homebrew/bin` are not found, so language servers do not start. At launch lighted asks the login shell for its PATH once (`$SHELL -lic 'echo $PATH'`) and uses that, as VS Code does.
+- **Keys.**
+  - **Cmd for the editor:** Cmd+S, Cmd+C, Cmd+Z, Cmd+P and the rest, where Linux has Ctrl. The default keymap swaps Ctrl for Cmd. Ctrl stays free for the terminal (Ctrl+C, Ctrl+R) and for the few keys a Mac also uses Ctrl for. A keymap file can name `cmd-` keys.
+  - **Option is Alt:** Alt+S, Alt+A, Alt+R and Alt+arrows need it. A Mac's Option key types characters (Option+S is ß), so these shortcuts go by the physical key, not by the character typed.
+  - **Mac habits:** Cmd+arrows go to the line's and document's ends, Option+arrows by word, and Cmd+Q, Cmd+W and Cmd+, are what they are everywhere on a Mac.
+- **The menu and the title bar.**
+  - **The menus:** a Mac puts them in the screen's menu bar at the top, not in the window, so they move there, with lighted's commands and their shortcuts (the `muda` crate). The menu row inside the window goes, and the document gets its room.
+  - **The title bar:** the window keeps the Mac's own buttons (red, yellow, green), with the content reaching up under a transparent title bar. That is the Mac's form of `custom_title_bar`, and needs none of the Linux bar's moving and resizing.
+- **Getting it.**
+  - **An app bundle,** `lighted.app`: Info.plist, an `.icns` icon and the binary. The `lighted` command (for `--mcp` and `--context`) is a link into it.
+  - **Signed and notarized:** an app that is not is blocked by Gatekeeper on first start ("cannot be verified"). This needs an Apple Developer account (99 USD a year). Without one, the app can still be opened with right-click → Open, which is fine for testing but not for others.
+  - **Built and released:** CI builds and tests on GitHub's macOS runners (Apple Silicon); the release workflow makes a `.dmg` or `.zip`, for Apple Silicon only (Intel Macs are being phased out), signed and notarized in the workflow.
+
+### Steps
+
+1. **It builds and starts** (1 session): CI on macOS (build, clippy, tests), the sockets in `$TMPDIR`, the login shell and tab names without `/proc`, the PATH from the login shell, Zed's folders. Tested on the Mac: a window, the terminal, a language server.
+2. **Keys** (1–2 sessions): Cmd for the editor, Option as Alt by the physical key, the Mac's motions, the menu labels showing ⌘ and ⌥. The keymap file learns `cmd-`.
+3. **Menu and title bar** (1 session): the menus in the Mac's menu bar, the transparent title bar.
+4. **The app and the release** (1–2 sessions): the bundle, the icon, signing and notarization, the release workflow, the README's install section for a Mac.
+
+### Windows, after that
+
+Most of the porting for the Mac is also the porting for Windows: keeping what asks Linux directly in one place, config and runtime folders, process names, the PATH. What Windows adds: named pipes instead of Unix sockets for the MCP bridge; ConPTY with PowerShell as the default shell, and `run_in_terminal`'s command wrapping written for PowerShell; Windows' process APIs for the tab names and the busy check; and testing in a Windows VM (the free evaluation images) or under Parallels on the Mac, since there is no Windows machine. Its title bar stays the system's: a custom one would lose Snap Layouts.
