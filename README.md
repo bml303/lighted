@@ -131,7 +131,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 
 **Settings:**
 - **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.toml` (or `$XDG_CONFIG_HOME/lighted/settings.toml`, or the path in `$LIGHTED_SETTINGS`), a [TOML](https://toml.io) file with every setting in it, each with a comment saying what it does. Settings it does not have yet are added (with their defaults) when you open it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. While you edit it, what is wrong is marked where it is, like a language server's diagnostics (hover, the status bar, the Problems list, F8): a value of the wrong kind or out of range, a theme or font that is not there, TOML that does not parse (errors), a setting lighted does not know, with the one you may have meant (a warning). A setting commented out (`# theme = "one dark"`) or left out has its default.
-  - `theme` — a Zed theme: part of its file name (`"zedokai"`) or the path of a theme file. Default: the first installed one, else the built-in colors.
+  - `theme` — a Zed theme: the name of one of its variants (`"ayu light"`), part of its file's name (`"zedokai"`, which means that file's first variant), or the path of a theme file. lighted looks for theme files in `~/.config/lighted/themes/`, where any Zed theme file can go (Zed's own built-in themes, such as Ayu, One and Gruvbox, are in Zed's repository under `assets/themes`), and in Zed's installed extensions. Default: the first theme found, else the built-in colors.
   - `font_family` — the font of documents and the terminal, by the name of an installed font (`"JetBrains Mono"`). Default: Fira Code, which comes with the app.
   - `font_ligatures` — set text with the font's ligatures (`->` as an arrow, `!=` as one sign), default `false`.
   - `font_size` — 8 to 40, default 16.
@@ -414,8 +414,8 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Spans are per line and become that line's cosmic-text `AttrsList` in `view/style.rs`.
 
 **Theming** (`theme.rs`, Phase 4a):
-- Loads Zed theme JSONs straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json` — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
-- Selection order: the `theme` setting (see *Settings*) → `$LIGHTED_THEME` (a file path or a name substring) → first Zed theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
+- Loads Zed theme JSONs from lighted's own `~/.config/lighted/themes/*.json` and straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json`. A file holds a family of variants (Dark, Light, …): a theme is asked for by a variant's name, by part of a file's name (its first variant) or by part of a variant's name, in that order of preference — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).
+- Selection order: the `theme` setting (see *Settings*) → `$LIGHTED_THEME` (a file path or a name) → first theme found → built-in default palette. Try it: `LIGHTED_THEME=zedokai-darkest-machine ./target/debug/lighted`.
 
 **Rendering mirror** (`view/`):
 - Zoom is one factor, `ui_scale`. Layout, hit-testing and every size in `view/layout.rs` are in logical pixels; the factor is applied in exactly three places: text areas are scaled as they are handed to glyphon, the rectangle shader's viewport is the logical window size, and incoming mouse positions are divided by it.

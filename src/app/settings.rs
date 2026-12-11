@@ -94,9 +94,12 @@ struct About {
 const ABOUT: &[About] = &[
     About {
         key: "theme",
-        what: "A Zed theme: part of its file name, or the path of a theme file. \
-               Default: the first installed theme, or the built-in colors.",
-        example: Some("\"one dark\""),
+        what: "A Zed theme: the name of one of its variants (\"Ayu Light\"), part \
+               of its file's name (that file's first variant), or the path of a \
+               theme file. Theme files are looked for in the folder themes next \
+               to this file, and in Zed's extensions. \
+               Default: the first theme found, or the built-in colors.",
+        example: Some("\"ayu light\""),
         expects: "a theme's name in quotes",
     },
     About {
@@ -981,7 +984,7 @@ mod tests {
                 about.key
             );
         }
-        assert!(text.contains("# theme = \"one dark\"\n"));
+        assert!(text.contains("# theme = \"ayu light\"\n"));
         assert!(text.contains("# The documents' font size in pixels"));
         assert!(text.lines().all(|line| line.len() <= 80), "{text}");
     }

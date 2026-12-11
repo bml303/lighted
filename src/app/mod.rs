@@ -13,7 +13,7 @@ mod format;
 mod guard;
 mod hints;
 pub(crate) mod input;
-mod keymap;
+pub(crate) mod keymap;
 pub(crate) mod language;
 mod mcp;
 mod navigate;
