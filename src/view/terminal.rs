@@ -59,6 +59,11 @@ pub(crate) struct TerminalView {
     pub(crate) selecting: bool,
     /// The cell the mouse was last pressed on.
     pub(crate) press: (u16, u16),
+    /// A button held down over a program that takes the mouse: which (0
+    /// left, 1 middle, 2 right), and the cell it was last reported over.
+    pub(crate) reporting: Option<(u8, (u16, u16))>,
+    /// The cell a move with no button held was last reported over.
+    pub(crate) hover: Option<(u16, u16)>,
 }
 
 /// What a click on the row of tabs is on.
@@ -98,6 +103,8 @@ impl TerminalView {
             selection: None,
             selecting: false,
             press: (0, 0),
+            reporting: None,
+            hover: None,
         }
     }
 }

@@ -603,6 +603,7 @@ impl winit::application::ApplicationHandler for Application {
                         state.window.request_redraw();
                     }
                 }
+                self.terminal_mouse_moved(x, y);
                 self.hover_mouse_moved(x, y);
             }
 
@@ -654,6 +655,30 @@ impl winit::application::ApplicationHandler for Application {
                         self.on_click(x, y, clicks);
                     }
                 }
+                // A program in the terminal that takes the mouse hears of
+                // every button: the middle and right ones pressed there,
+                // and each release of a press it got.
+                let button_number = match button {
+                    MouseButton::Left => Some(0),
+                    MouseButton::Middle => Some(1),
+                    MouseButton::Right => Some(2),
+                    _ => None,
+                };
+                if let Some(number) = button_number
+                    && let Some(state) = self.window_state.as_ref()
+                    && let Some((x, y)) = state.last_mouse
+                {
+                    let cell = state.terminal_cell_at(x, y);
+                    match button_state {
+                        ElementState::Released => {
+                            self.terminal_button(number, false, cell);
+                        }
+                        ElementState::Pressed if number > 0 && state.in_terminal(x, y) => {
+                            self.terminal_button(number, true, cell);
+                        }
+                        ElementState::Pressed => {}
+                    }
+                }
                 // A right click on lighted's own title bar opens the
                 // system's window menu.
                 if button == MouseButton::Right
@@ -671,7 +696,8 @@ impl winit::application::ApplicationHandler for Application {
                             y as f64 * scale,
                         ));
                 }
-                // Releasing the left button ends a scrollbar drag.
+                // Releasing the left button ends a scrollbar drag, and a
+                // selection in the terminal (which may copy it).
                 if button == MouseButton::Left
                     && button_state == ElementState::Released
                     && let Some(state) = self.window_state.as_mut()
@@ -680,7 +706,9 @@ impl winit::application::ApplicationHandler for Application {
                     state.selecting = false;
                     state.sidebar_resizing = false;
                     state.terminal.resizing = false;
-                    state.terminal.selecting = false;
+                    if std::mem::take(&mut state.terminal.selecting) {
+                        self.terminal_selection_ended();
+                    }
                 }
             }
 
