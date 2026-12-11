@@ -146,6 +146,10 @@ pub(crate) struct Application {
     /// The input method has just committed text, and no key was pressed
     /// since (see `Application::on_key`).
     ime_committed: bool,
+    /// Expand Selection's way back: the selections it grew from, and in
+    /// which document (`Editor::id`) to what it grew last (see `app::edit`).
+    expanded: Vec<(glyphon::Cursor, glyphon::Cursor)>,
+    expanded_to: Option<(u64, glyphon::Cursor, glyphon::Cursor)>,
     hover_due: Option<std::time::Instant>,
     places: Vec<(std::path::PathBuf, glyphon::Cursor)>,
     /// Watches the open files' directories for changes by other programs
@@ -301,6 +305,8 @@ impl Application {
             rename_at: None,
             signature_asked: false,
             ime_committed: false,
+            expanded: Vec::new(),
+            expanded_to: None,
             hover_due: None,
             places: Vec::new(),
             terminals: Vec::new(),

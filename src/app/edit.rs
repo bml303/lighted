@@ -286,6 +286,64 @@ impl Application {
         state.reveal_cursors(&self.editors[doc]);
         self.sync_active_after_edit();
     }
+
+    /// Select the next larger piece of syntax around the selection (or the
+    /// cursor): a word, what is between brackets, the brackets with it, a
+    /// call, a statement, a block, a function. Only the main cursor; the
+    /// others go. `shrink_selection` goes back the same way.
+    pub(crate) fn expand_selection(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let doc = state.active_doc();
+        let view = &state.views[state.active];
+        let editor = &mut self.editors[doc];
+        if view.preview_code.is_some() || view.revision != editor.revision() {
+            return;
+        }
+        let (anchor, cursor) = (editor.anchor, editor.cursor);
+        let (start, end) = if (anchor.line, anchor.index) <= (cursor.line, cursor.index) {
+            (anchor, cursor)
+        } else {
+            (cursor, anchor)
+        };
+        let Some((from, to)) = view
+            .highlighter
+            .larger_syntax((start.line, start.index), (end.line, end.index))
+        else {
+            return;
+        };
+        // A selection of its own (not the last one grown) starts anew.
+        let ours = Some((editor.id, anchor, cursor));
+        if self.expanded_to != ours {
+            self.expanded.clear();
+        }
+        self.expanded.push((anchor, cursor));
+        let (from, to) = (Cursor::new(from.0, from.1), Cursor::new(to.0, to.1));
+        editor.clear_extras();
+        (editor.anchor, editor.cursor) = (from, to);
+        self.expanded_to = Some((editor.id, from, to));
+        state.reveal_cursors(&self.editors[doc]);
+        self.sync_active_after_edit();
+    }
+
+    /// Back to the selection `expand_selection` grew the current one from.
+    pub(crate) fn shrink_selection(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let doc = state.active_doc();
+        let editor = &mut self.editors[doc];
+        if self.expanded_to != Some((editor.id, editor.anchor, editor.cursor)) {
+            return;
+        }
+        let Some((anchor, cursor)) = self.expanded.pop() else {
+            return;
+        };
+        (editor.anchor, editor.cursor) = (anchor, cursor);
+        self.expanded_to = Some((editor.id, anchor, cursor));
+        self.sync_active_after_edit();
+    }
 }
 
 /// Where `goto_bracket` takes the main cursor of `editor`.

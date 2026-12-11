@@ -748,6 +748,8 @@ impl Application {
             Command::Paste if find_focused => self.paste_into_find(),
             Command::Paste => self.paste_clipboard(),
             Command::SelectAll => self.select_all(),
+            Command::ExpandSelection => self.expand_selection(),
+            Command::ShrinkSelection => self.shrink_selection(),
             Command::Find => self.open_find(false),
             Command::Replace => self.open_find(true),
             Command::FindNext => self.find_step(FindJump::Next),

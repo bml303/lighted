@@ -44,6 +44,8 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::Copy,
             Command::Paste,
             Command::SelectAll,
+            Command::ExpandSelection,
+            Command::ShrinkSelection,
             Command::SelectNextOccurrence,
             Command::AddCursorAbove,
             Command::AddCursorBelow,

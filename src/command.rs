@@ -36,6 +36,8 @@ pub(crate) enum Command {
     Copy,
     Paste,
     SelectAll,
+    ExpandSelection,
+    ShrinkSelection,
     Find,
     Replace,
     FindNext,
@@ -131,6 +133,8 @@ impl Command {
         Command::Copy,
         Command::Paste,
         Command::SelectAll,
+        Command::ExpandSelection,
+        Command::ShrinkSelection,
         Command::Find,
         Command::Replace,
         Command::FindNext,
@@ -245,6 +249,8 @@ impl Command {
             Command::Copy => "Copy",
             Command::Paste => "Paste",
             Command::SelectAll => "Select All",
+            Command::ExpandSelection => "Expand Selection",
+            Command::ShrinkSelection => "Shrink Selection",
             Command::Find => "Find",
             Command::Replace => "Replace",
             Command::FindNext => "Find Next",
@@ -611,6 +617,8 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-c", Command::Copy),
     ("ctrl-v", Command::Paste),
     ("ctrl-a", Command::SelectAll),
+    ("ctrl-shift-up", Command::ExpandSelection),
+    ("ctrl-shift-down", Command::ShrinkSelection),
     ("ctrl-f", Command::Find),
     ("ctrl-h", Command::Replace),
     ("f3", Command::FindNext),
@@ -694,6 +702,8 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::SignatureHelp, &["cmd-shift-space"]),
     (Command::GoBack, &["ctrl--"]),
     (Command::GotoBracket, &["ctrl-m"]),
+    (Command::ExpandSelection, &["ctrl-shift-right"]),
+    (Command::ShrinkSelection, &["ctrl-shift-left"]),
     (Command::ToggleTerminal, &["ctrl-`"]),
     (Command::NewTerminal, &["ctrl-shift-`"]),
     (Command::ShowChanges, &["ctrl-shift-g"]),
@@ -1063,6 +1073,10 @@ mod tests {
         // Ctrl+M goes to the matching bracket (Cmd+M minimizes); Shift selects.
         assert_eq!(press("ctrl-m"), Some(Command::GotoBracket));
         assert_eq!(press("ctrl-shift-m"), Some(Command::GotoBracket));
+        // Expand and shrink the selection; Cmd+Shift+↑ still selects to the start.
+        assert_eq!(press("ctrl-shift-right"), Some(Command::ExpandSelection));
+        assert_eq!(press("ctrl-shift-left"), Some(Command::ShrinkSelection));
+        assert_eq!(press("cmd-shift-up"), Some(Command::DocumentStart));
         assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
         assert_eq!(press("cmd-g"), Some(Command::FindNext));
         assert_eq!(press("cmd-shift-g"), Some(Command::FindPrev));

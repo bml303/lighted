@@ -268,6 +268,50 @@ impl Highlighter {
         }
     }
 
+    /// The next larger piece of syntax around the text from `start` to
+    /// `end` (each a line and a byte column): the smallest named node of
+    /// the syntax tree that holds more than that, or, inside a pair of
+    /// brackets, what is between them before the pair itself. `None` when
+    /// nothing is larger, or without a syntax tree.
+    pub fn larger_syntax(
+        &self,
+        start: (usize, usize),
+        end: (usize, usize),
+    ) -> Option<((usize, usize), (usize, usize))> {
+        let tree = self.tree.as_ref()?;
+        let (from, to) = (Point::new(start.0, start.1), Point::new(end.0, end.1));
+        let mut node = tree
+            .root_node()
+            .named_descendant_for_point_range(from, to)?;
+        loop {
+            // Inside brackets: their content first.
+            let count = node.child_count();
+            if count >= 2
+                && let (Some(first), Some(last)) = (node.child(0), node.child(count - 1))
+                && matches!(
+                    (first.kind(), last.kind()),
+                    ("(", ")") | ("[", "]") | ("{", "}")
+                )
+            {
+                let (inner_from, inner_to) = (first.end_position(), last.start_position());
+                if inner_from <= from && to <= inner_to && (inner_from, inner_to) != (from, to) {
+                    return Some((
+                        (inner_from.row, inner_from.column),
+                        (inner_to.row, inner_to.column),
+                    ));
+                }
+            }
+            let (node_from, node_to) = (node.start_position(), node.end_position());
+            if node_from <= from && to <= node_to && (node_from, node_to) != (from, to) {
+                return Some((
+                    (node_from.row, node_from.column),
+                    (node_to.row, node_to.column),
+                ));
+            }
+            node = node.parent()?;
+        }
+    }
+
     /// Parse and highlight `lines` from scratch.
     pub fn reset(&mut self, lines: &[String]) {
         self.tree = None;
@@ -1086,6 +1130,39 @@ mod tests {
         assert_eq!(h.enclosing_brackets(0, 6), Some(((0, 4), (0, 10))));
         // Outside every pair.
         assert_eq!(h.enclosing_brackets(0, 1), None);
+    }
+
+    #[test]
+    fn selections_grow_by_syntax() {
+        let theme = Theme::default();
+        let mut h = Highlighter::new(Some("x.rs"), &theme);
+        let lines: Vec<String> = ["fn f() {", "    g(a, b);", "}"]
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        h.reset(&lines);
+        let mut at = ((1, 6), (1, 6)); // in `a`
+        let mut steps = Vec::new();
+        while let Some(next) = h.larger_syntax(at.0, at.1) {
+            steps.push(next);
+            at = next;
+        }
+        assert_eq!(
+            steps,
+            [
+                ((1, 6), (1, 7)),  // a
+                ((1, 6), (1, 10)), // a, b
+                ((1, 5), (1, 11)), // (a, b)
+                ((1, 4), (1, 11)), // g(a, b)
+                ((1, 4), (1, 12)), // g(a, b);
+                ((0, 8), (2, 0)),  // the body's content
+                ((0, 7), (2, 1)),  // the body
+                ((0, 0), (2, 1)),  // the function
+            ]
+        );
+        let mut plain = Highlighter::new(None, &theme);
+        plain.reset(&lines);
+        assert_eq!(plain.larger_syntax((1, 6), (1, 6)), None);
     }
 
     #[test]
