@@ -764,6 +764,7 @@ impl Application {
             Command::ShowHover => self.hover_at_cursor(),
             Command::GotoDefinition => self.goto_definition(),
             Command::GoBack => self.go_back(),
+            Command::GotoBracket => self.goto_bracket(),
             Command::GotoSymbol => self.toggle_symbols(false),
             Command::GotoProjectSymbol => self.toggle_symbols(true),
             Command::FindReferences => self.find_references(),

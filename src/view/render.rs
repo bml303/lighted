@@ -1048,8 +1048,8 @@ impl WindowState {
     /// Selection highlight rectangles of view `idx` in screen space, for a
     /// selection from `anchor` to `cursor`. Each entry is (x, y, w, h).
     /// Empty if nothing is selected.
-    /// The bracket next to the cursor of the active view — the one after
-    /// it, else the one before — and the bracket it pairs with. `None`
+    /// The bracket next to the cursor of the active view (see
+    /// `highlight::bracket_near`) and the bracket it pairs with. `None`
     /// while there is a selection, and in a preview.
     fn bracket_pair(&self, editor: &Editor) -> Option<(Cursor, Cursor)> {
         let view = &self.views[self.active];
@@ -1058,15 +1058,7 @@ impl WindowState {
         }
         let (line, index) = (editor.cursor.line, editor.cursor.index);
         let text = editor.lines().get(line)?;
-        let is_bracket = |at: usize| {
-            text.as_bytes()
-                .get(at)
-                .is_some_and(|b| b"()[]{}".contains(b))
-        };
-        let at = [Some(index), index.checked_sub(1)]
-            .into_iter()
-            .flatten()
-            .find(|at| is_bracket(*at))?;
+        let at = crate::highlight::bracket_near(text, index)?;
         // (The syntax tree may be a keystroke behind the text.)
         if view.revision != editor.revision() {
             return None;

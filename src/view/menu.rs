@@ -64,6 +64,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::GotoProjectSymbol,
             Command::GotoDefinition,
             Command::GoBack,
+            Command::GotoBracket,
             Command::FindReferences,
             Command::ShowProblems,
             Command::NextProblem,

@@ -46,6 +46,7 @@ pub(crate) enum Command {
     ShowHover,
     GotoDefinition,
     GoBack,
+    GotoBracket,
     GotoSymbol,
     GotoProjectSymbol,
     FindReferences,
@@ -140,6 +141,7 @@ impl Command {
         Command::ShowHover,
         Command::GotoDefinition,
         Command::GoBack,
+        Command::GotoBracket,
         Command::GotoSymbol,
         Command::GotoProjectSymbol,
         Command::FindReferences,
@@ -253,6 +255,7 @@ impl Command {
             Command::ShowHover => "Show Hover",
             Command::GotoDefinition => "Go to Definition",
             Command::GoBack => "Go Back",
+            Command::GotoBracket => "Go to Matching Bracket",
             Command::GotoSymbol => "Go to Symbol in File…",
             Command::GotoProjectSymbol => "Go to Symbol in Project…",
             Command::FindReferences => "Find References",
@@ -329,6 +332,7 @@ impl Command {
                 | Command::LineEnd
                 | Command::DocumentStart
                 | Command::DocumentEnd
+                | Command::GotoBracket
         )
     }
 }
@@ -617,6 +621,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-i", Command::ShowHover),
     ("f12", Command::GotoDefinition),
     ("alt--", Command::GoBack),
+    ("ctrl-m", Command::GotoBracket),
     ("ctrl-r", Command::GotoSymbol),
     ("ctrl-t", Command::GotoProjectSymbol),
     ("shift-f12", Command::FindReferences),
@@ -688,6 +693,7 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::Complete, &["ctrl-space"]),
     (Command::SignatureHelp, &["cmd-shift-space"]),
     (Command::GoBack, &["ctrl--"]),
+    (Command::GotoBracket, &["ctrl-m"]),
     (Command::ToggleTerminal, &["ctrl-`"]),
     (Command::NewTerminal, &["ctrl-shift-`"]),
     (Command::ShowChanges, &["ctrl-shift-g"]),
@@ -1054,6 +1060,9 @@ mod tests {
         assert_eq!(press("cmd-shift-right"), Some(Command::LineEnd));
         assert_eq!(press("cmd-up"), Some(Command::DocumentStart));
         assert_eq!(press("cmd-backspace"), Some(Command::DeleteToLineStart));
+        // Ctrl+M goes to the matching bracket (Cmd+M minimizes); Shift selects.
+        assert_eq!(press("ctrl-m"), Some(Command::GotoBracket));
+        assert_eq!(press("ctrl-shift-m"), Some(Command::GotoBracket));
         assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
         assert_eq!(press("cmd-g"), Some(Command::FindNext));
         assert_eq!(press("cmd-shift-g"), Some(Command::FindPrev));

@@ -4,6 +4,8 @@
 use glyphon::Cursor;
 
 use crate::app::Application;
+use crate::editor::Editor;
+use crate::highlight::{Highlighter, bracket_near};
 
 impl Application {
     /// Ctrl+A: select the whole document.
@@ -257,4 +259,45 @@ impl Application {
         state.window.request_redraw();
         self.notify_doc_change();
     }
+
+    /// Go to the bracket that pairs with the one next to the cursor, or,
+    /// away from brackets, to the opener of the pair around it. The cursor
+    /// lands before an opener and after a closer, outside the pair, so
+    /// that going again comes back. With Shift it selects (from before an
+    /// opener, the whole pair). Every cursor goes.
+    pub(crate) fn goto_bracket(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let extend = state.modifiers.shift_key();
+        let doc = state.active_doc();
+        let view = &state.views[state.active];
+        let editor = &mut self.editors[doc];
+        // (The syntax tree may be a keystroke behind the text.)
+        if view.preview_code.is_some() || view.revision != editor.revision() {
+            return;
+        }
+        let highlighter = &view.highlighter;
+        editor.for_each_cursor(|editor| {
+            if let Some((line, index)) = bracket_target(highlighter, editor) {
+                editor.set_cursor(line, index, extend);
+            }
+        });
+        state.reveal_cursors(&self.editors[doc]);
+        self.sync_active_after_edit();
+    }
+}
+
+/// Where `goto_bracket` takes the main cursor of `editor`.
+fn bracket_target(highlighter: &Highlighter, editor: &Editor) -> Option<(usize, usize)> {
+    let (line, index) = (editor.cursor.line, editor.cursor.index);
+    let text = editor.lines().get(line)?;
+    let (to_line, to) = bracket_near(text, index)
+        .and_then(|at| highlighter.matching_bracket(line, at))
+        .or_else(|| Some(highlighter.enclosing_brackets(line, index)?.0))?;
+    let closer = editor.lines()[to_line]
+        .as_bytes()
+        .get(to)
+        .is_some_and(|b| b")]}".contains(b));
+    Some((to_line, to + usize::from(closer)))
 }
