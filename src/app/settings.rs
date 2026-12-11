@@ -77,7 +77,8 @@ impl Default for Settings {
             format_on_save: false,
             inlay_hints: true,
             sticky_scroll: true,
-            custom_title_bar: false,
+            // On a Mac it keeps the system's buttons, so it is the usual.
+            custom_title_bar: cfg!(target_os = "macos"),
         }
     }
 }
@@ -202,7 +203,10 @@ const ABOUT: &[About] = &[
     About {
         key: "custom_title_bar",
         what: "A title bar of lighted's own, with the menus in it, \
-               in place of the system's. Read when lighted starts.",
+               in place of the system's. Read when lighted starts. \
+               (On a Mac, where it is on unless set to false, the \
+               window keeps its own buttons, and the menus are in the \
+               window next to them.)",
         example: None,
         expects: "true or false",
     },
@@ -661,6 +665,7 @@ impl Application {
                 Some(theme) => {
                     self.theme = theme.clone();
                     state.theme = theme;
+                    state.follow_theme();
                     restyle = true;
                 }
                 None => problems.push(format!(
@@ -917,7 +922,7 @@ mod tests {
                 format_on_save: true,
                 inlay_hints: false,
                 sticky_scroll: true,
-                custom_title_bar: false,
+                custom_title_bar: cfg!(target_os = "macos"),
             }
         );
     }

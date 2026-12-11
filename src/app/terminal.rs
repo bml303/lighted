@@ -329,11 +329,7 @@ impl Application {
             && matches!(&event.logical_key, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case("v")))
             || (mac_cmd && command == Some(Command::Paste));
         if pastes {
-            if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok())
-                && let Some(terminal) = self.terminal()
-            {
-                terminal.paste(&text);
-            }
+            self.paste_into_terminal();
             return true;
         }
         // (An unbound Cmd key types nothing.)
@@ -500,8 +496,17 @@ impl Application {
         }
     }
 
+    /// Ctrl+Shift+V: the clipboard's text to the terminal showing.
+    pub(crate) fn paste_into_terminal(&mut self) {
+        if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok())
+            && let Some(terminal) = self.terminal()
+        {
+            terminal.paste(&text);
+        }
+    }
+
     /// Ctrl+Shift+C: copy the selected text. True if there was some.
-    fn copy_terminal_selection(&mut self) -> bool {
+    pub(crate) fn copy_terminal_selection(&mut self) -> bool {
         let Some((_, text)) = self.terminal_selection() else {
             return false;
         };

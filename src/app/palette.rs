@@ -179,10 +179,24 @@ impl Application {
         }
     }
 
+    /// The palette's own shortcuts, while it is open: they close it or
+    /// switch what it lists. False for any other command (ignored while
+    /// the palette is open).
+    pub(crate) fn palette_command(&mut self, command: Command) -> bool {
+        match command {
+            Command::ShowPalette => self.toggle_palette(),
+            Command::FindFile => self.toggle_file_finder(),
+            Command::FindInFiles => self.toggle_project_search(),
+            Command::ShowProblems => self.toggle_problems(),
+            _ => return false,
+        }
+        true
+    }
+
     /// Keys while the palette is open. It is modal: every key press is
     /// consumed. Returns false when the palette is closed.
     pub(crate) fn palette_key(&mut self, key_event: &KeyEvent) -> bool {
-        let Some(state) = self.window_state.as_mut() else {
+        let Some(state) = self.window_state.as_ref() else {
             return false;
         };
         if state.palette.is_none() {
@@ -196,25 +210,14 @@ impl Application {
         // The palette's own shortcuts close it or switch what it lists;
         // other shortcuts are ignored while it is open.
         let chord = Chord::from_event(key_event, mods);
-        match chord.and_then(|c| self.keymap.lookup(&c)) {
-            Some(Command::ShowPalette) => {
-                self.toggle_palette();
-                return true;
-            }
-            Some(Command::FindFile) => {
-                self.toggle_file_finder();
-                return true;
-            }
-            Some(Command::FindInFiles) => {
-                self.toggle_project_search();
-                return true;
-            }
-            Some(Command::ShowProblems) => {
-                self.toggle_problems();
-                return true;
-            }
-            _ => {}
+        if let Some(command) = chord.and_then(|c| self.keymap.lookup(&c))
+            && self.palette_command(command)
+        {
+            return true;
         }
+        let Some(state) = self.window_state.as_mut() else {
+            return true;
+        };
         // (Option on a Mac types characters, as `@` on some layouts.)
         if ctrl || mods.cmd || (alt && !cfg!(target_os = "macos")) {
             return true;

@@ -1,6 +1,12 @@
 # Changelog
 
-What changed in each version, newest first. Every pull request has a version of its own; the ones with a tag `vX.Y.Z` are releases, with downloads on the [releases page](https://github.com/bml303/lighted/releases).
+What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
+
+## Unreleased
+
+- macOS, step 3: the menus are in the Mac's menu bar, with the shortcuts that have Cmd. A **lighted** menu in front (About, Settings, Keymap, Services, Hide, Hide Others, Show All, Quit) and a **Window** menu behind (Minimize, Zoom, Full Screen, Bring All to Front). Cmd+H hides lighted and Cmd+M minimizes it again. A shortcut chosen from the menu does what the key does in the window: nothing while lighted asks about unsaved changes, and in the terminal Cmd+C and Cmd+V copy and paste.
+- On a Mac the window keeps its own buttons, under a transparent title bar over lighted's top strip (as high as the Mac's title bar); the title bar's text and buttons are drawn for a dark or a light theme, whichever the theme is. The empty part of the strip moves the window, and a double click zooms it. The menus are also in that strip, next to the Mac's buttons, and lighted draws the title: `custom_title_bar` is on by default on a Mac. Set to `false`, the menus are only in the menu bar and the strip is empty.
+- A keymap reload rebuilds the Mac's menu bar with the new shortcuts.
 
 ## 0.8.1
 

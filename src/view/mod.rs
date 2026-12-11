@@ -36,8 +36,8 @@ use crate::view::palette::Palette;
 use crate::view::zoom::line_height_for;
 
 use glyphon::{
-    Attrs, Buffer, Cache, ColorMode, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache,
-    TextAtlas, TextRenderer, Viewport,
+    Buffer, Cache, ColorMode, Cursor, FontSystem, Metrics, SwashCache, TextAtlas, TextRenderer,
+    Viewport,
 };
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState};
@@ -46,10 +46,9 @@ use winit::window::Window;
 use crate::editor::{Editor, PADDING};
 use crate::theme::Theme;
 use crate::view::layout::{
-    MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, SCROLLBAR_WIDTH, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT,
-    SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit,
+    MENU_FONT, MENU_ROW_HEIGHT, SCROLLBAR_WIDTH, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT, SIDEBAR_WIDTH,
+    STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit,
 };
-use crate::view::menu::MENUS;
 use crate::view::rects::create_rect_pipeline;
 use crate::view::search::FindState;
 use crate::view::sidebar::SidebarEntry;
@@ -334,37 +333,13 @@ impl WindowState {
         let bar_labels = bars::BarLabels::new(&mut font_system);
 
         // --- main menu bar (Phase 4b) ---------------------------------------
-        // One shaped buffer per title; menus are static, so this is built once.
-        let menu_metrics = Metrics::new(MENU_FONT, MENU_FONT * 1.5);
-        let mut menu_buffers = Vec::new();
-        let mut menu_widths = Vec::new();
-        for menu in MENUS {
-            let mut buf = Buffer::new(&mut font_system, menu_metrics);
-            buf.set_size(None, None);
-            buf.set_text(
-                menu.title,
-                &Attrs::new().family(Family::Monospace),
-                Shaping::Advanced,
-                None,
-            );
-            buf.shape_until_scroll(&mut font_system, false);
-            let text_w = buf
-                .cursor_position(&Cursor::new(0, menu.title.len()))
-                .map(|(x, _)| x)
-                .unwrap_or(0.0);
-            menu_widths.push(text_w + MENU_PADDING_X * 2.0);
-            menu_buffers.push(buf);
-        }
-        let mut menu_hit_rects = Vec::new();
-        let mut mx = 0.0;
-        for (i, w) in menu_widths.iter().enumerate() {
-            menu_hit_rects.push(TabHit {
-                index: i,
-                x: mx,
-                w: *w,
-            });
-            mx += w;
-        }
+        // (On a Mac the menus are in the screen's menu bar instead, and
+        // in the window only with `custom_title_bar`: see `use_title_bar`.)
+        let (menu_buffers, menu_hit_rects) = if cfg!(target_os = "macos") {
+            (Vec::new(), Vec::new())
+        } else {
+            menu::menu_titles(&mut font_system)
+        };
         // The palette's text is rebuilt whenever it changes (empty until then).
         let palette_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
