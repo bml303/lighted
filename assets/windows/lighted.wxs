@@ -38,7 +38,8 @@
     <!-- (A per-user install keeps each part's place in the registry: what
          Windows Installer goes by, under the user's profile.) -->
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
-      <Component Id="Executable">
+      <!-- (Files and a registry key path: its GUID must be given, and kept.) -->
+      <Component Id="Executable" Guid="AF6A54CF-85B4-43B8-85E0-073FD601080F">
         <File Id="lighted.exe" Source="$(Exe)" />
         <File Id="LICENSE" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE" Name="LICENSE.txt" />
         <File Id="LICENSE_FiraCode" Source="$(sys.SOURCEFILEDIR)..\fonts\LICENSE-FiraCode.txt" />
