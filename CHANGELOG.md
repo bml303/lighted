@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.1
+
+- With no `theme` set, lighted's built-in colors are used. Until now the first theme file found was, whichever sorted first in the themes folder or Zed's extensions, so a theme file put there (or a Zed theme installed) changed the colors unasked. Theme files are used when named in the `theme` setting or `LIGHTED_THEME`.
+
 ## 0.10.0
 
 - **Windows** (x64 and ARM64), the milestone's three steps:
