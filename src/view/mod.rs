@@ -116,6 +116,9 @@ pub(crate) struct WindowState {
     /// view whose minimap the mouse is held on.
     pub(crate) minimap: bool,
     pub(crate) minimap_drag: Option<usize>,
+    /// The window cannot be seen (covered, minimized, the screen locked
+    /// or asleep): nothing is drawn until it can.
+    pub(crate) occluded: bool,
     /// The text an input method is composing (see `preedit`), and it
     /// shaped.
     pub(crate) preedit: String,
@@ -435,6 +438,7 @@ impl WindowState {
             indent_guides: true,
             minimap: true,
             minimap_drag: None,
+            occluded: false,
             preedit: String::new(),
             preedit_buffer,
             ime_area: None,

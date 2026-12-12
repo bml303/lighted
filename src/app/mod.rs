@@ -258,6 +258,10 @@ pub(crate) struct Application {
     /// Set when the app should exit; acted on in `about_to_wait`, which has
     /// the event-loop handle.
     should_quit: bool,
+    /// A terminal's output arrived since its screen was last shown, and
+    /// when that was (see `app::terminal::terminal_frame`).
+    terminal_stale: bool,
+    terminal_shown_at: std::time::Instant,
 }
 
 impl Application {
@@ -374,6 +378,8 @@ impl Application {
             // `resumed`), where problems with the file can be shown.
             keymap: Keymap::default_keymap(),
             should_quit: false,
+            terminal_stale: false,
+            terminal_shown_at: std::time::Instant::now(),
         }
     }
 }
@@ -393,6 +399,11 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
+        // Nothing to draw for while the window cannot be seen: drawing
+        // would only keep the GPU busy (it is drawn when it shows again).
+        if state.occluded {
+            return;
+        }
         let size = state.window.inner_size();
         if (size.width, size.height) != (state.surface_config.width, state.surface_config.height) {
             resize_surface(state, size);
@@ -656,7 +667,9 @@ impl winit::application::ApplicationHandler for Application {
         }
         // The mouse may have rested on a symbol for long enough.
         let next_listener = self.sync_channel();
-        let wake = [next_answer, next_listener, next_run]
+        // A terminal's output is shown a frame at a time.
+        let next_frame = self.terminal_frame();
+        let wake = [next_answer, next_listener, next_run, next_frame]
             .into_iter()
             .flatten()
             .fold(next_save, std::time::Instant::min);
@@ -678,6 +691,20 @@ impl winit::application::ApplicationHandler for Application {
             // An accent and its letter, or what an input method composed.
             // Back in front, perhaps after installing a language server:
             // the missing ones are tried again.
+            WindowEvent::Occluded(occluded) => {
+                let Some(state) = self.window_state.as_mut() else {
+                    return;
+                };
+                state.occluded = occluded;
+                if !occluded {
+                    if self.terminal_stale {
+                        self.refresh_terminal();
+                    }
+                    if let Some(state) = self.window_state.as_ref() {
+                        state.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Focused(true) => {
                 self.lsp_unavailable.clear();
                 self.lsp_failed_at.clear();

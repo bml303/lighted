@@ -4,6 +4,7 @@
 //! backgrounds and the cursor drawn as rectangles. Along its top, a row of
 //! tabs, one per terminal, with `+` for another.
 
+use glyphon::cosmic_text::{AttrsList, BufferLine, LineEnding};
 use glyphon::cosmic_text::{Style as FontStyle, Weight};
 use glyphon::{Attrs, Buffer, Color, Shaping, Wrap};
 
@@ -333,14 +334,21 @@ impl WindowState {
         let (fg, bg) = (self.theme.foreground, self.theme.background);
         let base = crate::view::style::terminal_attrs().color(Color::rgb(fg.0, fg.1, fg.2));
 
-        // Runs of cells that look alike become one span of text.
-        let mut spans: Vec<(String, Attrs)> = Vec::new();
+        // Each row is a line of its own; runs of cells that look alike
+        // become one span of it. Only the rows that look different from
+        // before are shaped again: a program redrawing a line or two (a
+        // spinner, a progress bar) costs a line or two.
+        let mut lines: Vec<(String, AttrsList)> = Vec::with_capacity(rows.get() as usize);
         let mut backgrounds = Vec::new();
         for row in 0..rows.get() {
-            let mut run: Option<(String, (Rgb, bool, bool))> = None;
+            let mut text = String::new();
+            let mut attrs_list = AttrsList::new(&base);
+            let mut run: Option<(usize, (Rgb, bool, bool))> = None;
             let mut back_run: Option<(u16, u16, Rgb)> = None;
-            let mut end_run = |run: &mut Option<(String, (Rgb, bool, bool))>| {
-                if let Some((text, (color, bold, italic))) = run.take() {
+            let end_run = |run: &mut Option<(usize, (Rgb, bool, bool))>,
+                           text: &str,
+                           attrs_list: &mut AttrsList| {
+                if let Some((start, (color, bold, italic))) = run.take() {
                     let mut attrs = base.clone().color(Color::rgb(color.0, color.1, color.2));
                     if bold {
                         attrs = attrs.weight(Weight::BOLD);
@@ -348,7 +356,7 @@ impl WindowState {
                     if italic {
                         attrs = attrs.style(FontStyle::Italic);
                     }
-                    spans.push((text, attrs));
+                    attrs_list.add_span(start..text.len(), &attrs);
                 }
             };
             for col in 0..cols.get() {
@@ -370,34 +378,38 @@ impl WindowState {
                 }
                 let look = (front, cell.bold(), cell.italic());
                 if run.as_ref().is_some_and(|(_, last)| *last != look) {
-                    end_run(&mut run);
+                    end_run(&mut run, &text, &mut attrs_list);
                 }
-                let (text, _) = run.get_or_insert_with(|| (String::new(), look));
+                run.get_or_insert((text.len(), look));
                 match cell.contents() {
                     "" => text.push(' '),
                     contents => text.push_str(contents),
                 }
             }
-            end_run(&mut run);
+            end_run(&mut run, &text, &mut attrs_list);
             if let Some((start, len, color)) = back_run {
                 backgrounds.push((row, start, len, color));
             }
-            if row + 1 < rows.get() {
-                spans.push(("\n".to_string(), base.clone()));
-            }
+            lines.push((text, attrs_list));
         }
 
         let buffer = &mut self.terminal.buffer;
         buffer.set_wrap(Wrap::None);
         buffer.set_size(None, None);
-        buffer.set_rich_text(
-            spans
-                .iter()
-                .map(|(text, attrs)| (text.as_str(), attrs.clone())),
-            &base,
-            Shaping::Advanced,
-            None,
-        );
+        if buffer.lines.len() == lines.len() {
+            // (`set_text` leaves a line that looks the same alone.)
+            for (line, (text, attrs_list)) in buffer.lines.iter_mut().zip(lines) {
+                line.set_text(&text, LineEnding::default(), attrs_list);
+            }
+        } else {
+            buffer.lines = lines
+                .into_iter()
+                .map(|(text, attrs_list)| {
+                    BufferLine::new(text, LineEnding::default(), attrs_list, Shaping::Advanced)
+                })
+                .collect();
+        }
+        crate::view::doc::mark_changed(buffer);
         buffer.shape_until_scroll(&mut self.font_system, false);
         self.terminal.backgrounds = backgrounds;
         // Scrolled back, the cursor is somewhere below what is shown.

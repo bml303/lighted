@@ -4,6 +4,8 @@
 //! commands agents run go there, so that a program in yours (an agent
 //! itself, say) does not stand in their way.
 
+use std::time::{Duration, Instant};
+
 use winit::event::KeyEvent;
 use winit::keyboard::PhysicalKey;
 
@@ -11,6 +13,10 @@ use crate::app::Application;
 use crate::command::{Chord, Command, Mods};
 use crate::terminal::{MouseEvent, Terminal, key_bytes};
 use crate::view::terminal::{TabHit, TabLabel};
+
+/// The terminal's screen is shown anew at most this often (60 times a
+/// second) while output keeps coming.
+const TERMINAL_FRAME: Duration = Duration::from_millis(16);
 
 /// Commands whose keys still work while the terminal has the keyboard;
 /// every other key press belongs to the shell.
@@ -216,6 +222,8 @@ impl Application {
     /// Redraw the panel from the showing terminal's screen, and its row
     /// of tabs.
     pub(crate) fn refresh_terminal(&mut self) {
+        self.terminal_stale = false;
+        self.terminal_shown_at = Instant::now();
         let tabs: Vec<TabLabel> = self
             .terminals
             .iter()
@@ -252,8 +260,32 @@ impl Application {
             self.after_terminal_gone(index);
             return;
         }
-        self.refresh_terminal();
+        // Shown by `terminal_frame`, once per frame at most: a program
+        // that writes in many small pieces (an agent's spinner, a build's
+        // progress) would otherwise have the screen made anew for each.
+        self.terminal_stale = true;
         let _ = self.sync_runs();
+    }
+
+    /// Show the terminal's screen if output arrived since it was last
+    /// shown, unless that was less than a frame ago: then the time to
+    /// show it, for the event loop to wake up at. Nothing while the
+    /// window cannot be seen or the panel is closed (it is shown when
+    /// they are back).
+    pub(crate) fn terminal_frame(&mut self) -> Option<Instant> {
+        let hidden = self
+            .window_state
+            .as_ref()
+            .is_none_or(|s| s.occluded || !s.terminal.open);
+        if !self.terminal_stale || hidden {
+            return None;
+        }
+        let due = self.terminal_shown_at + TERMINAL_FRAME;
+        if Instant::now() < due {
+            return Some(due);
+        }
+        self.refresh_terminal();
+        None
     }
 
     /// Keep the terminals' screens the size of the panel (the window, the
