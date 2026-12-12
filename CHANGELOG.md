@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.3
+
+- A program that writes to the **terminal** in many small pieces (an agent's spinner, a progress bar) no longer takes a whole core and freezes the window: the screen is shown at most 60 times a second, and only the rows that changed are laid out anew. A loop printing 100 times a second took 100% of a core and made the window unresponsive; it now takes about 16%.
+- Nothing is drawn while the window cannot be seen (covered, minimized, the screen locked or asleep); it is brought up to date when it shows again. Coming back to the Mac after a while could freeze lighted for up to 20 s, while macOS took back the GPU memory it had kept drawing with.
+
 ## 0.10.2
 
 - **Open Recent Folder…** (Ctrl+Alt+O, on a Mac Cmd+Option+O; also in the File menu and the palette) lists the last 20 folders opened, most recent first; type to narrow them down, Enter opens one. They are kept in `recent_folders.json` in lighted's config folder.
