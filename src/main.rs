@@ -97,8 +97,8 @@ fn main() {
         None => Editor::new_empty(),
     };
 
-    // Phase 4a: Zed theme compatibility. Loads a Zed theme JSON from Zed's
-    // extensions dir (or $LIGHTED_THEME), falling back to the built-in palette.
+    // The theme $LIGHTED_THEME names, else the built-in palette; the `theme`
+    // setting replaces it once the settings are loaded.
     let theme = Theme::load();
 
     let event_loop = match event_loop() {
