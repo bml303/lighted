@@ -221,5 +221,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md
+          printf '\n---\n\nWindows code signing: [SignPath Foundation](https://signpath.org) ([code signing policy](https://github.com/%s#code-signing-policy)).\n' "$GITHUB_REPOSITORY" >> notes.md
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "lighted ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
