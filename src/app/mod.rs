@@ -453,10 +453,15 @@ impl winit::application::ApplicationHandler for Application {
         // drawn border does elsewhere).
         #[cfg(windows)]
         let attributes = {
+            use winit::platform::windows::IconExtWindows;
             use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            // The icon in lighted.exe (see build.rs), for the taskbar and
+            // Alt+Tab, which ask the window.
+            let icon = winit::window::Icon::from_resource(1, None).ok();
             attributes
                 .with_undecorated_shadow(custom_title_bar)
                 .with_corner_preference(CornerPreference::Round)
+                .with_window_icon(icon)
         };
         // (So that the desktop knows whose window this is: its launcher
         // and its icon go by this name.)

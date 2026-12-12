@@ -58,7 +58,7 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 
 /// The folder the MCP sockets go in (`lighted/` below it): one only the
 /// user can read. `$XDG_RUNTIME_DIR` where it is set; on a Mac otherwise
-/// the user's own temporary folder (`/var/folders/…/T`), which is the
+/// the user's own temporary folder (`/var/folders/â€¦/T`), which is the
 /// same for the app started from the Dock and the bridge started from a
 /// terminal; on Windows `%LOCALAPPDATA%`, which only the user can open.
 /// `None` when there is no such folder for certain.
@@ -390,7 +390,7 @@ fn path_between_marks(output: &str, mark: &str) -> Option<String> {
 }
 
 /// On Windows, where lighted is a windowed program (no console of its
-/// own): when it was started from a terminal, write to that terminal —
+/// own): when it was started from a terminal, write to that terminal â€”
 /// `lighted --version`, `--help`, and what goes wrong. Output that goes
 /// elsewhere already (a pipe, as `lighted --mcp` has) is left as it is.
 /// Elsewhere this does nothing.
@@ -475,6 +475,59 @@ fn find_on_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Makes Windows' icon, `assets/windows/lighted.ico`, from lighted's
+    /// SVG icon: run it when the SVG changes (the icon is kept in the
+    /// repository, so a build does not need this):
+    ///
+    ///   cargo test -- --ignored make_the_windows_icon
+    ///
+    /// The sizes are those Explorer, the taskbar and the Start menu ask
+    /// for, at 100% to 200% scaling.
+    #[test]
+    #[ignore]
+    fn make_the_windows_icon() {
+        use image::codecs::ico::{IcoEncoder, IcoFrame};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let svg = std::fs::read(root.join("assets/desktop/io.github.bml303.lighted.svg")).unwrap();
+        let tree = resvg::usvg::Tree::from_data(
+            &svg,
+            &resvg::usvg::Options::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let frames: Vec<IcoFrame> = [16, 20, 24, 32, 40, 48, 64, 96, 256]
+            .into_iter()
+            .map(|size: u32| {
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).unwrap();
+                let scale = size as f32 / tree.size().width();
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::from_scale(scale, scale),
+                    &mut pixmap.as_mut(),
+                );
+                // (tiny-skia's pixels are premultiplied; an icon's are not.)
+                let rgba: Vec<u8> = pixmap
+                    .pixels()
+                    .iter()
+                    .flat_map(|p| {
+                        let c = p.demultiply();
+                        [c.red(), c.green(), c.blue(), c.alpha()]
+                    })
+                    .collect();
+                let mut png = Vec::new();
+                image::RgbaImage::from_raw(size, size, rgba)
+                    .unwrap()
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .unwrap();
+                IcoFrame::with_encoded(png, size, size, image::ExtendedColorType::Rgba8).unwrap()
+            })
+            .collect();
+        let out = root.join("assets/windows");
+        std::fs::create_dir_all(&out).unwrap();
+        let file = std::fs::File::create(out.join("lighted.ico")).unwrap();
+        IcoEncoder::new(file).encode_images(&frames).unwrap();
+    }
 
     /// A server npm installed (a `.cmd` script) starts, once found.
     #[cfg(windows)]
