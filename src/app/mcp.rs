@@ -292,7 +292,9 @@ impl Application {
     fn mcp_describe(&self) -> Value {
         // (With links resolved, as the bridge resolves the agent's
         // directory: a project reached through a link is still found.)
-        let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let resolved = |path: &Path| {
+            crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
         let documents: Vec<PathBuf> = self
             .editors
             .iter()

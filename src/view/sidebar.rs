@@ -8,7 +8,9 @@
 //! too long for the sidebar is cut off at its edge — so row `n` is always
 //! `n` row-heights down, which is what clicking relies on.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use glyphon::cosmic_text::Wrap;
 use glyphon::{Attrs, Buffer, Color, Family, Metrics, Shaping};
@@ -27,6 +29,21 @@ const MAX_ROWS: usize = 20_000;
 const RESIZE_GRIP: f32 = 4.0;
 /// The document keeps at least this much width when the sidebar grows.
 const MIN_DOCUMENT_WIDTH: f32 = 240.0;
+
+/// How long what git said about the file tree's folder is reused when a
+/// folder in it is opened or closed (see `rebuild_sidebar_with`).
+const GIT_REUSE: Duration = Duration::from_secs(3);
+
+/// What git said about the file tree's folder, and when.
+pub(crate) struct SidebarGit {
+    /// The folder it was asked about (the tree's root then).
+    root: PathBuf,
+    at: Instant,
+    repo: Option<PathBuf>,
+    branch: String,
+    /// The files' states, by their path in the repository.
+    statuses: HashMap<String, git::FileState>,
+}
 
 /// One row in the file-tree sidebar.
 #[derive(Clone)]
@@ -280,7 +297,7 @@ impl WindowState {
         if !self.sidebar_expanded.remove(path) {
             self.sidebar_expanded.insert(path.to_path_buf());
         }
-        self.rebuild_sidebar();
+        self.rebuild_sidebar_with(false);
     }
 
     /// Scroll the tree by `rows` (positive = further down the list).
@@ -311,15 +328,48 @@ impl WindowState {
     /// expanded directory, look up git states, and re-shape. The selection
     /// stays on the same entry if it is still listed.
     pub(crate) fn rebuild_sidebar(&mut self) {
+        self.rebuild_sidebar_with(true);
+    }
+
+    /// `rebuild_sidebar`, asking git again only if `fresh`, or if what it
+    /// said last is older than `GIT_REUSE` or about another folder. Opening
+    /// and closing folders changes nothing git knows, and asking it takes
+    /// three programs started: on Windows that is felt on every click.
+    fn rebuild_sidebar_with(&mut self, fresh: bool) {
         let selected = self
             .sidebar_entries
             .get(self.sidebar_selected)
             .map(|entry| (entry.path.clone(), entry.change));
 
         let mut entries = Vec::new();
+        let root = self.sidebar_root.clone();
+        let reuse = !fresh
+            && self.sidebar_git.as_ref().is_some_and(|git| {
+                Some(&git.root) == root.as_ref() && git.at.elapsed() < GIT_REUSE
+            });
+        if !reuse {
+            self.sidebar_git = root.map(|root| {
+                let repo = git::repo_root(&root);
+                SidebarGit {
+                    branch: repo.as_deref().and_then(git::branch).unwrap_or_default(),
+                    // (Only the tree colors its rows by them.)
+                    statuses: match repo.as_deref() {
+                        Some(repo) if !self.sidebar_changes => git::statuses(repo),
+                        _ => HashMap::new(),
+                    },
+                    repo,
+                    root,
+                    at: Instant::now(),
+                }
+            });
+        }
+        let repo = self.sidebar_git.as_ref().and_then(|git| git.repo.clone());
         // The branch, for the status bar and the source-control list.
-        let repo = self.sidebar_root.as_deref().and_then(git::repo_root);
-        let branch = repo.as_deref().and_then(git::branch).unwrap_or_default();
+        let branch = self
+            .sidebar_git
+            .as_ref()
+            .map(|git| git.branch.clone())
+            .unwrap_or_default();
         self.set_branch(branch);
         self.git_dir = repo
             .as_deref()
@@ -343,14 +393,13 @@ impl WindowState {
             list_tree(root, 0, &self.sidebar_expanded, &mut entries);
 
             // Git state per file (Phase 3e), for the row colors.
-            if let Some(repo) = repo.as_deref() {
-                let states = git::statuses(repo);
+            if let (Some(repo), Some(git)) = (repo.as_deref(), self.sidebar_git.as_ref()) {
                 for entry in &mut entries {
-                    entry.state = entry
-                        .path
-                        .strip_prefix(repo)
-                        .ok()
-                        .and_then(|rel| states.get(rel.to_string_lossy().as_ref()).copied());
+                    // (git's paths have `/`, Windows' `\`.)
+                    entry.state = entry.path.strip_prefix(repo).ok().and_then(|rel| {
+                        let rel = git::git_separators(&rel.to_string_lossy());
+                        git.statuses.get(&rel).copied()
+                    });
                 }
             }
         }

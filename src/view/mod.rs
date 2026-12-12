@@ -146,6 +146,9 @@ pub(crate) struct WindowState {
     /// The repository's `.git` directory, watched for commits, staging
     /// and branch switches done elsewhere.
     pub(crate) git_dir: Option<std::path::PathBuf>,
+    /// What git said when the file tree was last listed, reused for a
+    /// moment (see `rebuild_sidebar_with`).
+    pub(crate) sidebar_git: Option<crate::view::sidebar::SidebarGit>,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -440,6 +443,7 @@ impl WindowState {
             review_status: None,
             question_status: None,
             git_dir: None,
+            sidebar_git: None,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,
             sidebar_top: 0,

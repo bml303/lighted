@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use winit::keyboard::{Key, KeyCode};
@@ -32,8 +33,8 @@ pub(crate) struct Terminal {
     /// The start of an escape sequence the output so far ended in the
     /// middle of (see `questions`).
     unfinished: Vec<u8>,
-    /// The shell is fish (its exit status is `$status`, not `$?`).
-    fish: bool,
+    /// The language of the shell (see `wrapped`).
+    shell: Dialect,
     /// The user has typed at the prompt since they last pressed Enter or
     /// Ctrl+C: a command run now would be mixed into their input.
     pub(crate) typed: bool,
@@ -58,7 +59,21 @@ struct Capture {
     parser: vt100::Parser,
     /// The exit status, once the command has finished.
     pub(crate) status: Option<i32>,
+    /// The end marker may overtake the output (see `LATE_OUTPUT`).
+    late_output: bool,
+    /// The end marker has come, with this status, and output last came at
+    /// this time: the status is the command's once output has stopped (see
+    /// `settle`).
+    ended: Option<(i32, Instant)>,
 }
+
+/// On Windows, ConPTY passes the markers on as soon as the shell prints
+/// them, but the output before them only when it next draws the screen,
+/// so the end marker may come first. The output is then taken in until it
+/// has stopped for `SETTLE`, and is what is above the line the shell's
+/// prompt (which is drawn in order) ends up on.
+const LATE_OUTPUT: bool = cfg!(windows);
+const SETTLE: Duration = Duration::from_millis(300);
 
 /// What a command run for an agent printed, as far as it has come.
 pub(crate) struct RunOutput {
@@ -75,14 +90,67 @@ pub(crate) struct RunOutput {
 const START: &[u8] = b"\x1b]777;lighted-run\x07";
 const END: &[u8] = b"\x1b]777;lighted-ran;";
 
+/// The language of the shell in a terminal, as far as running a command
+/// for an agent needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    /// sh, bash, zsh and the like.
+    Posix,
+    /// fish: its exit status is `$status`, not `$?`.
+    Fish,
+    /// PowerShell (`pwsh`, or Windows PowerShell): no `printf`.
+    PowerShell,
+    /// cmd.exe, which cannot print the markers: agents' commands are not
+    /// run there.
+    Cmd,
+}
+
+impl Dialect {
+    /// The shell the program `program` (a name or a path) is.
+    fn of(program: &str) -> Dialect {
+        let name = Path::new(program)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        if name.starts_with("fish") {
+            Dialect::Fish
+        } else if name == "pwsh" || name == "powershell" || name.starts_with("pwsh-") {
+            Dialect::PowerShell
+        } else if name == "cmd" {
+            Dialect::Cmd
+        } else {
+            Dialect::Posix
+        }
+    }
+}
+
 /// The line typed for `command`: it between the two markers, the second
 /// with the exit status. A leading space keeps it out of the history of
 /// bash (with the usual `ignorespace`), zsh (`HIST_IGNORE_SPACE`) and fish.
-fn wrapped(command: &str, fish: bool) -> String {
-    let status = if fish { "$status" } else { "$?" };
-    format!(
+/// `None` for a shell that cannot print the markers.
+fn wrapped(command: &str, shell: Dialect) -> Option<String> {
+    let status = match shell {
+        Dialect::Posix => "$?",
+        Dialect::Fish => "$status",
+        // `$?` says whether it went well; a program's own status is in
+        // `$LASTEXITCODE`. `[char]27` is ESC (Windows PowerShell does not
+        // know "`e"); like `\033` for printf, it is not ESC on the line
+        // echoed, only in what is printed.
+        Dialect::PowerShell => {
+            let esc = "$([char]27)";
+            let bel = "$([char]7)";
+            return Some(format!(
+                " Write-Host -NoNewline \"{esc}]777;lighted-run{bel}\"; {command}; \
+                 $lighted_status = if ($?) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }}; \
+                 Write-Host -NoNewline \"{esc}]777;lighted-ran;$lighted_status{bel}\"\r"
+            ));
+        }
+        Dialect::Cmd => return None,
+    };
+    Some(format!(
         " printf '\\033]777;lighted-run\\007'; {command}; printf '\\033]777;lighted-ran;%d\\007' {status}\r"
-    )
+    ))
 }
 
 /// What the mouse did, as a program that asked for the mouse is told.
@@ -144,19 +212,26 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 impl Capture {
-    fn new(cols: u16) -> Capture {
+    fn new(cols: u16, late_output: bool) -> Capture {
         let (rows, cols) = size(50, cols);
         Capture {
             pending: Vec::new(),
             started: false,
             parser: vt100::Parser::new(rows, cols, 20_000),
             status: None,
+            late_output,
+            ended: None,
         }
     }
 
     /// Take in output of the shell.
     fn take(&mut self, bytes: &[u8]) {
         if self.status.is_some() {
+            return;
+        }
+        if let Some((status, _)) = self.ended {
+            self.parser.process(bytes);
+            self.ended = Some((status, Instant::now()));
             return;
         }
         self.pending.extend_from_slice(bytes);
@@ -180,14 +255,35 @@ impl Capture {
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(-1);
             self.parser.process(&self.pending[..at]);
+            if self.late_output {
+                let after = self.pending[at + END.len() + bel + 1..].to_vec();
+                self.parser.process(&after);
+                self.ended = Some((status, Instant::now()));
+            } else {
+                self.status = Some(status);
+            }
             self.pending.clear();
-            self.status = Some(status);
             return;
         }
         // All but what could be the start of the end marker is output.
         let safe = self.pending.len().saturating_sub(END.len() + 12);
         self.parser.process(&self.pending[..safe]);
         self.pending.drain(..safe);
+    }
+
+    /// Once output has stopped long enough after the end marker, as of
+    /// `now`, the command has finished: the prompt's line is not its
+    /// output, and the status is its. Until then, when to look again.
+    fn settle(&mut self, now: Instant) -> Option<Instant> {
+        let (status, last) = self.ended?;
+        if now < last + SETTLE {
+            return Some(last + SETTLE);
+        }
+        // (From the start of the cursor's line to the end of the screen.)
+        self.parser.process(b"\r\x1b[J");
+        self.status = Some(status);
+        self.ended = None;
+        None
     }
 }
 
@@ -256,9 +352,10 @@ fn questions(unfinished: &mut Vec<u8>, bytes: &[u8]) -> Vec<Question> {
 /// is only a fallback — it is whatever the program that started us had,
 /// which need not be the user's choice.
 fn user_shell() -> String {
+    let fallback = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
     crate::platform::login_shell()
         .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "/bin/sh".to_string())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
@@ -278,21 +375,19 @@ fn pty_size(rows: u16, cols: u16) -> PtySize {
 impl Terminal {
     /// Start `shell` — or, for `None`, the user's login shell — in `cwd`,
     /// on a screen of `rows` × `cols`. `wake` is called (from another
-    /// thread) whenever there is output.
+    /// thread) whenever there is output, and when the shell has exited.
     pub(crate) fn spawn(
         shell: Option<&str>,
         cwd: &Path,
         rows: u16,
         cols: u16,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Clone + Send + 'static,
     ) -> Result<Terminal, String> {
         let pair = native_pty_system()
             .openpty(pty_size(rows, cols))
             .map_err(|e| e.to_string())?;
         let shell = shell.map_or_else(user_shell, String::from);
-        let fish = Path::new(&shell)
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("fish"));
+        let dialect = Dialect::of(&shell);
         let mut command = CommandBuilder::new(shell);
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
@@ -308,6 +403,18 @@ impl Terminal {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
 
         let (tx, output) = channel();
+        // On Windows reading does not end when the shell exits (only when
+        // the pseudo-console is closed): the process is waited for instead.
+        #[cfg(windows)]
+        if let Some(pid) = child.process_id() {
+            let (tx, wake) = (tx.clone(), wake.clone());
+            std::thread::spawn(move || {
+                crate::platform::wait_for_exit(pid);
+                if tx.send(None).is_ok() {
+                    wake();
+                }
+            });
+        }
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
             loop {
@@ -335,7 +442,7 @@ impl Terminal {
             output,
             exited: false,
             unfinished: Vec::new(),
-            fish,
+            shell: dialect,
             typed: false,
             capture: None,
             agent: false,
@@ -414,11 +521,7 @@ impl Terminal {
     /// The name of the program in the foreground: the shell's, or that
     /// of what it runs (as the system has it).
     pub(crate) fn program(&self) -> String {
-        let pid = self
-            .master
-            .process_group_leader()
-            .map(|pid| pid as u32)
-            .or_else(|| self.child.process_id());
+        let pid = self.foreground().or_else(|| self.child.process_id());
         pid.and_then(crate::platform::process_name)
             .unwrap_or_else(|| "terminal".to_string())
     }
@@ -426,13 +529,37 @@ impl Terminal {
     /// Is a program running in the shell (in the foreground), so that a
     /// command typed now would go to it rather than to the shell? Unknown
     /// counts as busy.
+    #[cfg(unix)]
     pub(crate) fn busy(&self) -> bool {
         let shell = self.child.process_id();
-        let foreground = self.master.process_group_leader();
-        match (shell, foreground) {
-            (Some(shell), Some(foreground)) => foreground as i64 != i64::from(shell),
+        match (shell, self.foreground()) {
+            (Some(shell), Some(foreground)) => foreground != shell,
             _ => true,
         }
+    }
+
+    /// Is a program running in the shell, so that a command typed now
+    /// would go to it rather than to the shell? Unknown counts as busy.
+    /// (Windows has no foreground process group: a child process of the
+    /// shell is what makes it busy.)
+    #[cfg(windows)]
+    pub(crate) fn busy(&self) -> bool {
+        self.child.process_id().is_none() || self.foreground().is_some()
+    }
+
+    /// The process in the foreground: the leader of the terminal's
+    /// foreground process group (the shell, or the job it runs).
+    #[cfg(unix)]
+    fn foreground(&self) -> Option<u32> {
+        let leader = self.master.process_group_leader()?;
+        u32::try_from(leader).ok()
+    }
+
+    /// The program the shell runs, if it runs one (Windows has no process
+    /// groups: see `platform::shell_child`).
+    #[cfg(windows)]
+    fn foreground(&self) -> Option<u32> {
+        crate::platform::shell_child(self.child.process_id()?)
     }
 
     /// Run `command` for an agent: typed at the prompt, wrapped so that its
@@ -449,9 +576,13 @@ impl Terminal {
         if self.typed {
             return Err("the user has typed at the terminal's prompt".to_string());
         }
+        let line = wrapped(command, self.shell).ok_or(
+            "the terminal's shell is cmd.exe, which cannot report how a command ended: \
+             set terminal_shell to PowerShell",
+        )?;
         let (_, cols) = self.size();
-        self.capture = Some(Capture::new(cols));
-        self.write(wrapped(command, self.fish).as_bytes());
+        self.capture = Some(Capture::new(cols, LATE_OUTPUT));
+        self.write(line.as_bytes());
         Ok(())
     }
 
@@ -459,10 +590,18 @@ impl Terminal {
     /// `count` lines, and its exit status once it has finished.
     pub(crate) fn run_output(&mut self, count: usize) -> Option<RunOutput> {
         let capture = self.capture.as_mut()?;
+        capture.settle(Instant::now());
         Some(RunOutput {
             lines: recent_lines(&mut capture.parser, count),
             status: capture.status,
         })
+    }
+
+    /// When the command run for an agent, whose end marker has come, will
+    /// count as finished if no more output comes (see `Capture::settle`).
+    pub(crate) fn run_settles_at(&self) -> Option<Instant> {
+        let (_, last) = self.capture.as_ref()?.ended?;
+        Some(last + SETTLE)
     }
 
     /// Paste `text` as if typed — marked as a paste, if the program
@@ -768,18 +907,44 @@ mod tests {
 
     #[test]
     fn a_command_is_wrapped_between_markers() {
-        let line = wrapped("cargo test", false);
+        let line = wrapped("cargo test", Dialect::Posix).unwrap();
         assert!(
             line.starts_with(" printf '\\033]777;lighted-run\\007'; cargo test; "),
             "{line}"
         );
         assert!(line.ends_with(" $?\r"), "{line}");
-        assert!(wrapped("ls", true).ends_with(" $status\r"));
+        assert!(
+            wrapped("ls", Dialect::Fish)
+                .unwrap()
+                .ends_with(" $status\r")
+        );
+        let line = wrapped("cargo test", Dialect::PowerShell).unwrap();
+        assert!(
+            line.starts_with(
+                " Write-Host -NoNewline \"$([char]27)]777;lighted-run$([char]7)\"; cargo test; "
+            ),
+            "{line}"
+        );
+        assert!(line.contains("$LASTEXITCODE"), "{line}");
+        assert_eq!(wrapped("dir", Dialect::Cmd), None);
+    }
+
+    #[test]
+    fn the_shell_is_known_by_its_program() {
+        assert_eq!(Dialect::of("/bin/bash"), Dialect::Posix);
+        assert_eq!(Dialect::of("/usr/bin/fish"), Dialect::Fish);
+        assert_eq!(Dialect::of("pwsh.exe"), Dialect::PowerShell);
+        assert_eq!(
+            Dialect::of(r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe"),
+            Dialect::PowerShell
+        );
+        assert_eq!(Dialect::of("pwsh-preview"), Dialect::PowerShell);
+        assert_eq!(Dialect::of(r"C:\Windows\system32\cmd.exe"), Dialect::Cmd);
     }
 
     #[test]
     fn the_output_between_the_markers_is_collected() {
-        let mut capture = Capture::new(40);
+        let mut capture = Capture::new(40, false);
         // The shell echoes the line (the markers as text, not sequences)…
         capture.take(b" printf '\\033]777;lighted-run\\007'; ls\r\n");
         assert!(!capture.started);
@@ -791,6 +956,28 @@ mod tests {
         capture.take(b"$ ");
         assert_eq!(capture.status, Some(2));
         assert_eq!(recent_lines(&mut capture.parser, 10), ["a.txt", "b.txt"]);
+    }
+
+    /// As ConPTY sends it: the end marker before the output it follows,
+    /// then the prompt.
+    #[test]
+    fn output_after_the_end_marker_is_taken_until_it_stops() {
+        let mut capture = Capture::new(40, true);
+        capture.take(b"\x1b]777;lighted-run\x07\x1b[m");
+        capture.take(b"\x1b]777;lighted-ran;0\x07");
+        capture.take(b"lighted\r\nsecond");
+        capture.take(b"\r\nPS C:\\> ");
+        // Just after output: not yet.
+        let now = Instant::now();
+        assert!(capture.settle(now).is_some_and(|at| at > now));
+        assert_eq!(capture.status, None);
+        // Quiet long enough: finished, without the prompt.
+        assert_eq!(capture.settle(now + SETTLE * 2), None);
+        assert_eq!(capture.status, Some(0));
+        assert_eq!(recent_lines(&mut capture.parser, 10), ["lighted", "second"]);
+        // (Nothing is taken in after that.)
+        capture.take(b"more\r\n");
+        assert_eq!(recent_lines(&mut capture.parser, 10), ["lighted", "second"]);
     }
 
     fn press(key: KeyCode, typed: &str, mods: (bool, bool, bool), app: bool) -> Option<Vec<u8>> {
@@ -875,8 +1062,58 @@ mod tests {
 
     #[test]
     fn the_login_shell_is_a_program() {
-        // Whatever it is here, it is a program that exists.
-        assert!(Path::new(&user_shell()).exists());
+        // Whatever it is here, it is a program that exists (on Windows a
+        // name, found on the PATH).
+        let shell = user_shell();
+        let found = Path::new(&shell).exists()
+            || std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path).any(|dir| dir.join(&shell).is_file())
+            });
+        assert!(found, "{shell}");
+    }
+
+    /// Wait until `done` holds for `terminal` (at most 20 seconds:
+    /// PowerShell may take a while to start), reading its output.
+    fn wait_for(terminal: &mut Terminal, done: impl Fn(&mut Terminal) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done(terminal) && std::time::Instant::now() < deadline {
+            terminal.drain();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        done(terminal)
+    }
+
+    /// An agent's command runs in the user's shell, and what it prints
+    /// and how it ended are told apart from the rest.
+    #[test]
+    fn a_command_for_an_agent_reports_its_output_and_status() {
+        let mut terminal = Terminal::spawn(None, Path::new("/"), 24, 100, || {}).expect("spawn");
+        let (ok, failing) = if cfg!(windows) {
+            ("Write-Output ('li' + 'ghted')", "cmd /c exit 3")
+        } else {
+            ("printf 'li%sed\\n' ght", "sh -c 'exit 3'")
+        };
+        // Once the shell is ready: it has printed its prompt.
+        let prompt = |t: &mut Terminal| !t.screen().contents().trim().is_empty();
+        assert!(wait_for(&mut terminal, prompt));
+        terminal.run(ok).expect("run");
+        let finished = |t: &mut Terminal| t.run_output(10).is_some_and(|o| o.status.is_some());
+        assert!(
+            wait_for(&mut terminal, finished),
+            "{}",
+            terminal.screen().contents()
+        );
+        let output = terminal.run_output(10).unwrap();
+        assert_eq!(output.status, Some(0));
+        assert!(
+            output.lines.iter().any(|line| line == "lighted"),
+            "{:?}",
+            output.lines
+        );
+
+        terminal.run(failing).expect("run");
+        assert!(wait_for(&mut terminal, finished));
+        assert_eq!(terminal.run_output(10).unwrap().status, Some(3));
     }
 
     #[test]
@@ -911,8 +1148,10 @@ mod tests {
         assert_eq!(ask(&mut rest, b"\x1b[1c\x1b[2J\x1b[H"), []);
     }
 
-    /// A program that asks where the cursor is gets told.
+    /// A program that asks where the cursor is gets told. (`stty` and `dd`:
+    /// not on Windows.)
     #[test]
+    #[cfg(unix)]
     fn the_shell_is_answered() {
         let mut terminal =
             Terminal::spawn(Some("/bin/sh"), Path::new("/"), 24, 80, || {}).expect("spawn");
@@ -961,23 +1200,21 @@ mod tests {
     fn a_shell_runs_and_its_output_reaches_the_screen() {
         let mut terminal = Terminal::spawn(None, Path::new("/"), 24, 80, || {}).expect("spawn");
         assert_eq!(terminal.size(), (24, 80));
-        terminal.send(b"printf 'li%sed\\n' ght\r");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !terminal.screen().contents().contains("lighted")
-            && std::time::Instant::now() < deadline
-        {
-            terminal.drain();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        if cfg!(windows) {
+            terminal.send(b"Write-Output ('li' + 'ghted')\r");
+        } else {
+            terminal.send(b"printf 'li%sed\\n' ght\r");
         }
-        assert!(terminal.screen().contents().contains("lighted"));
+        let printed = |t: &mut Terminal| t.screen().contents().contains("lighted");
+        assert!(
+            wait_for(&mut terminal, printed),
+            "{}",
+            terminal.screen().contents()
+        );
 
         terminal.resize(10, 40);
         assert_eq!(terminal.size(), (10, 40));
         terminal.send(b"exit\r");
-        while !terminal.exited && std::time::Instant::now() < deadline {
-            terminal.drain();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(terminal.exited);
+        assert!(wait_for(&mut terminal, |t| t.exited));
     }
 }

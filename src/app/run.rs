@@ -161,23 +161,21 @@ impl Application {
         self.answer_waiters();
     }
 
-    /// Called after the terminal's output is taken in: a command that has
-    /// finished is done, and one whose terminal has gone is, too.
-    pub(crate) fn sync_runs(&mut self) {
-        let Some(running) = self
+    /// Called after the terminal's output is taken in, and before the
+    /// event loop sleeps: a command that has finished is done, and one
+    /// whose terminal has gone is, too. Returns when to look again, if a
+    /// command is about to count as finished (see `Terminal::run_settles_at`).
+    pub(crate) fn sync_runs(&mut self) -> Option<std::time::Instant> {
+        let running = self
             .runs
             .iter()
-            .position(|r| matches!(r.state, State::Running { .. }))
-        else {
-            return;
-        };
-        let output = self
-            .agent_terminal()
-            .and_then(|t| t.run_output(MAX_OUTPUT_LINES));
+            .position(|r| matches!(r.state, State::Running { .. }))?;
+        let terminal = self.agent_terminal();
+        let output = terminal.and_then(|t| t.run_output(MAX_OUTPUT_LINES));
         match output {
             Some(output) => {
                 let Some(status) = output.status else {
-                    return;
+                    return self.agent_terminal().and_then(|t| t.run_settles_at());
                 };
                 self.runs[running].state = State::Finished {
                     status,
@@ -190,6 +188,7 @@ impl Application {
             }
         }
         self.answer_waiters();
+        None
     }
 
     /// What became of command `id`, if it has finished or will not run.

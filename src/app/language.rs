@@ -6,6 +6,11 @@ use crate::app::Application;
 use crate::language;
 use crate::lsp;
 
+/// How long after a language server failed to start it is not tried
+/// again for the documents opened meanwhile (coming back to the window
+/// tries again at once).
+const LSP_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The workspace a language server should analyze for `file`: the nearest
 /// ancestor directory containing one of `markers` (`Cargo.toml`,
 /// `package.json`, …), or failing that the file's own directory. `file`
@@ -183,6 +188,18 @@ impl Application {
             {
                 return;
             }
+            // Not tried again for each document opened right after it
+            // failed: starting it, to see it fail, can take most of a
+            // second (rustup's `rust-analyzer` without the component).
+            if self
+                .lsp_failed_at
+                .get(server.program)
+                .is_some_and(|at| at.elapsed() < LSP_RETRY_AFTER)
+            {
+                let tried = self.lsp_unavailable.entry(server.program).or_default();
+                tried.insert(id);
+                return;
+            }
             let Some(proxy) = self.lsp_wakeup.clone() else {
                 return; // window not up yet; try again on the next sync
             };
@@ -199,6 +216,7 @@ impl Application {
                 Some(client) => {
                     self.lsp_clients.insert(key.clone(), client);
                     self.lsp_unavailable.remove(server.program);
+                    self.lsp_failed_at.remove(server.program);
                 }
                 None => {
                     eprintln!(
@@ -207,6 +225,8 @@ impl Application {
                     );
                     let tried = self.lsp_unavailable.entry(server.program).or_default();
                     tried.insert(id);
+                    self.lsp_failed_at
+                        .insert(server.program, std::time::Instant::now());
                     self.hint_missing_server();
                     return;
                 }
@@ -379,9 +399,10 @@ mod tests {
         assert_eq!(root(std::path::Path::new("src/view/mod.rs")), here);
         assert_eq!(root(&here.join("src/app/mod.rs")), here);
         // No Cargo.toml above: the file's own directory.
+        // (On Windows, on the current drive.)
         assert_eq!(
             root(std::path::Path::new("/nonexistent-dir/x.rs")),
-            std::path::Path::new("/nonexistent-dir")
+            std::path::absolute("/nonexistent-dir").unwrap()
         );
     }
 }

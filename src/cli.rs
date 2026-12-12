@@ -52,7 +52,8 @@ Options:
                    a coding agent's prompt (a Claude Code hook runs it)
   --               what follows are paths, even if they start with `-`
 
-Files (in $XDG_CONFIG_HOME/lighted, or ~/.config/lighted):
+Files (in $XDG_CONFIG_HOME/lighted, or ~/.config/lighted; on Windows in
+%APPDATA%\\lighted):
   settings.toml, keymap.json, snippets.json, session.json
 
 Environment:
@@ -199,6 +200,12 @@ mod tests {
         assert_eq!(files(&["a.rs:0"]), [file("a.rs:0", None, None)]);
         assert_eq!(files(&[":4"]), [file(":4", None, None)]);
         assert_eq!(files(&["a:b:9"]), [file("a:b", Some(9), None)]);
+        // A Windows drive's colon is part of the name.
+        let windows = r"C:\src\a.rs";
+        assert_eq!(files(&[windows]), [file(windows, None, None)]);
+        let at = |place: &str| format!("{windows}:{place}");
+        assert_eq!(files(&[&at("12")]), [file(windows, Some(12), None)]);
+        assert_eq!(files(&[&at("12:5")]), [file(windows, Some(12), Some(5))]);
     }
 
     /// Every version is in the changelog (a release takes its notes from

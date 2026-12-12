@@ -86,11 +86,7 @@ impl FileWatcher {
 
 /// The directory to watch for `file`: its parent, canonical.
 fn watch_dir(file: &Path) -> Option<PathBuf> {
-    std::path::absolute(file)
-        .ok()?
-        .parent()?
-        .canonicalize()
-        .ok()
+    crate::platform::canonicalize(std::path::absolute(file).ok()?.parent()?).ok()
 }
 
 impl Application {
@@ -129,7 +125,7 @@ impl Application {
             tree_dirs
                 .iter()
                 .take(MAX_TREE_WATCHES)
-                .filter_map(|dir| dir.canonicalize().ok()),
+                .filter_map(|dir| crate::platform::canonicalize(dir).ok()),
         );
         files.set_watched(wanted);
         files.wanted_for = (sources, tree_dirs);
@@ -153,7 +149,7 @@ impl Application {
                 .and_then(|source| std::path::absolute(source).ok())
                 .filter(|path| {
                     // Events name the file inside its (canonical) directory.
-                    let canonical = path.canonicalize().ok();
+                    let canonical = crate::platform::canonicalize(path).ok();
                     changed.contains(path) || canonical.is_some_and(|p| changed.contains(&p))
                 });
             if let Some(path) = on_disk {
@@ -196,7 +192,7 @@ impl Application {
         let shown: BTreeSet<PathBuf> = state
             .sidebar_dirs()
             .iter()
-            .filter_map(|dir| dir.canonicalize().ok())
+            .filter_map(|dir| crate::platform::canonicalize(dir).ok())
             .collect();
         if state.sidebar_open
             && changed
@@ -266,7 +262,7 @@ mod tests {
     fn writes_in_a_watched_directory_are_reported_until_unwatched() {
         let dir = std::env::temp_dir().join(format!("lighted-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::platform::canonicalize(dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "one").unwrap();
 

@@ -203,11 +203,12 @@ impl Application {
         if let Some(state) = self.window_state.as_mut() {
             state.terminal.focused = false;
         }
-        let canonical = std::fs::canonicalize(&path).ok();
+        let canonical = crate::platform::canonicalize(&path).ok();
         let same_file = |e: &Editor| {
             e.source.as_deref().is_some_and(|s| {
                 let s = std::path::Path::new(s);
-                s == path || (canonical.is_some() && std::fs::canonicalize(s).ok() == canonical)
+                s == path
+                    || (canonical.is_some() && crate::platform::canonicalize(s).ok() == canonical)
             })
         };
         if let Some(doc) = self.editors.iter().position(same_file) {

@@ -108,7 +108,7 @@ A file that does not exist yet opens empty and is made by saving. One that canno
 
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
 
-Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux and on macOS (Apple Silicon): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
+Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
 
 **Keyboard controls:**
 - **Type** to insert text

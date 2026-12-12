@@ -98,6 +98,9 @@ pub(crate) struct Application {
     /// those, but for a document opened later, and for all of them when
     /// the window comes back to the front (it may be installed now).
     lsp_unavailable: HashMap<&'static str, HashSet<u64>>,
+    /// When each of those last failed to start: for a while after that it
+    /// is not tried again for documents opened (see `LSP_RETRY_AFTER`).
+    lsp_failed_at: HashMap<&'static str, std::time::Instant>,
     /// The document the status bar last said the language server of is
     /// missing (`Editor::id`): said again when another becomes active.
     lsp_hint_doc: Option<u64>,
@@ -293,6 +296,7 @@ impl Application {
             window_state: None,
             lsp_clients: HashMap::new(),
             lsp_unavailable: HashMap::new(),
+            lsp_failed_at: HashMap::new(),
             lsp_hint_doc: None,
             lsp_open: HashMap::new(),
             lsp_server: None,
@@ -570,6 +574,9 @@ impl winit::application::ApplicationHandler for Application {
         // for a decision may have waited long enough.
         let next_answer = self.sync_proposals();
         self.sync_questions();
+        // An agent's command may have finished (output stopped after its
+        // end marker: see `Terminal::run_settles_at`).
+        let next_run = self.sync_runs();
         // Another document may be active, whose server is missing.
         self.hint_missing_server();
         let review = self
@@ -585,7 +592,7 @@ impl winit::application::ApplicationHandler for Application {
         }
         // The mouse may have rested on a symbol for long enough.
         let next_listener = self.sync_channel();
-        let wake = [next_answer, next_listener]
+        let wake = [next_answer, next_listener, next_run]
             .into_iter()
             .flatten()
             .fold(next_save, std::time::Instant::min);
@@ -607,7 +614,10 @@ impl winit::application::ApplicationHandler for Application {
             // An accent and its letter, or what an input method composed.
             // Back in front, perhaps after installing a language server:
             // the missing ones are tried again.
-            WindowEvent::Focused(true) => self.lsp_unavailable.clear(),
+            WindowEvent::Focused(true) => {
+                self.lsp_unavailable.clear();
+                self.lsp_failed_at.clear();
+            }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.ime_commit(&text),
             // An accent waiting for its letter (empty: no longer).
             WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {

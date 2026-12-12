@@ -31,7 +31,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 - **MCP interface**: see the section below.
 - **Custom title bar**: see the section at the end. After the MCP interface, or between its steps.
-- **macOS**: see the section at the end. The first platform after Linux, because it can be tested on real hardware; Windows would follow (see there).
+- **macOS** and **Windows**: see the sections at the end. macOS was the first platform after Linux, because it could be tested on real hardware; Windows followed.
 - **Language packs**: see the section at the end. Next after macOS: the languages lighted does not know are what you miss most, and adding one needs data, not code.
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly, and language packs add whole languages the same way. What is left is plugins that run code; whether they are needed is decided once language packs are in use.
 
@@ -178,9 +178,24 @@ lighted runs on Linux only. Most of what it is built on already works on a Mac: 
 3. **Menu and title bar** (1 session): the menus in the Mac's menu bar, the transparent title bar. *Built in 0.8.2:* the menu bar comes from `MENUS` with muda, plus the lighted and Window menus every Mac app has. Only Cmd shortcuts go in the menu, because macOS hands a menu's key to the menu before the window: Ctrl and Option keys stay with the terminal and typing. A menu command does what its key does in the window (`app::mac_menu`). The window's top strip stays, 28 points high, under a transparent title bar that follows the theme's dark or light. The menus are also in that strip, right of the Mac's buttons: `custom_title_bar` is on by default on a Mac.
 4. **The app and the release** (1–2 sessions): the bundle, the icon, signing and notarization, the release workflow, the README's install section for a Mac. *Built in 0.8.2:* `scripts/package-macos.sh` makes `lighted.app` (Info.plist and icon from `assets/macos/`, the icon made from the SVG by `scripts/macos-icon.sh`) and zips it with `ditto`; the release workflow runs it on macOS 15. It signs with the Developer ID and notarizes with the repository's Apple secrets (ad hoc in a fork without them); on your own Mac a keychain profile does it (`NOTARY_PROFILE`).
 
-### Windows, after that
+## Windows
 
-Most of the porting for the Mac is also the porting for Windows: keeping what asks Linux directly in one place, config and runtime folders, process names, the PATH. What Windows adds: named pipes instead of Unix sockets for the MCP bridge; ConPTY with PowerShell as the default shell, and `run_in_terminal`'s command wrapping written for PowerShell; Windows' process APIs for the tab names and the busy check; and testing in a Windows VM (the free evaluation images) or under Parallels on the Mac, since there is no Windows machine. Its title bar stays the system's: a custom one would lose Snap Layouts.
+Most of the porting for the Mac was also the porting for Windows: what asks the system directly is in `src/platform.rs`. wgpu draws with DirectX 12 (or Vulkan), and winit, the clipboard, the file dialogs, file watching and the pseudo-terminal (ConPTY, through portable-pty) work as they are. Tested on a Windows 11 machine on ARM64.
+
+### What has to change
+
+- **Where things are.** The config in `%APPDATA%\lighted` (where Windows programs keep their settings; `$XDG_CONFIG_HOME` still wins); the MCP sockets in `%LOCALAPPDATA%\lighted`, which only the user can open; Zed's extensions in `%LOCALAPPDATA%\Zed`.
+- **The MCP bridge.** Windows has had AF_UNIX sockets since Windows 10 1803, so the bridge keeps its sockets (through the `uds_windows` crate: std has them only behind an unstable feature) instead of named pipes. The folder's access list does what mode 0700 does elsewhere.
+- **Paths.** `canonicalize` gives `\\?\C:\…` on Windows, which git and language servers do not understand and which does not compare equal to `C:\…`: `platform::canonicalize` drops the prefix where it is not needed, and clippy (`clippy.toml`) refuses the std one. File URIs are `file:///C:/…`; a server's `c:` comes back as `C:`. git writes `C:/…` and wants `/` in paths inside the repository.
+- **The terminal.** PowerShell is the shell (`pwsh` where it is installed, else Windows PowerShell). There are no process groups: the program a tab is named after, and what makes the shell busy, is the shell's newest child process. ConPTY does not end the output when the shell exits, so the shell's process is waited for.
+- **`run_in_terminal`.** The markers around a command are printed with `Write-Host` and `[char]27`, and the status is `$?` or `$LASTEXITCODE`. ConPTY passes the markers on at once but the output only when it next draws, so the end marker may come first: the output is taken in until it has stopped for 300 ms, without the prompt's line. In cmd.exe, which cannot print the markers, agents' commands are refused.
+- **Keys** are Linux's, except that AltGr arrives as Ctrl+Alt: a key pressed with both that types a character and is not bound is typing (`@`, `{`, `|` on many layouts). The **title bar** stays the system's: a custom one would lose Snap Layouts.
+
+### Steps
+
+1. **It builds and starts** (1 session): CI on Windows (x64 and ARM64), the folders, the sockets, the paths, the terminal and `run_in_terminal` as above. *Built, not yet released.* Tested on Windows 11 (ARM64): the window, the file tree with git, highlighting, the tests (the terminal ones against real PowerShell in ConPTY).
+2. **Daily use** (1–2 sessions): language servers started as `.cmd` shims (npm installs `typescript-language-server.cmd`, which `Command` does not find by its bare name), Explorer's "Open with", high-DPI and mixed-DPI monitors, the window's icon.
+3. **The release** (1 session): a zip with `lighted.exe` (x64 and ARM64) from the release workflow, the icon in the executable, the README's install section. Signing would stop SmartScreen's warning but needs a certificate.
 
 ## Language packs
 

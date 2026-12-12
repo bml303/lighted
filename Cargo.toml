@@ -52,3 +52,13 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22.2", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# AF_UNIX sockets (Windows 10 1803 and later), for the MCP bridge: std
+# has them only behind an unstable feature.
+uds_windows = "1.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }

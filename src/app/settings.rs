@@ -907,7 +907,7 @@ impl Application {
         let Some(path) = settings_path() else {
             return false;
         };
-        let canonical = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        let canonical = |p: &std::path::Path| crate::platform::canonicalize(p).ok();
         canonical(std::path::Path::new(source)).is_some_and(|s| Some(s) == canonical(&path))
     }
 }

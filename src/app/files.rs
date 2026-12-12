@@ -129,7 +129,7 @@ impl Application {
             .map(|p| p.to_path_buf())
             .or_else(|| self.window_state.as_ref()?.sidebar_root.clone())
             // Dialogs want an absolute directory.
-            .and_then(|p| std::fs::canonicalize(p).ok());
+            .and_then(|p| crate::platform::canonicalize(p).ok());
         let file_name = file
             .as_deref()
             .and_then(|p| p.file_name())
