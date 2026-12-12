@@ -46,6 +46,7 @@ mod linediff;
 mod lsp;
 mod markdown;
 mod mcp;
+mod media;
 mod platform;
 mod project;
 mod snippet;

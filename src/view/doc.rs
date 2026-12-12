@@ -92,6 +92,11 @@ pub(crate) struct DocView {
     pub(crate) sticky_lines: Vec<usize>,
     pub(crate) sticky_buffer: Buffer,
     pub(crate) sticky_key: (Vec<usize>, u64),
+    /// Set if the document is a picture or a PDF (see `view::picture`).
+    pub(crate) picture: Option<crate::view::picture::PictureView>,
+    /// The document is bytes shown as hex (see `media`): its rows are
+    /// never wrapped, whatever the setting.
+    pub(crate) hex: bool,
 }
 
 /// Digits the line-number column needs for a document of `n_lines` lines.
@@ -262,7 +267,15 @@ impl WindowState {
             Some(self.text_width_in(pane, line_number_width)),
             Some(self.text_viewport_height()),
         );
-        text_buffer.set_wrap(self.wrap());
+        let hex = editor
+            .binary
+            .as_ref()
+            .is_some_and(|b| matches!(b.content, crate::media::Content::Hex { .. }));
+        text_buffer.set_wrap(if hex {
+            glyphon::Wrap::None
+        } else {
+            self.wrap()
+        });
 
         // Same metrics as the document, so the rows line up 1:1.
         let mut line_number_buffer = Buffer::new(
@@ -320,6 +333,8 @@ impl WindowState {
                 Metrics::new(self.font_size, self.line_height),
             ),
             sticky_key: (Vec::new(), u64::MAX),
+            picture: None,
+            hex,
         }
     }
 

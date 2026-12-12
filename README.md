@@ -4,7 +4,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-**Current state: usable day to day on Linux and macOS.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions; and an interface for AI coding agents such as Claude Code (MCP), whose changes you review before they are made. It runs on Linux (Wayland and X11, x86_64 and aarch64) and on macOS (Apple Silicon); [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for Linux and a signed app for the Mac, and [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
+**Current state: usable day to day on Linux and macOS.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, pictures and PDFs, code folding, snippets and sessions; and an interface for AI coding agents such as Claude Code (MCP), whose changes you review before they are made. It runs on Linux (Wayland and X11, x86_64 and aarch64) and on macOS (Apple Silicon); [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for Linux and a signed app for the Mac, and [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
 
 ## The stack
 
@@ -306,10 +306,17 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered, see *Settings*). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
 
 **Markdown preview:**
-- **Ctrl+Shift+V** in a Markdown file opens its preview in a tab of its own, next to the file's; again closes it and returns to the file. The preview follows the source as you type. To see both at once, move the preview to the pane on the right (**Alt+Shift+Right**; a new pane, if there is none).
+- **Ctrl+Shift+V** in a Markdown file opens its preview (in an SVG file, its picture: see *Pictures*) in a tab of its own, next to the file's; again closes it and returns to the file. The preview follows the source as you type. To see both at once, move the preview to the pane on the right (**Alt+Shift+Right**; a new pane, if there is none).
 - Headings, bold and italic, links, inline code, lists and task lists, block quotes, rules, tables (aligned in columns) and code blocks, which are highlighted like files of their language.
 - The preview is read-only, but its text can be selected, copied and searched.
 - Not shown: images (their alt text stands in), and HTML, which appears as written.
+
+**Pictures, PDFs and other files:**
+- A picture (PNG, JPEG, GIF, WebP, BMP, ICO) opens in its tab, whole and never larger than it is; transparent parts show a checkerboard. A PDF shows its pages one under the other, as wide as the pane; the pages in view are drawn as you get to them.
+- **+** and **-** zoom, **0** fits it to the pane again, **1** shows it at its actual size; **Ctrl+wheel** (**Cmd+wheel** on a Mac) zooms at the mouse. The wheel, the arrows, **Page Up/Down**, **Space**, **Home** and **End** scroll.
+- The status bar says what it is, its size and the zoom (a PDF: the page in the middle of the pane, of how many).
+- An SVG file is text, and opens as such: **Ctrl+Shift+V** shows its picture, which follows the text as you edit it (while the text has a mistake, the last picture stays, and the status bar says what is wrong).
+- Any other file that is not text opens as a hex dump (its first MB): offsets, bytes, and the printable ones as characters. Read-only, and none of these is ever saved over its file.
 
 **Git:**
 - An amber bar in front of a line marks it as changed since the last commit (updated when a file is saved or its tab is shown).
@@ -381,6 +388,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/mcp/` — the MCP interface: `socket.rs` (the socket each window answers on), `bridge.rs` (`lighted --mcp`, the server an agent starts, and how it picks the window), `context.rs` (`lighted --context`, the editor's state for a prompt hook), `tools.rs` (the tools as the agent is told about them), `position.rs` (columns in characters, bytes and UTF-16 units).
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
+- `src/media.rs` — files that are not text: pictures decoded (`image`), PDFs looked into (`hayro`), SVGs drawn (`resvg`), other bytes as a hex dump.
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
   - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
@@ -399,7 +407,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `problems.rs` — the list of the project's problems, and stepping through the active file's.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting shells, a tab for each (and the agents'), showing the panel, and sending keys to it.
-  - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
+  - `preview.rs` — opening a preview (Markdown, or an SVG's picture) and keeping it in step with its source.
   - `diff.rs` — diff tabs: a file's changes against the last commit, kept in step with the file.
   - `changes.rs` — a file's changes from inside it: next / previous, taking one back, blame.
   - `scm.rs` — source control: the list of changes, staging, committing, switching branches.
@@ -425,6 +433,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `sticky.rs` — sticky scroll: which lines the top of a view is inside of, and their text.
   - `folds.rs` — code folding: which lines a view hides (as empty lines of no height in its buffer, so lines still map 1:1), what a block is, and the marks.
   - `menu.rs`, `hover.rs`, `hints.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `picture.rs` — pictures and PDF pages in a tab: their own GPU pipeline (textures with mipmaps), zoom and scroll, and a thread drawing the PDF pages in view.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.

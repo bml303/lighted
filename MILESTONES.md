@@ -17,7 +17,7 @@ Built before releases were counted (0.1.0, see the [changelog](CHANGELOG.md)). T
 | **Split panes** | Several visible document views, with tabs |
 | **Ecosystem, in part** | Snippets and an integrated terminal |
 
-Beyond the original plan: git (markers, diffs, staging, commits, branches, blame), a Markdown preview, folding, sessions, and since 0.2 a bundled font, a command line, desktop integration and releases.
+Beyond the original plan: git (markers, diffs, staging, commits, branches, blame), a Markdown preview, pictures and PDFs, folding, sessions, and since 0.2 a bundled font, a command line, desktop integration and releases.
 
 ## Planned
 

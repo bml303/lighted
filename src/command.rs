@@ -287,7 +287,7 @@ impl Command {
             Command::NextTerminal => "Next Terminal",
             Command::PrevTerminal => "Previous Terminal",
             Command::ToggleWordWrap => "Toggle Word Wrap",
-            Command::TogglePreview => "Toggle Markdown Preview",
+            Command::TogglePreview => "Toggle Preview (Markdown, SVG)",
             Command::SplitRight => "Split Right",
             Command::FocusNextPane => "Focus Next Pane",
             Command::FocusPrevPane => "Focus Previous Pane",

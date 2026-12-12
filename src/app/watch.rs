@@ -203,9 +203,44 @@ impl Application {
         }
     }
 
+    /// The file of document `idx`, not text, may have changed: if it
+    /// did, show it anew (it cannot have unsaved changes). If it has
+    /// become text, it is shown as text — still read-only, as it was.
+    fn check_binary(&mut self, idx: usize, path: &Path) {
+        let Ok(bytes) = std::fs::read(path) else {
+            return; // (as for text, above)
+        };
+        let editor = &mut self.editors[idx];
+        if editor
+            .binary
+            .as_ref()
+            .is_some_and(|b| b.hash == crate::media::hash_of(&bytes))
+        {
+            return;
+        }
+        let (text, binary) = match crate::media::open(&bytes) {
+            Some((text, binary)) => (text, Some(binary)),
+            None => (String::from_utf8(bytes).unwrap_or_default(), None),
+        };
+        editor.binary = binary;
+        editor.read_only = false;
+        editor.reload(&text);
+        editor.read_only = true;
+        editor.dirty = false;
+        if let Some(state) = self.window_state.as_mut() {
+            state.rebuild_tabs(&self.editors);
+            state.window.request_redraw();
+        }
+    }
+
     /// The file of document `idx` may have changed: compare, then reload
     /// the document or — if it has unsaved changes — say what happened.
     fn check_disk(&mut self, idx: usize, path: &Path) {
+        // A picture, a PDF, bytes as hex: shown anew from the file.
+        if self.editors[idx].binary.is_some() {
+            self.check_binary(idx, path);
+            return;
+        }
         // Unreadable (deleted, or mid-way through being replaced): keep
         // what we have. A replacement shows up as another event.
         let Ok(text) = std::fs::read_to_string(path) else {

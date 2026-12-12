@@ -217,6 +217,18 @@ impl Application {
             }
         }
 
+        // A picture or a PDF: the arrows and Page Up/Down scroll it, and
+        // + - 0 1 zoom it — before the keymap, where they move the cursor.
+        if let Some(state) = self.window_state.as_mut()
+            && !(state.sidebar_open && state.sidebar_focused)
+        {
+            let mods = Mods::from_state(state.modifiers);
+            if !(mods.ctrl || mods.cmd || mods.alt) && state.picture_key(&key_event.logical_key) {
+                state.window.request_redraw();
+                return;
+            }
+        }
+
         // Shortcuts: a key press that is bound in the keymap runs its
         // command, whatever has focus. (Bindings use the *logical* key for
         // characters, so they follow the keyboard layout — see `Chord`.)

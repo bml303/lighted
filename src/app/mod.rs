@@ -479,6 +479,12 @@ impl winit::application::ApplicationHandler for Application {
             state.use_title_bar();
             state.set_title_bar_text(&title);
         }
+        // The thread drawing a PDF's pages wakes the loop when one is done.
+        if let Some(proxy) = self.lsp_wakeup.clone() {
+            state.pictures.wake = Some(std::sync::Arc::new(move || {
+                let _ = proxy.send_event(());
+            }));
+        }
         state.follow_theme();
         // On a Mac, accents typed with a dead key (^ then e is ê) are put
         // together by the system's input methods, which winit only asks
@@ -536,6 +542,12 @@ impl winit::application::ApplicationHandler for Application {
     /// arrive, by a file dialog's thread when it closes, and by the MCP
     /// socket when a request comes in. Drain them all.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        // PDF pages drawn by their thread.
+        if let Some(state) = self.window_state.as_mut()
+            && state.drain_pictures()
+        {
+            state.window.request_redraw();
+        }
         self.drain_dialogs();
         self.drain_lsp();
         self.drain_watcher();
@@ -869,8 +881,14 @@ impl winit::application::ApplicationHandler for Application {
                             .last_mouse
                             .and_then(|(x, y)| state.pane_at(x, y))
                             .map_or(state.active, |p| state.panes.list[p].current);
-                        state.scroll_view_by(view, d_lines);
-                        state.scroll_view_sideways(view, sideways);
+                        if state.views[view].picture.is_some() {
+                            // A picture scrolls, or with Ctrl (Cmd) zooms.
+                            let zoom = state.modifiers.control_key() || state.modifiers.super_key();
+                            state.picture_wheel(view, d_lines, sideways, zoom);
+                        } else {
+                            state.scroll_view_by(view, d_lines);
+                            state.scroll_view_sideways(view, sideways);
+                        }
                     }
                     state.window.request_redraw();
                 }

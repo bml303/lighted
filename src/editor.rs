@@ -257,6 +257,10 @@ pub struct Editor {
     /// Set if this is a file's changes against the last commit (see
     /// `app::diff`).
     pub diff: Option<DiffOf>,
+    /// Set if the file is not text (a picture, a PDF, other bytes shown
+    /// as hex: see `media`). Such a document is read-only, and is never
+    /// written to its file.
+    pub binary: Option<crate::media::Binary>,
     /// The snippet being filled in, if any.
     snippet: Option<SnippetSession>,
 }
@@ -296,6 +300,11 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A number not handed out before, for `media::Binary::generation`.
+pub(crate) fn next_generation() -> u64 {
+    next_id()
+}
+
 impl Editor {
     /// Load a file or create an empty editor with a welcome message.
     pub fn load(path: Option<&std::path::Path>) -> Self {
@@ -304,10 +313,23 @@ impl Editor {
         // permission, not UTF-8) is not opened: what shows instead says
         // so, belongs to no file and cannot be edited — saving it over
         // the file would destroy that.
+        // A file that is not text is shown for what it is (see `media`):
+        // read-only, never written back.
         let mut unreadable = false;
+        let mut binary = None;
         let (source, text) = match path {
-            Some(p) => match fs::read_to_string(p) {
-                Ok(content) => (Some(p.display().to_string()), content),
+            Some(p) => match fs::read(p) {
+                Ok(bytes) => match crate::media::open(&bytes) {
+                    Some((text, media)) => {
+                        binary = Some(media);
+                        (Some(p.display().to_string()), text)
+                    }
+                    // (`open` found it to be UTF-8.)
+                    None => (
+                        Some(p.display().to_string()),
+                        String::from_utf8(bytes).unwrap_or_default(),
+                    ),
+                },
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     (Some(p.display().to_string()), String::new())
                 }
@@ -337,10 +359,11 @@ impl Editor {
             revision: 0,
             changes: Vec::new(),
             disk_hash,
-            read_only: unreadable,
+            read_only: unreadable || binary.is_some(),
             preview: None,
             diff: None,
             snippet: None,
+            binary,
         }
     }
 
@@ -364,6 +387,7 @@ impl Editor {
             preview: None,
             diff: None,
             snippet: None,
+            binary: None,
         }
     }
 
@@ -437,6 +461,10 @@ impl Editor {
     /// final newline), then adopt `path` as the source and clear the dirty
     /// flag. On error nothing about the editor changes.
     pub fn save_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        // What shows a picture, or bytes as hex, is not the file's content.
+        if self.binary.is_some() {
+            return Err(std::io::Error::other("it is not a text file"));
+        }
         let mut text = self.text();
         if !text.is_empty() {
             text.push('\n');
@@ -2325,12 +2353,19 @@ mod tests {
                 .is_some_and(|s| s.ends_with("new.txt"))
         );
         assert!(!new.read_only && !new.dirty);
-        // Not text: what shows says so, and cannot end up in the file.
-        let binary = dir.join("binary");
-        std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
-        let unreadable = Editor::load(Some(&binary));
+        // Not readable (a folder): what shows says so, and cannot end up
+        // in a file.
+        let unreadable = Editor::load(Some(&dir));
         assert!(unreadable.text().starts_with("Could not read "));
         assert!(unreadable.source.is_none() && unreadable.read_only);
+        // Not text: shown as hex, read-only, and never saved over the file.
+        let binary = dir.join("binary");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        let mut hex = Editor::load(Some(&binary));
+        assert!(hex.text().starts_with("00000000  ff fe 00 80"));
+        assert!(hex.read_only && hex.binary.is_some() && hex.source.is_some());
+        assert!(hex.save_to(&binary).is_err());
+        assert_eq!(std::fs::read(&binary).unwrap(), [0xff, 0xfe, 0x00, 0x80]);
         // No file at all: an empty document.
         assert_eq!(Editor::load(None).text(), "");
         std::fs::remove_dir_all(&dir).ok();
