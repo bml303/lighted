@@ -232,6 +232,10 @@ pub(crate) struct Application {
     /// The window's size before it was maximized, as far as known: what
     /// the session had.
     session_window: Option<(u32, u32)>,
+    /// Whether the window has been shown: on Windows it is made hidden
+    /// and shown after its first frame (see `resumed`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    window_shown: bool,
     /// The documents without a file that an earlier session holds and
     /// this run did not open (see `save_session`), once looked up.
     session_carried: Option<Vec<session::Tab>>,
@@ -353,6 +357,7 @@ impl Application {
             session_saved_at: std::time::Instant::now(),
             session_written: String::new(),
             session_window: None,
+            window_shown: false,
             session_carried: None,
             restore_session,
             initial_root,
@@ -378,6 +383,27 @@ impl Application {
 pub(crate) const APP_ID: &str = "io.github.bml303.lighted";
 
 impl Application {
+    /// Draw a frame. At the window's size as it is, should a resize have
+    /// come before there was anything to resize (a window that opens
+    /// maximized, on Windows): drawn at the old size, the frame would
+    /// only fill part of it. On Windows, the first frame also shows the
+    /// window (see `resumed`).
+    fn draw(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let size = state.window.inner_size();
+        if (size.width, size.height) != (state.surface_config.width, state.surface_config.height) {
+            resize_surface(state, size);
+        }
+        state.render(&self.editors);
+        #[cfg(windows)]
+        if !self.window_shown {
+            self.window_shown = true;
+            state.window.set_visible(true);
+        }
+    }
+
     /// What the command line asked to have open: `first` is the document
     /// the app was made with, `more` come after it.
     pub(crate) fn open_at_start(
@@ -429,6 +455,11 @@ impl winit::application::ApplicationHandler for Application {
         let attributes = Window::default_attributes()
             .with_inner_size(LogicalSize::new(width as f64, height as f64))
             .with_maximized(maximized)
+            // On Windows, hidden until its first frame is drawn: shown
+            // at once, it is black (white where it was before it was
+            // maximized) until then, which on a first start, while the
+            // system looks the program over, is long enough to see.
+            .with_visible(!cfg!(windows))
             // Below this the chrome (menu, tabs, sidebar, status bar) leaves
             // no usable document area.
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
@@ -551,6 +582,11 @@ impl winit::application::ApplicationHandler for Application {
 
         // Open the LSP for the initial document (if it's a supported file).
         self.ensure_lsp();
+        // On Windows the window is shown with its first frame (see the
+        // attributes above): drawn here, since a hidden window is never
+        // asked to draw.
+        #[cfg(windows)]
+        self.draw();
     }
 
     /// Custom event: sent by the LSP reader thread when server messages
@@ -926,31 +962,33 @@ impl winit::application::ApplicationHandler for Application {
                 let Some(state) = self.window_state.as_mut() else {
                     return;
                 };
-                if size.width == 0 || size.height == 0 {
-                    return;
-                }
-                state.surface_config.width = size.width;
-                state.surface_config.height = size.height;
-                state
-                    .surface
-                    .configure(&state.device, &state.surface_config);
-
-                // Re-flow the text for the new physical size.
-                state.reflow_text();
-                // The file tree shows more or fewer rows now.
-                state.sidebar_scroll_by(0);
-                state.reshape_sidebar();
-
-                state.window.request_redraw();
-            }
-
-            WindowEvent::RedrawRequested => {
-                if let Some(state) = self.window_state.as_mut() {
-                    state.render(&self.editors);
+                if resize_surface(state, size) {
+                    state.window.request_redraw();
                 }
             }
+
+            WindowEvent::RedrawRequested => self.draw(),
 
             _ => {}
         }
     }
+}
+
+/// Make the window's surface `size` (physical pixels), and lay out what
+/// depends on it anew. `false`: no size (a minimized window), nothing done.
+fn resize_surface(state: &mut WindowState, size: winit::dpi::PhysicalSize<u32>) -> bool {
+    if size.width == 0 || size.height == 0 {
+        return false;
+    }
+    state.surface_config.width = size.width;
+    state.surface_config.height = size.height;
+    state
+        .surface
+        .configure(&state.device, &state.surface_config);
+    // Re-flow the text for the new physical size.
+    state.reflow_text();
+    // The file tree shows more or fewer rows now.
+    state.sidebar_scroll_by(0);
+    state.reshape_sidebar();
+    true
 }
