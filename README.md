@@ -73,6 +73,16 @@ ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
 
 To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
 
+**On Windows** (10 version 1803 or later, or 11; x64 or ARM64; from 0.10.0), the releases page has an installer, `lighted-*-x86_64-windows.msi` or `lighted-*-aarch64-windows.msi` (for ARM64, such as a Snapdragon laptop). It installs lighted for you alone, without administrator rights, in `%LOCALAPPDATA%\Programs\lighted`. lighted is then in the Start menu and on your PATH (`lighted .` in a terminal opened afterwards), in Explorer's "Open with" for text files, and in a folder's menu as "Open in lighted" (on Windows 11 under "Show more options"). It does not make itself the program for any kind of file. Settings → Apps uninstalls it; a newer installer replaces an older version. To check the download first, in PowerShell:
+
+```powershell
+(Get-FileHash lighted-0.10.0-x86_64-windows.msi).Hash   # the same as in the .sha256 beside it
+```
+
+The installer is not signed yet, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*). For those who want nothing installed, `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
+
+To build them yourself: `cargo build --release` and then `scripts\package-windows.ps1` writes both to `target\dist\` (the MSI needs WiX 5: `dotnet tool install --global wix --version 5.0.2`).
+
 **Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag vX.Y.Z && git push origin vX.Y.Z` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
 
 The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:

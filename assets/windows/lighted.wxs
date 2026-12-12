@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  lighted's installer for Windows (WiX 5): built by scripts/package-windows.ps1,
+    wix build assets\windows\lighted.wxs -arch x64 -d Version=0.10.0 -d Exe=...
+
+  Installed for the user who runs it, without administrator rights, in
+  %LOCALAPPDATA%\Programs\lighted, as other per-user programs are. It puts
+  lighted in the Start menu and on that user's PATH (`lighted .` in a new
+  terminal), and offers it in Explorer's "Open with" for text files (and
+  "Open in lighted" on folders), without taking over any file type.
+  Uninstalling (Settings, Apps) removes all of that; a newer version
+  replaces an older one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="lighted"
+      Manufacturer="lighted"
+      Version="$(Version)"
+      UpgradeCode="9EF5BD47-C637-4311-8A1D-85A09BD3E385"
+      Scope="perUser"
+      Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of lighted is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- What Settings → Apps shows. -->
+    <Icon Id="lighted.ico" SourceFile="$(sys.SOURCEFILEDIR)lighted.ico" />
+    <Property Id="ARPPRODUCTICON" Value="lighted.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bml303/lighted" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="lighted" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- (A per-user install keeps each part's place in the registry: what
+         Windows Installer goes by, under the user's profile.) -->
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component Id="Executable">
+        <File Id="lighted.exe" Source="$(Exe)" />
+        <File Id="LICENSE" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE" Name="LICENSE.txt" />
+        <File Id="LICENSE_FiraCode" Source="$(sys.SOURCEFILEDIR)..\fonts\LICENSE-FiraCode.txt" />
+        <RegistryValue Root="HKCU" Key="Software\lighted" Name="Installed" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemovePrograms" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+
+      <!-- `lighted` in a terminal: on the user's PATH, and Win+R. -->
+      <Component Id="Path">
+        <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" Permanent="no" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\lighted.exe" Type="string" Value="[INSTALLFOLDER]lighted.exe" />
+        <RegistryValue Root="HKCU" Key="Software\lighted" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="StartMenu">
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="lighted"
+                  Description="A native, GPU-rendered code editor"
+                  Target="[INSTALLFOLDER]lighted.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\lighted" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <!-- Explorer's "Open with": lighted is offered for text files, and
+           chosen only when the user chooses it. -->
+      <Component Id="OpenWith">
+        <RegistryKey Root="HKCU" Key="Software\Classes\Applications\lighted.exe">
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="lighted" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]lighted.exe&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]lighted.exe&quot; &quot;%1&quot;" />
+          <RegistryValue Key="SupportedTypes" Name=".txt" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".md" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".log" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".json" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".toml" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".yaml" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".yml" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".xml" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".ini" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".csv" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".rs" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".py" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".js" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".ts" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".tsx" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".c" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".h" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".cpp" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".go" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".java" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".cs" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".html" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".css" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".sh" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".ps1" Type="string" Value="" />
+          <RegistryValue Key="SupportedTypes" Name=".svg" Type="string" Value="" />
+        </RegistryKey>
+        <!-- In the menu itself (not only under "Choose another app"). -->
+        <RegistryValue Root="HKCU" Key="Software\Classes\.txt\OpenWithList\lighted.exe" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.md\OpenWithList\lighted.exe" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.log\OpenWithList\lighted.exe" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.json\OpenWithList\lighted.exe" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.toml\OpenWithList\lighted.exe" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rs\OpenWithList\lighted.exe" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\lighted" Name="OpenWith" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <!-- A folder's menu (and its background's): "Open in lighted". -->
+      <Component Id="OpenFolder">
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\lighted">
+          <RegistryValue Type="string" Value="Open in lighted" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]lighted.exe&quot;,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLFOLDER]lighted.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\Background\shell\lighted">
+          <RegistryValue Type="string" Value="Open in lighted" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]lighted.exe&quot;,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLFOLDER]lighted.exe&quot; &quot;%V&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKCU" Key="Software\lighted" Name="OpenFolder" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="Program" />
+    </Feature>
+  </Package>
+</Wix>
