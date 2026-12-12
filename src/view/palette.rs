@@ -7,6 +7,7 @@
 use glyphon::{Attrs, Buffer, Family, Metrics, Shaping};
 
 use crate::command::{Command, Keymap, fuzzy_score};
+use crate::line_input::LineInput;
 use crate::project::{Hit, SearchFile, rank_files, search};
 use crate::view::WindowState;
 use crate::view::layout::{MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect, TOP_BAR_HEIGHT};
@@ -101,6 +102,12 @@ pub(crate) enum PaletteMode {
         /// so that a typed "run it later" is not taken for "Run it".
         strict: bool,
     },
+    /// Folders opened before (see `app::recent`), most recent first, to
+    /// open one again; `shown` is how each is listed.
+    RecentFolders {
+        folders: Vec<std::path::PathBuf>,
+        shown: Vec<String>,
+    },
 }
 
 /// A symbol to go to.
@@ -190,13 +197,15 @@ pub(crate) enum PaletteChoice {
         start: usize,
         end: usize,
     },
+    /// A folder to open in the file tree.
+    Folder(std::path::PathBuf),
 }
 
 /// The palette while it is open.
 pub(crate) struct Palette {
     pub(crate) mode: PaletteMode,
-    /// What the user typed.
-    pub(crate) query: String,
+    /// What the user typed, with its cursor and selection.
+    pub(crate) input: LineInput,
     /// The entries matching the query, best match first: indices into
     /// `palette_labels`, or into the mode's `files` or `hits`.
     pub(crate) matches: Vec<usize>,
@@ -207,6 +216,12 @@ pub(crate) struct Palette {
     pub(crate) top: usize,
     /// How many rows the input takes: a long one wraps.
     pub(crate) input_rows: usize,
+    /// Where the input's selection is shown: for each input row it is on,
+    /// the row and the columns it starts and ends at.
+    pub(crate) selection_cells: Vec<(usize, usize, usize)>,
+    /// The input row and column the caret is drawn at (none while
+    /// something is selected).
+    pub(crate) caret_cell: Option<(usize, usize)>,
 }
 
 impl WindowState {
@@ -238,11 +253,13 @@ impl WindowState {
         self.close_completion(); // nor the palette and the completion popup
         self.palette = Some(Palette {
             mode,
-            query,
+            input: LineInput::new(query),
             matches: Vec::new(),
             selected: 0,
             top: 0,
             input_rows: 1,
+            selection_cells: Vec::new(),
+            caret_cell: None,
         });
         self.palette_refresh();
     }
@@ -276,6 +293,15 @@ impl WindowState {
         self.open_palette(mode, String::new());
     }
 
+    /// Select `range` (bytes) of what is typed in the palette, as Rename…
+    /// does with the old name.
+    pub(crate) fn palette_select_input(&mut self, range: std::ops::Range<usize>) {
+        if let Some(palette) = self.palette.as_mut() {
+            palette.input.select(range);
+            self.palette_rebuild();
+        }
+    }
+
     pub(crate) fn close_palette(&mut self) {
         self.palette = None;
         self.window.request_redraw();
@@ -294,19 +320,21 @@ impl WindowState {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, (command, _))| {
-                        fuzzy_score(&palette.query, command.title()).map(|score| (score, i))
+                        fuzzy_score(palette.input.text(), command.title()).map(|score| (score, i))
                     })
                     .collect();
                 scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
                 scored.into_iter().map(|(_, i)| i).collect()
             }
-            PaletteMode::Files { files, .. } => rank_files(&palette.query, files, FILE_MATCH_LIMIT),
+            PaletteMode::Files { files, .. } => {
+                rank_files(palette.input.text(), files, FILE_MATCH_LIMIT)
+            }
             PaletteMode::Search { files, hits, .. } => {
-                *hits = search(&palette.query, files, SEARCH_HIT_LIMIT);
+                *hits = search(palette.input.text(), files, SEARCH_HIT_LIMIT);
                 (0..hits.len()).collect()
             }
             PaletteMode::References { places } => {
-                let query = palette.query.to_lowercase();
+                let query = palette.input.text().to_lowercase();
                 (0..places.len())
                     .filter(|i| {
                         let place = &places[*i];
@@ -323,7 +351,7 @@ impl WindowState {
             | PaletteMode::FileName { .. }
             | PaletteMode::DeleteFile { .. } => Vec::new(),
             PaletteMode::Problems { rows, .. } => {
-                let query = palette.query.to_lowercase();
+                let query = palette.input.text().to_lowercase();
                 (0..rows.len())
                     .filter(|i| query.is_empty() || rows[*i].label.to_lowercase().contains(&query))
                     .collect()
@@ -333,7 +361,7 @@ impl WindowState {
                 strict: true,
                 ..
             } => {
-                if palette.query.is_empty() {
+                if palette.input.is_empty() {
                     (0..choices.len()).collect()
                 } else {
                     Vec::new()
@@ -344,18 +372,19 @@ impl WindowState {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, choice)| {
-                        fuzzy_score(&palette.query, choice).map(|score| (score, i))
+                        fuzzy_score(palette.input.text(), choice).map(|score| (score, i))
                     })
                     .collect();
                 scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
                 scored.into_iter().map(|(_, i)| i).collect()
             }
-            PaletteMode::Branches { names, .. } => {
+            PaletteMode::RecentFolders { shown: names, .. }
+            | PaletteMode::Branches { names, .. } => {
                 let mut scored: Vec<(i32, usize)> = names
                     .iter()
                     .enumerate()
                     .filter_map(|(i, name)| {
-                        fuzzy_score(&palette.query, name).map(|score| (score, i))
+                        fuzzy_score(palette.input.text(), name).map(|score| (score, i))
                     })
                     .collect();
                 scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
@@ -369,7 +398,7 @@ impl WindowState {
                         .iter()
                         .enumerate()
                         .filter_map(|(i, symbol)| {
-                            fuzzy_score(&palette.query, &symbol.name).map(|score| (score, i))
+                            fuzzy_score(palette.input.text(), &symbol.name).map(|score| (score, i))
                         })
                         .collect();
                     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
@@ -379,7 +408,7 @@ impl WindowState {
             PaletteMode::Actions { titles } => {
                 // (Unlike commands, in the server's order.)
                 (0..titles.len())
-                    .filter(|i| fuzzy_score(&palette.query, &titles[*i]).is_some())
+                    .filter(|i| fuzzy_score(palette.input.text(), &titles[*i]).is_some())
                     .collect()
             }
         };
@@ -420,12 +449,12 @@ impl WindowState {
     pub(crate) fn palette_selected(&self) -> Option<PaletteChoice> {
         let palette = self.palette.as_ref()?;
         if let PaletteMode::Rename { from } = &palette.mode {
-            let name = palette.query.trim();
+            let name = palette.input.text().trim();
             return (!name.is_empty() && name != from)
                 .then(|| PaletteChoice::Rename(name.to_string()));
         }
         if let PaletteMode::FileName { op, dir, .. } = &palette.mode {
-            let name = palette.query.trim();
+            let name = palette.input.text().trim();
             let unchanged = matches!(op, FileOp::Rename(from)
                 if from.file_name().is_some_and(|f| f.to_string_lossy() == name));
             return (!name.is_empty() && !unchanged).then(|| PaletteChoice::FileName {
@@ -440,22 +469,24 @@ impl WindowState {
         if let PaletteMode::RejectReason { id, .. } = &palette.mode {
             return Some(PaletteChoice::Reject {
                 id: *id,
-                reason: palette.query.trim().to_string(),
+                reason: palette.input.text().trim().to_string(),
             });
         }
         if let PaletteMode::AgentNote { .. } = &palette.mode {
             // (An empty note sends the selection alone.)
-            return Some(PaletteChoice::AgentNote(palette.query.trim().to_string()));
+            return Some(PaletteChoice::AgentNote(
+                palette.input.text().trim().to_string(),
+            ));
         }
         if let PaletteMode::Commit { .. } = &palette.mode {
-            let message = palette.query.trim();
+            let message = palette.input.text().trim();
             return (!message.is_empty()).then(|| PaletteChoice::Commit(message.to_string()));
         }
         // An answer that matches none of those offered is the answer.
         if let PaletteMode::Question { id, .. } = &palette.mode
             && palette.matches.is_empty()
         {
-            let text = palette.query.trim();
+            let text = palette.input.text().trim();
             return (!text.is_empty()).then(|| PaletteChoice::Answer {
                 id: *id,
                 text: text.to_string(),
@@ -465,7 +496,7 @@ impl WindowState {
         if let PaletteMode::Branches { .. } = &palette.mode
             && palette.matches.is_empty()
         {
-            let name = palette.query.trim();
+            let name = palette.input.text().trim();
             return (!name.is_empty()).then(|| PaletteChoice::Branch {
                 name: name.to_string(),
                 create: true,
@@ -517,6 +548,9 @@ impl WindowState {
                 }
             }
             PaletteMode::Actions { .. } => PaletteChoice::Action(index),
+            PaletteMode::RecentFolders { folders, .. } => {
+                PaletteChoice::Folder(folders.get(index)?.clone())
+            }
             PaletteMode::Symbols { symbols, .. } => {
                 let symbol = symbols.get(index)?;
                 PaletteChoice::Symbol {
@@ -559,8 +593,21 @@ impl WindowState {
             }
         }
         // The input, wrapped: a commit message or an answer can be long.
-        let mut input = format!("> {}{}▏", palette.query, self.preedit);
-        let empty_query = palette.query.is_empty();
+        // What the input method is composing goes at the cursor. The caret
+        // is drawn after it (not typed into the text, where it would take
+        // a cell of its own), unless something is selected.
+        let cursor = palette.input.cursor();
+        let selection = palette.input.selection();
+        let (before, after) = palette.input.text().split_at(cursor);
+        let mut input = format!("> {before}{}{after}", self.preedit);
+        let inserted = self.preedit.len();
+        let caret = 2 + cursor + inserted;
+        let selected = {
+            let shift = |at: usize, past: bool| 2 + at + if past { inserted } else { 0 };
+            shift(selection.start, selection.start >= cursor)
+                ..shift(selection.end, selection.end > cursor)
+        };
+        let empty_query = palette.input.is_empty();
         match &palette.mode {
             // A search says how much it found, next to the query.
             PaletteMode::Search { hits, .. } if !hits.is_empty() => {
@@ -579,9 +626,30 @@ impl WindowState {
             }
             _ => {}
         }
-        let input = wrap(&input, columns.max(10));
-        palette.input_rows = input.len();
-        text.push_str(&input.join("\n  "));
+        let rows = wrap_ranges(&input, columns.max(10));
+        // The selection, on each row it is on (rows after the first are
+        // indented by two).
+        palette.selection_cells = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row, range)| {
+                let start = selected.start.max(range.start);
+                let end = selected.end.min(range.end);
+                let indent = if row == 0 { 0 } else { 2 };
+                let column = indent + input[range.start..start.min(end)].chars().count();
+                (start < end).then(|| (row, column, column + input[start..end].chars().count()))
+            })
+            .collect();
+        palette.caret_cell = selection.is_empty().then(|| {
+            // On the last row starting at or before it.
+            let row = rows.iter().rposition(|r| r.start <= caret).unwrap_or(0);
+            let indent = if row == 0 { 0 } else { 2 };
+            let start = rows[row].start.min(caret);
+            (row, indent + input[start..caret].chars().count())
+        });
+        palette.input_rows = rows.len();
+        let rows: Vec<&str> = rows.iter().map(|range| &input[range.clone()]).collect();
+        text.push_str(&rows.join("\n  "));
         if palette.matches.is_empty() {
             text.push_str(match &palette.mode {
                 PaletteMode::Commands => "\n  no matching commands",
@@ -611,6 +679,8 @@ impl WindowState {
                     "\n  type to search what the project defines"
                 }
                 PaletteMode::Symbols { .. } => "\n  no matching symbols",
+                PaletteMode::RecentFolders { .. } if empty_query => "\n  no folders opened before",
+                PaletteMode::RecentFolders { .. } => "\n  no matching folders",
             });
         }
         for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
@@ -666,6 +736,9 @@ impl WindowState {
                 }
                 PaletteMode::Symbols { symbols, .. } => {
                     text.extend(symbols[*index].label.chars().take(columns));
+                }
+                PaletteMode::RecentFolders { shown, .. } => {
+                    text.push_str(&fit_path(&shown[*index], columns));
                 }
             }
         }
@@ -733,6 +806,45 @@ impl WindowState {
             .position(|(ix, iy, iw, ih)| x >= *ix && x < ix + iw && y >= *iy && y < iy + ih)
     }
 
+    /// Where the input's selection is drawn, in screen space.
+    pub(crate) fn palette_selection_rects(&self) -> Vec<MenuRect> {
+        let Some(palette) = self.palette.as_ref() else {
+            return Vec::new();
+        };
+        let cells = palette.selection_cells.iter();
+        cells
+            .filter_map(|(row, start, end)| {
+                let (x, y, char_width) = self.palette_cell(*row, *start)?;
+                Some((x, y, (end - start) as f32 * char_width, MENU_ROW_HEIGHT))
+            })
+            .collect()
+    }
+
+    /// Where the input's caret is drawn, in screen space: a thin bar
+    /// between two characters.
+    pub(crate) fn palette_caret_rect(&self) -> Option<MenuRect> {
+        let (row, column) = self.palette.as_ref()?.caret_cell?;
+        let (x, y, _) = self.palette_cell(row, column)?;
+        Some((x - 1.0, y + 3.0, 2.0, MENU_ROW_HEIGHT - 6.0))
+    }
+
+    /// The top-left corner of the cell at `column` of the input's `row`,
+    /// and the width of a cell.
+    fn palette_cell(&self, row: usize, column: usize) -> Option<(f32, f32, f32)> {
+        let palette = self.palette.as_ref()?;
+        let (x, y) = self.palette_text_origin()?;
+        let header = match &palette.mode {
+            PaletteMode::Question { lines, .. } => lines.len(),
+            _ => 0,
+        };
+        let char_width = self.char_width * MENU_FONT / self.font_size;
+        Some((
+            x + column as f32 * char_width,
+            y + (header + row) as f32 * MENU_ROW_HEIGHT,
+            char_width,
+        ))
+    }
+
     /// Where the palette's text goes: the top-left corner of its first row.
     pub(crate) fn palette_text_origin(&self) -> Option<(f32, f32)> {
         let ((x, y, _, _), _) = self.palette_geometry()?;
@@ -747,32 +859,58 @@ const QUESTION_LINES: usize = 6;
 /// where it can be (the spaces there go); its own line breaks are kept,
 /// and so are the spaces within a line.
 fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let ranges = wrap_ranges(text, columns);
+    ranges
+        .into_iter()
+        .map(|range| text[range].to_string())
+        .collect()
+}
+
+/// The lines `wrap` breaks `text` into, as byte ranges of it.
+fn wrap_ranges(text: &str, columns: usize) -> Vec<std::ops::Range<usize>> {
     let columns = columns.max(1);
+    let chars = |range: std::ops::Range<usize>| text[range].chars().count();
+    let trimmed =
+        |range: std::ops::Range<usize>| range.start..range.start + text[range].trim_end().len();
     let mut lines = Vec::new();
-    for paragraph in text.lines() {
-        let mut line = String::new();
+    let mut offset = 0;
+    for paragraph in text.split_inclusive('\n') {
+        let base = offset;
+        offset += paragraph.len();
+        let paragraph = paragraph.strip_suffix('\n').unwrap_or(paragraph);
+        let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
+        // The line being filled, and where the next token starts.
+        let (mut start, mut end) = (base, base);
+        let mut at = base;
         for token in paragraph.split_inclusive(' ') {
             let word = token.trim_end_matches(' ');
-            let have = line.chars().count();
+            let have = chars(start..end);
             if have > 0 && have + word.chars().count() > columns {
-                lines.push(line.trim_end().to_string());
-                line.clear();
+                lines.push(trimmed(start..end));
+                start = at;
             }
             // A word longer than a line is cut where the line ends.
-            let mut rest: Vec<char> = token.chars().collect();
-            while line.chars().count() + rest.len() > columns
-                && line.chars().count() + rest.iter().filter(|c| **c != ' ').count() > columns
-            {
-                let room = columns - line.chars().count();
-                line.extend(rest.drain(..room));
-                lines.push(std::mem::take(&mut line));
+            let token_end = at + token.len();
+            let mut rest = at;
+            loop {
+                let have = chars(start..rest);
+                let left = &text[rest..token_end];
+                if have + left.chars().count() <= columns
+                    || have + left.chars().filter(|c| *c != ' ').count() <= columns
+                {
+                    break;
+                }
+                let room = columns - have;
+                let cut = rest + left.char_indices().nth(room).map_or(left.len(), |(i, _)| i);
+                lines.push(start..cut);
+                (start, rest) = (cut, cut);
             }
-            line.extend(rest);
+            (end, at) = (token_end, token_end);
         }
-        lines.push(line.trim_end().to_string());
+        lines.push(trimmed(start..end));
     }
     if lines.is_empty() {
-        lines.push(String::new());
+        lines.push(0..0);
     }
     lines
 }

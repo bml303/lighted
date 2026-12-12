@@ -8,6 +8,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::Application;
 use crate::command::{Chord, Command, Mods};
+use crate::line_input::Action;
 use crate::project;
 use crate::view::WindowState;
 use crate::view::layout::visible_rows;
@@ -166,6 +167,7 @@ impl Application {
             PaletteChoice::Reject { id, reason } => self.reject_with_reason(id, reason),
             PaletteChoice::Answer { id, text } => self.answer_question(id, text),
             PaletteChoice::Branch { name, create } => self.switch_branch(name, create),
+            PaletteChoice::Folder(folder) => self.recent_folder_chosen(folder),
             PaletteChoice::Symbol {
                 path,
                 line,
@@ -212,9 +214,25 @@ impl Application {
         // The palette's own shortcuts close it or switch what it lists;
         // other shortcuts are ignored while it is open.
         let chord = Chord::from_event(key_event, mods);
-        if let Some(command) = chord.and_then(|c| self.keymap.lookup(&c))
+        let command = chord.and_then(|c| self.keymap.lookup(&c));
+        if let Some(command) = command
             && self.palette_command(command)
         {
+            return true;
+        }
+        // Editing what is typed: with the keys that do the same in the
+        // document (Ctrl+A or Cmd+A selects all, Ctrl+← or Option+← goes
+        // by word …), and the few of the input's own.
+        if let Some(command) = command
+            && self.palette_clipboard(command)
+        {
+            return true;
+        }
+        if let Some(edit) = command
+            .and_then(edit_of)
+            .or_else(|| input_key(key_code, mods))
+        {
+            self.palette_edit(edit, mods.shift);
             return true;
         }
         let Some(state) = self.window_state.as_mut() else {
@@ -237,21 +255,15 @@ impl Application {
                     self.palette_choose(choice);
                 }
             }
-            KeyCode::Backspace => {
-                if let Some(palette) = state.palette.as_mut() {
-                    palette.query.pop();
-                }
-                state.palette_refresh();
-            }
             // Named keys that may carry junk `text` on X11.
-            KeyCode::Delete | KeyCode::Tab | KeyCode::Home | KeyCode::End => {}
+            KeyCode::Tab => {}
             _ => {
                 let text = key_event
                     .text
                     .as_deref()
                     .filter(|t| !t.chars().any(char::is_control));
                 if let (Some(text), Some(palette)) = (text, state.palette.as_mut()) {
-                    palette.query.push_str(text);
+                    palette.input.insert(text);
                     state.palette_refresh();
                 }
             }
@@ -259,6 +271,55 @@ impl Application {
         // A search for symbols in the project is the server's to do.
         self.ask_project_symbols();
         true
+    }
+
+    /// Cut, Copy or Paste in the palette's input. False for any other
+    /// command.
+    fn palette_clipboard(&mut self, command: Command) -> bool {
+        if !matches!(command, Command::Cut | Command::Copy | Command::Paste) {
+            return false;
+        }
+        let Some(palette) = self.window_state.as_ref().and_then(|s| s.palette.as_ref()) else {
+            return true;
+        };
+        let selected = palette.input.selected_text().to_string();
+        if command == Command::Paste {
+            // One line: what was on several is put on one.
+            let text = self.clipboard().and_then(|c| c.get_text().ok());
+            let text = text.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                self.palette_type(&text);
+            }
+        } else if !selected.is_empty() && self.set_clipboard(selected) && command == Command::Cut {
+            self.palette_type("");
+        }
+        true
+    }
+
+    /// Type `text` into the palette's input, over its selection.
+    fn palette_type(&mut self, text: &str) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        if let Some(palette) = state.palette.as_mut() {
+            palette.input.insert(text);
+            state.palette_refresh();
+        }
+    }
+
+    /// Move in the palette's input or edit it; `extend` (Shift) selects.
+    fn palette_edit(&mut self, action: Action, extend: bool) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let Some(palette) = state.palette.as_mut() else {
+            return;
+        };
+        if palette.input.apply(action, extend) {
+            state.palette_refresh(); // the matches change with the text
+        } else {
+            state.palette_rebuild();
+        }
     }
 
     /// A click while the palette is open: on a row it picks that entry,
@@ -281,4 +342,52 @@ impl Application {
         }
         true
     }
+}
+
+/// What `command` does in the palette's input, if anything.
+fn edit_of(command: Command) -> Option<Action> {
+    Some(match command {
+        Command::SelectAll => Action::SelectAll,
+        Command::WordLeft => Action::WordLeft,
+        Command::WordRight => Action::WordRight,
+        Command::LineStart | Command::DocumentStart => Action::Start,
+        Command::LineEnd | Command::DocumentEnd => Action::End,
+        Command::DeleteWordLeft => Action::DeleteWordLeft,
+        Command::DeleteToLineStart => Action::DeleteToStart,
+        _ => return None,
+    })
+}
+
+/// The input's own keys, which no command has: the arrows, Home and End,
+/// Backspace and Delete, and the word-wise Delete. On a Mac also the
+/// Emacs keys its text fields know: Ctrl+A and Ctrl+E to the start and
+/// end, Ctrl+B and Ctrl+F back and forward, Ctrl+H and Ctrl+D delete,
+/// Ctrl+K deletes to the end.
+fn input_key(key: KeyCode, mods: Mods) -> Option<Action> {
+    let mac = cfg!(target_os = "macos");
+    let word = if mac { mods.alt } else { mods.ctrl };
+    let plain = !mods.ctrl && !mods.alt && !mods.cmd;
+    Some(match key {
+        KeyCode::ArrowLeft if plain => Action::Left,
+        KeyCode::ArrowRight if plain => Action::Right,
+        KeyCode::Home if plain => Action::Start,
+        KeyCode::End if plain => Action::End,
+        KeyCode::Backspace if plain => Action::Backspace,
+        KeyCode::Delete if plain => Action::Delete,
+        // (Also where Shift with them is bound to something else.)
+        KeyCode::ArrowLeft if word && !mods.cmd => Action::WordLeft,
+        KeyCode::ArrowRight if word && !mods.cmd => Action::WordRight,
+        KeyCode::Delete if word && !mods.cmd => Action::DeleteWordRight,
+        _ if mac && mods.ctrl && !mods.alt && !mods.cmd => match key {
+            KeyCode::KeyA => Action::Start,
+            KeyCode::KeyE => Action::End,
+            KeyCode::KeyB => Action::Left,
+            KeyCode::KeyF => Action::Right,
+            KeyCode::KeyH => Action::Backspace,
+            KeyCode::KeyD => Action::Delete,
+            KeyCode::KeyK => Action::DeleteToEnd,
+            _ => return None,
+        },
+        _ => return None,
+    })
 }

@@ -208,6 +208,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 
 **File shortcuts:**
 - **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree. Moving on from another folder closes all tabs first (they belong to the project being left), after asking about unsaved changes.
+- **Ctrl+Alt+O** (Cmd+Option+O on a Mac) — open a folder opened before: the palette lists the last 20, most recent first (`~/.config/lighted/recent_folders.json`); type to narrow them down, **Enter** opens.
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as; **Ctrl+Alt+S** — save all documents with unsaved changes (untitled ones are left for you to name)
 
 **Completion** (in files whose language server is running, see *Languages*):
@@ -243,6 +244,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 
 **Command palette:**
 - **Ctrl+Shift+P** — open the command palette: type to filter (fuzzy, e.g. `zi` finds *Zoom In*), **↑/↓** to select, **Enter** to run, **Esc** to close. Every command is listed with its shortcut.
+- What is typed in the palette is edited as in a text field: **←/→**, **Home/End**, by word with **Ctrl+←/→** (Option on a Mac), **Shift** with any of them selects, **Ctrl+A** (Cmd+A) selects all, **Ctrl+Backspace/Delete** deletes a word, and cut, copy and paste work. On a Mac also **Cmd+←/→**, **Cmd+Backspace** and the Emacs keys of its text fields: **Ctrl+A/E** to the start and end, **Ctrl+B/F**, **Ctrl+H/D**, **Ctrl+K**.
 
 **Custom key bindings:**
 - Run **Open Keymap File** from the command palette. It opens `~/.config/lighted/keymap.json` (or `$XDG_CONFIG_HOME/lighted/keymap.json`, or the path in `$LIGHTED_KEYMAP`), creating it if needed.
@@ -256,7 +258,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`, `cmd`) and a key joined by `-`: `cmd` is Cmd on a Mac and the Super key elsewhere, `alt` is Option on a Mac (`option` and `super` are accepted too); a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `new-file`, `new-folder`, `rename-file`, `delete-file`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `expand-selection`, `shrink-selection`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-bracket`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
+- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `open-recent-folder`, `new-file`, `new-folder`, `rename-file`, `delete-file`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `expand-selection`, `shrink-selection`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-bracket`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 **Indent guides:**
@@ -343,7 +345,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - What git does elsewhere — a commit in the terminal, another branch — shows at once: the repository's `.git` directory is watched.
 
 **Menu bar:**
-- **File** — New Tab / Open File… / Open Folder… / Go to File… / New File… / New Folder… / Rename… / Delete… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
+- **File** — New Tab / Open File… / Open Folder… / Open Recent Folder… / Go to File… / New File… / New Folder… / Rename… / Delete… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
 - **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch… / Go to Next Change / Go to Previous Change / Revert Change at Cursor / Blame Line
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Expand Selection / Shrink Selection / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Go to Matching Bracket / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
@@ -383,7 +385,7 @@ claude mcp add --scope user lighted -- lighted --mcp
 - **Esc** — return control to the editor (clicking in the document also works)
 - **F2** — rename the selected file or folder; **Delete** or **Backspace** (on a Mac also **Cmd+Backspace**) — delete it
 - **New File…**, **New Folder…**, **Rename…** and **Delete…** are in the File menu and the palette too. They act on the tree's selected entry while the tree has the keyboard, else on the active document's file. A new file goes in the selected folder (or the selected file's, or the document's) and opens in a tab.
-- The name is typed in the palette, relative to that folder: `a/b.rs` creates the folders on the way, and a name ending in `/` is a folder. Renaming starts from the old name; a name with a `/` in it moves the file. Nothing is created or renamed over something that is there, or out of the folder (`..`).
+- The name is typed in the palette, relative to that folder: `a/b.rs` creates the folders on the way, and a name ending in `/` is a folder. Renaming starts from the old name, with the part before the extension selected, so typing replaces it (Ctrl+A, or Cmd+A, selects all of it); a name with a `/` in it moves the file. Nothing is created or renamed over something that is there, or out of the folder (`..`).
 - Deleting asks first (Enter deletes, Esc keeps it), then moves the file or folder to the system's trash, from where it can be put back. Tabs of deleted files close, unless they have unsaved changes: those stay, and saving brings the file back.
 - Open documents follow a rename, also of a folder they are in: the tab, the language server and the highlighting go by the new name.
 
@@ -422,7 +424,8 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `changes.rs` — a file's changes from inside it: next / previous, taking one back, blame.
   - `scm.rs` — source control: the list of changes, staging, committing, switching branches.
   - `watch.rs` — watching the open files' directories (`notify`) and reloading documents changed by other programs.
-  - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search).
+  - `palette.rs` — keys and clicks of the palette overlay (command palette, file finder, project search), and editing what is typed in it.
+  - `recent.rs` — the folders opened before, to open one again.
   - `keymap.rs` — locating, loading and re-loading the user keymap file.
   - `snippets.rs` — the user's snippets file, expanding a word with Tab, and Tab through a snippet's stops.
   - `mcp.rs` — running the MCP tools on the event loop; the language-server tools wait for their answers like the editor's own questions.
@@ -451,6 +454,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
 - `src/project.rs` — the project's file list (`git ls-files`, or a directory walk), fuzzy ranking of paths for the file finder, and the project-wide text search.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
+- `src/line_input.rs` — a one-line input with a cursor and a selection: what is typed in the palette.
 - `src/snippet.rs` — the snippet syntax (`$1`, `${1:text}`, `$0`), read into text and stops.
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing for the gutter, and whole-file diffs for the diff tabs.
 - `src/language.rs` — the language registry: for each language its file extensions, tree-sitter grammar, highlighting query and language server.

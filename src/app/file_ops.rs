@@ -104,7 +104,9 @@ impl Application {
         }
     }
 
-    /// Rename…: ask for the new name, starting from the old one.
+    /// Rename…: ask for the new name, starting from the old one, with
+    /// its stem selected (for a folder all of it), as the Finder and VS
+    /// Code have it: typing replaces the name and keeps the extension.
     pub(crate) fn rename_file(&mut self) {
         let Some((path, is_dir)) = self.file_target() else {
             self.notify("Nothing to rename: the document has no file yet".to_string());
@@ -119,6 +121,7 @@ impl Application {
             self.shown_path(&path)
         );
         let (dir, name) = (dir.to_path_buf(), name.to_string_lossy().into_owned());
+        let stem = if is_dir { name.len() } else { stem_len(&name) };
         if let Some(state) = self.window_state.as_mut() {
             let mode = PaletteMode::FileName {
                 op: FileOp::Rename(path),
@@ -126,6 +129,7 @@ impl Application {
                 what,
             };
             state.open_palette(mode, name);
+            state.palette_select_input(0..stem);
         }
     }
 
@@ -270,6 +274,16 @@ fn create(path: &Path, is_dir: bool) -> Result<(), String> {
     made.map_err(|err| format!("Could not create {}: {err}", path.display()))
 }
 
+/// How much of the file name `name` comes before its extension: all of
+/// it without one, and for a name that only starts with a dot
+/// (`.gitignore`).
+fn stem_len(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => dot,
+        _ => name.len(),
+    }
+}
+
 /// Rename `from` to `to`, with the directories on the way; not over
 /// something that is there.
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
@@ -306,6 +320,14 @@ mod tests {
         assert!(resolve(dir, "../a.rs").is_err());
         assert!(resolve(dir, "/etc/passwd").is_err());
         assert!(resolve(dir, "./a.rs").is_err());
+    }
+
+    #[test]
+    fn rename_selects_the_name_without_its_extension() {
+        assert_eq!(stem_len("main.rs"), 4);
+        assert_eq!(stem_len("archive.tar.gz"), 11);
+        assert_eq!(stem_len("Makefile"), 8);
+        assert_eq!(stem_len(".gitignore"), 10);
     }
 
     #[test]

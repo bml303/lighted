@@ -24,6 +24,7 @@ mod outline;
 mod palette;
 mod preview;
 mod problems;
+mod recent;
 mod review;
 mod run;
 mod scm;

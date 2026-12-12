@@ -229,7 +229,9 @@ impl Application {
         let from = line[start..end].to_string();
         self.rename_at = Some((editor.id, editor.revision(), at));
         if let Some(state) = self.window_state.as_mut() {
+            let all = 0..from.len();
             state.open_palette(PaletteMode::Rename { from: from.clone() }, from);
+            state.palette_select_input(all); // typing replaces it
         }
     }
 

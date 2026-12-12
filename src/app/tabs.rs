@@ -299,6 +299,7 @@ impl Application {
 
     /// Make `path` the root of the file tree and show it.
     pub(crate) fn show_folder(&mut self, path: std::path::PathBuf) {
+        self.folder_opened(&path);
         let Some(state) = self.window_state.as_mut() else {
             return;
         };

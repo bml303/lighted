@@ -447,6 +447,13 @@ impl WindowState {
         let tab_inactive = shade(bg, 1.1);
         let tab_active = shade(bg, 1.35);
         let separator = shade(bg, 1.6);
+        // The line along the top of the tab with the keyboard, and of the
+        // showing terminal's: a gray between the text and the background.
+        let tab_line = {
+            let (fg, bg) = (rgba(self.theme.foreground), rgba(bg));
+            let mix = |i: usize| bg[i] + (fg[i] - bg[i]) * 0.45;
+            [mix(0), mix(1), mix(2), 1.0]
+        };
 
         // Menu bar background + bottom separator; highlight the open title.
         push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
@@ -525,17 +532,10 @@ impl WindowState {
                 TAB_BAR_HEIGHT,
                 color,
             );
-            // With several panes, a line on its tab marks the one that
-            // has the keyboard.
-            if hit.index == self.active && shown.len() > 1 {
-                push_rect(
-                    &mut vertices,
-                    hit.x,
-                    MENU_BAR_HEIGHT,
-                    hit.w,
-                    2.0,
-                    [0.23, 0.38, 0.7, 1.0],
-                );
+            // A line along its top marks the tab with the keyboard (with
+            // several panes, the one of the pane that has it).
+            if hit.index == self.active {
+                push_rect(&mut vertices, hit.x, MENU_BAR_HEIGHT, hit.w, 2.0, tab_line);
             }
         }
         push_rect(&mut vertices, 0.0, TOP_BAR_HEIGHT - 1.0, w, 1.0, separator);
@@ -766,8 +766,11 @@ impl WindowState {
             push_rect(&mut vertices, px, py, pw, ph, shade(bg, 0.7));
             let row = crate::view::terminal::TAB_ROW_HEIGHT;
             push_rect(&mut vertices, px, py, pw, row, shade(bg, 0.85));
+            // The showing terminal's tab lit as a document's is, with a
+            // line along its top.
             if let Some((tx, ty, tw, th)) = self.terminal_active_tab() {
-                push_rect(&mut vertices, tx, ty, tw, th, shade(bg, 0.7));
+                push_rect(&mut vertices, tx, ty, tw, th, tab_active);
+                push_rect(&mut vertices, tx, ty, tw, 2.0, tab_line);
             }
             push_rect(&mut vertices, px, py, pw, 1.0, separator);
             for ((rx, ry, rw, rh), color) in self.terminal_backgrounds() {
@@ -915,6 +918,12 @@ impl WindowState {
                     items.get(palette.selected.saturating_sub(palette.top))
             {
                 push_rect(&mut vertices, ix + 1.0, *iy, iw - 2.0, *ih, tab_active);
+            }
+            for (rx, ry, rw, rh) in self.palette_selection_rects() {
+                push_rect(&mut vertices, rx, ry, rw, rh, [0.23, 0.38, 0.7, 0.6]);
+            }
+            if let Some((rx, ry, rw, rh)) = self.palette_caret_rect() {
+                push_rect(&mut vertices, rx, ry, rw, rh, rgba(self.theme.foreground));
             }
         }
 

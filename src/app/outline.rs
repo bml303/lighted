@@ -121,7 +121,7 @@ impl Application {
         else {
             return;
         };
-        let query = palette.query.clone();
+        let query = palette.input.text().to_string();
         if self
             .symbols_pending
             .as_ref()
@@ -199,7 +199,7 @@ impl Application {
                 else {
                     return true;
                 };
-                if palette.query != pending.query {
+                if palette.input.text() != pending.query {
                     return true;
                 }
                 *symbols = rows(lsp::parse_symbols(&message["result"], ""), &root, true);

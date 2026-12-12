@@ -62,7 +62,7 @@ impl Application {
         };
         state.set_preedit(String::new());
         if let Some(palette) = state.palette.as_mut() {
-            palette.query.push_str(text);
+            palette.input.insert(text);
             state.palette_refresh();
             self.ask_project_symbols();
             return;
@@ -828,6 +828,7 @@ impl Application {
             Command::MoveTabLeft => self.move_tab_to_pane(-1),
             Command::OpenFile => self.request_dialog(DialogKind::OpenFile),
             Command::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
+            Command::OpenRecentFolder => self.open_recent_folder(),
             Command::NewFile => self.new_file(false),
             Command::NewFolder => self.new_file(true),
             Command::RenameFile => self.rename_file(),

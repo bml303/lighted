@@ -15,11 +15,12 @@ use crate::view::layout::{MENU_FONT, MenuRect, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT
 
 /// Space between the tab row and the screen's first row.
 const TOP_PAD: f32 = 4.0;
-/// The height of the row of tabs along the panel's top.
-pub(crate) const TAB_ROW_HEIGHT: f32 = 22.0;
+/// The height of the row of tabs along the panel's top (that of the
+/// documents' tab bar).
+pub(crate) const TAB_ROW_HEIGHT: f32 = crate::view::layout::TAB_BAR_HEIGHT;
 /// A tab's name takes at least this many characters (a short one is
-/// padded), so that a tab is easy to hit.
-const MIN_TAB_NAME: usize = 12;
+/// padded), so that a tab is easy to hit and to see.
+const MIN_TAB_NAME: usize = 20;
 /// The panel is never lower than this, and leaves the documents this much.
 const MIN_HEIGHT: f32 = 60.0;
 const MIN_DOCUMENT_HEIGHT: f32 = 80.0;
@@ -177,7 +178,7 @@ impl WindowState {
         }
         self.terminal.tabs_shown = shown;
         let (fg, bg) = (self.theme.foreground, self.theme.background);
-        let mix = |a: u8, b: u8| ((a as u16 * 3 + b as u16 * 2) / 5) as u8;
+        let mix = |a: u8, b: u8| ((a as u16 + b as u16) / 2) as u8;
         let dim = Color::rgb(mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2));
         let bright = Color::rgb(fg.0, fg.1, fg.2);
         let base = Attrs::new().color(dim);
@@ -194,7 +195,7 @@ impl WindowState {
             };
             text.push_str(&format!("{name:^MIN_TAB_NAME$} "));
             let name_end = text.len();
-            text.push_str("× ");
+            text.push_str("×  "); // as much room after it as before the name
             parts.push((start..name_end, TabHit::Show(index), index == active));
             parts.push((name_end..text.len(), TabHit::Close(index), index == active));
         }
@@ -202,9 +203,13 @@ impl WindowState {
         text.push_str("  +  ");
         parts.push((start..text.len(), TabHit::New, false));
 
+        // The showing terminal's tab: bright and bold, the others dim.
         let spans = parts.iter().map(|(range, _, lit)| {
-            let color = if *lit { bright } else { dim };
-            (&text[range.clone()], base.clone().color(color))
+            let attrs = match lit {
+                true => base.clone().color(bright).weight(Weight::BOLD),
+                false => base.clone(),
+            };
+            (&text[range.clone()], attrs)
         });
         let buffer = &mut self.terminal.tab_buffer;
         buffer.set_wrap(Wrap::None);
