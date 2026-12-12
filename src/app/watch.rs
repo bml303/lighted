@@ -257,7 +257,11 @@ impl Application {
             ));
             return;
         }
-        if !editor.reload(&text) {
+        // (Its line breaks may have changed too: saving writes them as
+        // they now are.)
+        let (format, held) = crate::editor::TextFormat::read(&text);
+        editor.format = format;
+        if !editor.reload(&held) {
             return;
         }
         if let Some(state) = self.window_state.as_mut() {

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::app::Application;
-use crate::editor::{DiffOf, Editor, Pos};
+use crate::editor::{DiffOf, Editor, Pos, TextFormat};
 use crate::git::DiffKind;
 use crate::linediff::{self, Line};
 use crate::mcp::socket::Reply;
@@ -112,6 +112,30 @@ pub(crate) fn apply_edits(text: &str, edits: &[(String, String)]) -> Result<Stri
         }
     }
     Ok(text)
+}
+
+/// The text of the file `path`, which is not open, as the editor would
+/// hold it (`\n` line breaks, no byte-order mark: see `TextFormat`), so
+/// that edits written with `\n` fit a file with `\r\n`. A file that does
+/// not exist is empty.
+fn file_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(TextFormat::read(&text).1.into_owned()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// Write `text` (with `\n` line breaks) to the file `path`, which is not
+/// open, as it was given, with the file's own line breaks and byte-order
+/// mark. A new file, and the folders it is in, are made.
+fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let format = std::fs::read_to_string(path)
+        .map(|old| TextFormat::read(&old).0)
+        .unwrap_or_default();
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, format.write(text)))
 }
 
 /// Where `pattern` occurs in `text`, overlapping occurrences included
@@ -268,11 +292,7 @@ impl Application {
             }
             return Ok((text, Some(doc)));
         }
-        match std::fs::read_to_string(path) {
-            Ok(text) => Ok((text, None)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), None)),
-            Err(err) => Err(format!("{}: {err}", path.display())),
-        }
+        file_text(path).map(|text| (text, None))
     }
 
     /// Show a proposal in review tabs, one per file, and remember it.
@@ -627,18 +647,10 @@ impl Application {
                         }
                     }
                 }
-                None => {
-                    // The editor holds files without their final newline;
-                    // one that is not open is written as it was given.
-                    let written = path
-                        .parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|()| std::fs::write(&path, &new));
-                    match written {
-                        Ok(()) => done.push(format!("{shown}: written")),
-                        Err(err) => return Err(format!("Could not write {shown}: {err}")),
-                    }
-                }
+                None => match write_file(&path, &new) {
+                    Ok(()) => done.push(format!("{shown}: written")),
+                    Err(err) => return Err(format!("Could not write {shown}: {err}")),
+                },
             }
         }
         self.sync_active_after_edit();
@@ -818,6 +830,32 @@ mod tests {
         // An empty old_text fills an empty file, and nothing else.
         assert_eq!(apply_edits("", &edits(&[("", "new")])).unwrap(), "new");
         assert!(apply_edits("x", &edits(&[("", "new")])).is_err());
+    }
+
+    #[test]
+    fn a_file_with_windows_line_breaks_takes_edits_and_keeps_them() {
+        let dir = std::env::temp_dir().join(format!("lighted-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "\u{feff}fn a() {\r\n}\r\nfn b() {}\r\n").unwrap();
+        // An edit across lines, written with `\n`, fits.
+        let old = file_text(&path).unwrap();
+        let edits = [(
+            "fn a() {\n}".to_string(),
+            "fn a() {\n    b();\n}".to_string(),
+        )];
+        let new = apply_edits(&old, &edits).unwrap();
+        write_file(&path, &new).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "\u{feff}fn a() {\r\n    b();\r\n}\r\nfn b() {}\r\n"
+        );
+        // A new file, in a new folder, has `\n`.
+        let new_file = dir.join("new").join("b.txt");
+        assert_eq!(file_text(&new_file).unwrap(), "");
+        write_file(&new_file, "x\ny\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "x\ny\n");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

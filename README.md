@@ -104,7 +104,7 @@ The window names itself `io.github.bml303.lighted`, which is how the desktop fin
 
 Everything else is optional and missed quietly: `git` (no change markers, no source control), the language servers (no diagnostics or completion for that language), a login shell other than `/bin/sh` for the terminal. Nothing needs to be installed beside the binary, and nothing needs to exist in the home directory: the config folder is made when something is first saved there.
 
-A file that does not exist yet opens empty and is made by saving. One that cannot be read as text (no permission, not UTF-8) is not opened: a read-only tab says why. If the window cannot be made — no graphical session, no GPU driver — it says so in a line and exits with status 1; an argument it does not understand is status 2.
+A file that does not exist yet opens empty and is made by saving. One that cannot be read (no permission) is not opened: a read-only tab says why. One that is not text opens for what it is: a picture, a PDF, or else a hex dump (see *Pictures, PDFs and other files*). If the window cannot be made — no graphical session, no GPU driver — it says so in a line and exits with status 1; an argument it does not understand is status 2.
 
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
 
@@ -519,7 +519,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 
 **Git integration** (`git.rs` + `view/`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
-- **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog.
+- **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog. A file keeps its line breaks: one with Windows' `\r\n` is saved with them, and a byte-order mark stays (the editor holds the lines with `\n` between them, `TextFormat` puts the file's back; the first line break says which kind a file uses). The same goes for a file an agent changes that is not open. New files get `\n`.
 - **File tree**: entries are colored by git state — untracked = green, modified/added/renamed = amber, clean = gray (via `set_rich_text` spans).
 - **Change gutter**: an amber bar marks every line of the active file that differs from HEAD, recomputed on tab switch and after save.
 - **Source control**: the sidebar's rows are either the file tree's or the list of changes (`git status --porcelain`, both status columns); selection, scrolling and clicking are the same code for both. Staging, committing and switching are plain `git add` / `reset` / `commit` / `switch`, run on the UI thread; afterwards (and whenever something changes in `.git`) the branch name, the sidebar, the change gutters and the diff tabs are redone. Background queries run with `GIT_OPTIONAL_LOCKS=0`, so they never take the index lock from a git running in a terminal.

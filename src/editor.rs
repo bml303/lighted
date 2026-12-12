@@ -261,12 +261,59 @@ pub struct Editor {
     /// as hex: see `media`). Such a document is read-only, and is never
     /// written to its file.
     pub binary: Option<crate::media::Binary>,
+    /// How the file writes its line breaks, and whether it has a byte-order
+    /// mark: kept for saving (see `TextFormat`).
+    pub format: TextFormat,
     /// The snippet being filled in, if any.
     snippet: Option<SnippetSession>,
 }
 
 /// File content as document lines: one entry per line, without line
 /// breaks; never empty.
+/// How a text file is written, beyond its lines: the line break (`\r\n`,
+/// as Windows has it, or `\n`) and whether it starts with a byte-order
+/// mark. The editor holds lines; saving writes them back the way the file
+/// had them, so a file is not rewritten whole by being saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextFormat {
+    pub crlf: bool,
+    pub bom: bool,
+}
+
+impl TextFormat {
+    /// The format of `text` (a file's, as read), and its text as the
+    /// editor holds it: `\n` between lines, no byte-order mark. The first
+    /// line break says which kind the file uses; a file that mixes them
+    /// gets that one throughout when it is saved.
+    pub fn read(text: &str) -> (TextFormat, std::borrow::Cow<'_, str>) {
+        let (bom, text) = match text.strip_prefix('\u{feff}') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let crlf = text.find('\n').is_some_and(|at| text[..at].ends_with('\r'));
+        let text = if crlf {
+            std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        (TextFormat { crlf, bom }, text)
+    }
+
+    /// `text` (with `\n` line breaks) as the file is written.
+    pub fn write(self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + text.len() / 32 + 3);
+        if self.bom {
+            out.push('\u{feff}');
+        }
+        if self.crlf {
+            out.push_str(&text.replace('\n', "\r\n"));
+        } else {
+            out.push_str(text);
+        }
+        out
+    }
+}
+
 fn split_lines(text: &str) -> Vec<String> {
     if text.is_empty() {
         vec![String::new()]
@@ -309,10 +356,9 @@ impl Editor {
     /// Load a file or create an empty editor with a welcome message.
     pub fn load(path: Option<&std::path::Path>) -> Self {
         // A file that is not there yet is a new one: empty, and saving
-        // makes it. One that is there but cannot be read as text (no
-        // permission, not UTF-8) is not opened: what shows instead says
-        // so, belongs to no file and cannot be edited — saving it over
-        // the file would destroy that.
+        // makes it. One that is there but cannot be read (no permission)
+        // is not opened: what shows instead says so, belongs to no file
+        // and cannot be edited.
         // A file that is not text is shown for what it is (see `media`):
         // read-only, never written back.
         let mut unreadable = false;
@@ -341,8 +387,12 @@ impl Editor {
             None => (None, String::new()),
         };
 
-        let lines = split_lines(&text);
-        // Only a real file has content on disk to compare against later.
+        // Lines are held with `\n` between them; the file's own line breaks
+        // (and byte-order mark) are put back when it is saved.
+        let (format, held) = TextFormat::read(&text);
+        let lines = split_lines(&held);
+        // Only a real file has content on disk to compare against later
+        // (as it is there, line breaks and all).
         let disk_hash = source.as_ref().map(|_| content_hash(&text));
 
         Self {
@@ -364,6 +414,7 @@ impl Editor {
             diff: None,
             snippet: None,
             binary,
+            format,
         }
     }
 
@@ -388,6 +439,7 @@ impl Editor {
             diff: None,
             snippet: None,
             binary: None,
+            format: TextFormat::default(),
         }
     }
 
@@ -457,8 +509,9 @@ impl Editor {
         self.lines.join("\n")
     }
 
-    /// Write the document to `path` (lines joined with `\n`, ending with a
-    /// final newline), then adopt `path` as the source and clear the dirty
+    /// Write the document to `path` (its lines, with the line breaks and
+    /// byte-order mark of its file: see `TextFormat`, and a final newline),
+    /// then adopt `path` as the source and clear the dirty
     /// flag. On error nothing about the editor changes.
     pub fn save_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
         // What shows a picture, or bytes as hex, is not the file's content.
@@ -469,6 +522,8 @@ impl Editor {
         if !text.is_empty() {
             text.push('\n');
         }
+        // With the file's own line breaks and byte-order mark.
+        let text = self.format.write(&text);
         fs::write(path, &text)?;
         self.disk_hash = Some(content_hash(&text));
         self.source = Some(path.display().to_string());
@@ -2070,6 +2125,79 @@ mod tests {
         assert!(e.outdent());
         assert_eq!(e.lines(), &["x"]);
         assert_eq!(e.cursor.index, 1);
+    }
+
+    #[test]
+    fn a_files_line_breaks_and_byte_order_mark_are_told() {
+        let (format, text) = TextFormat::read("a\r\nb\r\n");
+        assert_eq!(
+            (format, text.as_ref()),
+            (
+                TextFormat {
+                    crlf: true,
+                    bom: false
+                },
+                "a\nb\n"
+            )
+        );
+        let (format, text) = TextFormat::read("\u{feff}a\nb");
+        assert_eq!(
+            (format, text.as_ref()),
+            (
+                TextFormat {
+                    crlf: false,
+                    bom: true
+                },
+                "a\nb"
+            )
+        );
+        // The first line break decides; one line has none.
+        assert!(!TextFormat::read("a\nb\r\n").0.crlf);
+        assert_eq!(TextFormat::read("one line").0, TextFormat::default());
+        // Written back as read.
+        for text in [
+            "a\r\nb\r\n",
+            "\u{feff}a\nb\n",
+            "\u{feff}x\r\ny\r\n",
+            "a\nb\n",
+        ] {
+            let (format, held) = TextFormat::read(text);
+            assert_eq!(format.write(&held), text);
+        }
+    }
+
+    /// A file with Windows' line breaks, or a byte-order mark, is saved
+    /// with them: saving does not rewrite it whole.
+    #[test]
+    fn saving_keeps_the_files_line_breaks_and_byte_order_mark() {
+        let dir = std::env::temp_dir().join(format!("lighted-crlf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for original in [
+            "one\r\ntwo\r\n",
+            "\u{feff}one\ntwo\n",
+            "\u{feff}one\r\ntwo\r\n",
+        ] {
+            let path = dir.join("file.txt");
+            std::fs::write(&path, original).unwrap();
+            let mut e = Editor::load(Some(&path));
+            // The editor holds the lines alone.
+            assert_eq!(e.lines(), &["one", "two"]);
+            e.cursor = Cursor::new(1, 3);
+            e.anchor = e.cursor;
+            e.insert_text("!");
+            e.save_to(&path).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(saved, original.replace("two", "two!"));
+            // What it wrote is what it knows the file to be.
+            assert!(!e.disk_changed(&saved));
+        }
+        // A new file is written with `\n`.
+        let path = dir.join("new.txt");
+        let mut e = Editor::load(Some(&path));
+        e.insert_text("x");
+        e.save_to(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
