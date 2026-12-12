@@ -395,6 +395,25 @@ impl Application {
 
     /// Keyboard navigation while the sidebar is focused. Returns true if the
     /// key was consumed. `Enter` opens the selected row.
+    /// Open the file tree's selected entry: a directory opens or closes in
+    /// place, a file opens in a tab, which gets the keyboard.
+    pub(crate) fn open_sidebar_entry(&mut self) -> bool {
+        let Some(state) = self.window_state.as_mut() else {
+            return false;
+        };
+        let Some(entry) = state.sidebar_entries.get(state.sidebar_selected).cloned() else {
+            return false;
+        };
+        if entry.is_dir {
+            state.toggle_sidebar_dir(&entry.path);
+            state.sidebar_reveal_selected();
+        } else {
+            state.sidebar_focused = false;
+            self.open_file(entry.path);
+        }
+        true
+    }
+
     pub(crate) fn sidebar_key(&mut self, key_code: KeyCode) -> bool {
         let Some(state) = self.window_state.as_mut() else {
             return false;
@@ -445,6 +464,8 @@ impl Application {
                 Some(entry) if entry.is_dir && !is_open(state, &entry) => {
                     state.toggle_sidebar_dir(&entry.path);
                 }
+                // On a file it opens it, as Enter does.
+                Some(entry) if !entry.is_dir => return self.open_sidebar_entry(),
                 _ => {}
             },
             KeyCode::ArrowLeft => match entry {
@@ -463,19 +484,7 @@ impl Application {
                 }
                 None => {}
             },
-            KeyCode::Enter | KeyCode::NumpadEnter => {
-                let Some(entry) = entry else {
-                    return false;
-                };
-                if entry.is_dir {
-                    state.toggle_sidebar_dir(&entry.path);
-                } else {
-                    // Hand control back to the editor and open the file.
-                    state.sidebar_focused = false;
-                    self.open_file(entry.path);
-                    return true;
-                }
-            }
+            KeyCode::Enter | KeyCode::NumpadEnter => return self.open_sidebar_entry(),
             // Escape (or clicking back into the doc) returns control to the editor.
             KeyCode::Escape => state.sidebar_focused = false,
             _ => return false,

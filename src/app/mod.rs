@@ -8,6 +8,7 @@ mod channel;
 mod completion;
 mod diff;
 mod edit;
+mod file_ops;
 mod files;
 mod format;
 mod guard;

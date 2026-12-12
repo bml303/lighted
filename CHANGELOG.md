@@ -9,6 +9,7 @@ What changed in each version, newest first. Every release has a version of its o
 - The bracket marked next to the cursor is now the one Ctrl+M goes from: between two pairs, `)|(`, the pair the cursor is just outside of, the one before it.
 - **Expand Selection** (Ctrl+Shift+↑; on a Mac Ctrl+Shift+→) grows the selection to the next larger piece of syntax: a word, what is between brackets, the brackets too, a call, a statement, a block, a function. **Shrink Selection** (Ctrl+Shift+↓; Ctrl+Shift+←) goes back step by step. In the Edit menu and the palette (`expand-selection`, `shrink-selection`).
 - **Indent guides**: a thin line at each level of indentation, through blank lines to the end of the block; the guide of the cursor's block is brighter. In the theme's colors (`editor.indent_guide`, `editor.indent_guide_active`) where it has them. The setting `indent_guides` turns them off.
+- **Files from the file tree**: New File…, New Folder…, Rename… (F2; on a Mac also Enter, as in the Finder, where Cmd+↓ then opens) and Delete… (Delete or Backspace) for the selected entry, or the active document's file; also in the File menu and the palette. Names are typed in the palette, relative to the folder (`a/b.rs` creates folders on the way, `name/` is a folder, a `/` in a new name moves). Deleting asks first and moves to the system's trash. Open documents follow a rename; tabs of deleted files close unless they have unsaved changes.
 
 ## 0.8.2
 

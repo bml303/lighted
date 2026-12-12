@@ -73,6 +73,18 @@ pub(crate) enum PaletteMode {
     AgentNote { what: String },
     /// Asking why proposal `id` is rejected: the query is the reason.
     RejectReason { id: u64, what: String },
+    /// Asking for a file's name (see `app::file_ops`): the query is a
+    /// path relative to `dir`, and `what` says what Enter will do.
+    FileName {
+        op: FileOp,
+        dir: std::path::PathBuf,
+        what: String,
+    },
+    /// Asking whether to delete `path`: Enter moves it to the trash.
+    DeleteFile {
+        path: std::path::PathBuf,
+        what: String,
+    },
     /// The repository's branches, to switch to one. A name that matches
     /// none creates a branch.
     Branches { names: Vec<String>, current: String },
@@ -117,6 +129,17 @@ pub(crate) struct Place {
 }
 
 /// The entry the user picked.
+/// What a `PaletteMode::FileName` is for.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum FileOp {
+    /// A new file (or, with a name ending in `/`, a directory).
+    New,
+    /// A new directory.
+    NewFolder,
+    /// Renaming (or moving) this file or directory.
+    Rename(std::path::PathBuf),
+}
+
 pub(crate) enum PaletteChoice {
     Command(Command),
     File(std::path::PathBuf),
@@ -133,6 +156,15 @@ pub(crate) enum PaletteChoice {
     Action(usize),
     /// The message typed for a commit.
     Commit(String),
+    /// The path typed for a new file, or a file's new name: relative to
+    /// `dir`.
+    FileName {
+        op: FileOp,
+        dir: std::path::PathBuf,
+        name: String,
+    },
+    /// Delete this file or directory.
+    DeleteFile(std::path::PathBuf),
     /// The note typed to send to the agent.
     AgentNote(String),
     /// Reject proposal `id`, for the reason typed.
@@ -287,7 +319,9 @@ impl WindowState {
             PaletteMode::Rename { .. }
             | PaletteMode::Commit { .. }
             | PaletteMode::AgentNote { .. }
-            | PaletteMode::RejectReason { .. } => Vec::new(),
+            | PaletteMode::RejectReason { .. }
+            | PaletteMode::FileName { .. }
+            | PaletteMode::DeleteFile { .. } => Vec::new(),
             PaletteMode::Problems { rows, .. } => {
                 let query = palette.query.to_lowercase();
                 (0..rows.len())
@@ -390,6 +424,19 @@ impl WindowState {
             return (!name.is_empty() && name != from)
                 .then(|| PaletteChoice::Rename(name.to_string()));
         }
+        if let PaletteMode::FileName { op, dir, .. } = &palette.mode {
+            let name = palette.query.trim();
+            let unchanged = matches!(op, FileOp::Rename(from)
+                if from.file_name().is_some_and(|f| f.to_string_lossy() == name));
+            return (!name.is_empty() && !unchanged).then(|| PaletteChoice::FileName {
+                op: op.clone(),
+                dir: dir.clone(),
+                name: name.to_string(),
+            });
+        }
+        if let PaletteMode::DeleteFile { path, .. } = &palette.mode {
+            return Some(PaletteChoice::DeleteFile(path.clone()));
+        }
         if let PaletteMode::RejectReason { id, .. } = &palette.mode {
             return Some(PaletteChoice::Reject {
                 id: *id,
@@ -449,7 +496,9 @@ impl WindowState {
             PaletteMode::Rename { .. }
             | PaletteMode::Commit { .. }
             | PaletteMode::AgentNote { .. }
-            | PaletteMode::RejectReason { .. } => return None,
+            | PaletteMode::RejectReason { .. }
+            | PaletteMode::FileName { .. }
+            | PaletteMode::DeleteFile { .. } => return None,
             PaletteMode::Branches { names, .. } => PaletteChoice::Branch {
                 name: names.get(index)?.clone(),
                 create: false,
@@ -544,7 +593,9 @@ impl WindowState {
                 PaletteMode::Rename { .. } => "\n  Enter renames it wherever it is used",
                 PaletteMode::Commit { what }
                 | PaletteMode::AgentNote { what }
-                | PaletteMode::RejectReason { what, .. } => what.as_str(),
+                | PaletteMode::RejectReason { what, .. }
+                | PaletteMode::FileName { what, .. }
+                | PaletteMode::DeleteFile { what, .. } => what.as_str(),
                 PaletteMode::Problems { .. } => "\n  no matching problems",
                 PaletteMode::Branches { .. } if empty_query => "\n  no branches",
                 PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
@@ -595,7 +646,9 @@ impl WindowState {
                 PaletteMode::Rename { .. }
                 | PaletteMode::Commit { .. }
                 | PaletteMode::AgentNote { .. }
-                | PaletteMode::RejectReason { .. } => {}
+                | PaletteMode::RejectReason { .. }
+                | PaletteMode::FileName { .. }
+                | PaletteMode::DeleteFile { .. } => {}
                 PaletteMode::Branches { names, current } => {
                     text.extend(names[*index].chars().take(columns));
                     if names[*index] == *current {

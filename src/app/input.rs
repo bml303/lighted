@@ -149,6 +149,43 @@ impl Application {
             state.window.request_redraw();
         }
 
+        // In the file tree, F2 renames the selected entry, and Delete or
+        // Backspace (also with Cmd, as in the Finder) deletes it, after
+        // asking — before the keymap, where those keys edit the document.
+        // On a Mac, as in the Finder, Enter renames too, and Cmd+↓ opens.
+        let in_tree = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.sidebar_open && s.sidebar_focused && !s.sidebar_changes);
+        if in_tree {
+            let mods = self
+                .window_state
+                .as_ref()
+                .map_or(Mods::default(), |s| Mods::from_state(s.modifiers));
+            let plain = !(mods.ctrl || mods.alt || mods.shift);
+            match key_code {
+                KeyCode::F2 if plain && !mods.cmd => {
+                    self.rename_file();
+                    return;
+                }
+                KeyCode::Delete | KeyCode::Backspace if plain => {
+                    self.delete_file();
+                    return;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter
+                    if cfg!(target_os = "macos") && plain && !mods.cmd =>
+                {
+                    self.rename_file();
+                    return;
+                }
+                KeyCode::ArrowDown if cfg!(target_os = "macos") && plain && mods.cmd => {
+                    self.open_sidebar_entry();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         // Shortcuts: a key press that is bound in the keymap runs its
         // command, whatever has focus. (Bindings use the *logical* key for
         // characters, so they follow the keyboard layout — see `Chord`.)
@@ -736,6 +773,10 @@ impl Application {
             Command::MoveTabLeft => self.move_tab_to_pane(-1),
             Command::OpenFile => self.request_dialog(DialogKind::OpenFile),
             Command::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
+            Command::NewFile => self.new_file(false),
+            Command::NewFolder => self.new_file(true),
+            Command::RenameFile => self.rename_file(),
+            Command::DeleteFile => self.delete_file(),
             Command::Save => self.save_active(),
             Command::SaveAs => self.request_dialog(DialogKind::SaveAs),
             Command::SaveAll => self.save_all(),

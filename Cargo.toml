@@ -24,6 +24,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 rfd = "0.18.0"
 serde_json = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
+trash = "5.4.0"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
