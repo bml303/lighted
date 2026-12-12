@@ -943,8 +943,10 @@ impl WindowState {
         }
 
         // Without the system's title bar there is no frame either: a thin
-        // border sets the window off from what is behind it.
-        if self.title_bar.is_some() && !self.window.is_maximized() && !cfg!(target_os = "macos") {
+        // border sets the window off from what is behind it. (A Mac keeps
+        // its frame; Windows draws a shadow and a border.)
+        let framed = cfg!(any(target_os = "macos", windows));
+        if self.title_bar.is_some() && !self.window.is_maximized() && !framed {
             let h = self.height();
             push_rect(&mut vertices, 0.0, 0.0, w, 1.0, separator);
             push_rect(&mut vertices, 0.0, h - 1.0, w, 1.0, separator);

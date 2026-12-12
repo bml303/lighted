@@ -448,6 +448,16 @@ impl winit::application::ApplicationHandler for Application {
                 .with_fullsize_content_view(true)
                 .with_title_hidden(custom_title_bar)
         };
+        // On Windows a window without the system's title bar keeps the
+        // system's shadow and rounded corners (which frame it, as the
+        // drawn border does elsewhere).
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            attributes
+                .with_undecorated_shadow(custom_title_bar)
+                .with_corner_preference(CornerPreference::Round)
+        };
         // (So that the desktop knows whose window this is: its launcher
         // and its icon go by this name.)
         #[cfg(all(unix, not(target_os = "macos")))]
