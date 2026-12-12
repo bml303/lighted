@@ -26,12 +26,14 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 | **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3); then terminal tabs (0.7.0), the terminal's selection for the agent (0.7.1), rejecting with a reason (0.7.2), a review tab that follows its file (0.7.3) and command-only code actions held for review (0.7.4) | Done: 14 sessions, released as 0.7.4 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | Done: 1 session (0.7.5) |
 | **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup; done in 0.8.0 to 0.8.2 |
-| **Plugin API** | Plugins as WASM components with a WIT interface of our own, as the README's plugin strategy decides | A design project; weeks rather than sessions |
+| **Language packs** | More languages without code: a grammar compiled to WASM, its queries and a few settings, in a folder lighted reads at startup, in the layout of Zed's language extensions | 3–5 sessions |
+| **Plugin API** | Plugins that run code, as WASM components with a WIT interface of our own, as the README's plugin strategy decides; only for what language packs and settings cannot do | A design project; weeks rather than sessions |
 
 - **MCP interface**: see the section below.
 - **Custom title bar**: see the section at the end. After the MCP interface, or between its steps.
 - **macOS**: see the section at the end. The first platform after Linux, because it can be tested on real hardware; Windows would follow (see there).
-- **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly. What is left is plugins that run code.
+- **Language packs**: see the section at the end. Next after macOS: the languages lighted does not know are what you miss most, and adding one needs data, not code.
+- **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly, and language packs add whole languages the same way. What is left is plugins that run code; whether they are needed is decided once language packs are in use.
 
 ## MCP interface
 
@@ -179,3 +181,36 @@ lighted runs on Linux only. Most of what it is built on already works on a Mac: 
 ### Windows, after that
 
 Most of the porting for the Mac is also the porting for Windows: keeping what asks Linux directly in one place, config and runtime folders, process names, the PATH. What Windows adds: named pipes instead of Unix sockets for the MCP bridge; ConPTY with PowerShell as the default shell, and `run_in_terminal`'s command wrapping written for PowerShell; Windows' process APIs for the tab names and the busy check; and testing in a Windows VM (the free evaluation images) or under Parallels on the Mac, since there is no Windows machine. Its title bar stays the system's: a custom one would lose Snap Layouts.
+
+## Language packs
+
+lighted knows 14 languages, each compiled in (`src/language.rs`): its tree-sitter grammar, its queries and its language server's command. Zed knows hundreds, through extensions. Most of what makes a language is data, though, and lighted already reads some of Zed's: its themes, and the `highlights.scm` of an installed extension in place of lighted's own for a language it knows.
+
+A language needs:
+- **A grammar**, which tells tree-sitter how to parse it. Grammars are C code, compiled in today; tree-sitter can also load one compiled to WASM while the program runs (the crate's `wasm` feature, which brings wasmtime). That is how Zed loads its languages.
+- **Queries** (`.scm`): highlighting, and where they exist indents, brackets and folds.
+- **A few settings:** the file extensions and names, the comment marks, and the language server's command.
+
+None of it runs code of the pack's own, so a language pack is a folder, not a plugin.
+
+### Design
+
+- **Zed's layout.** A pack is laid out as an installed Zed language extension is: `grammars/<name>.wasm`, and `languages/<name>/` with `config.toml` (Zed's: `name`, `grammar`, `path_suffixes`, `line_comments`, `block_comment` …) and the `.scm` files. Existing extensions then work as they are, without a format of lighted's own.
+- **Where:** `~/.config/lighted/languages/`, one folder per pack, read at startup.
+- **Language servers:** in a Zed extension, starting the server is WASM code against Zed's extension API, which often downloads the server too. lighted does not run that code: the command comes from a `[servers]` table in the settings (`elixir = ["elixir-ls"]`), which can also replace the command of a built-in language. You install the server yourself, as for the built-in languages now.
+- **Built-in languages stay compiled in**, so lighted works with no packs and without loading WASM for them. A pack for a language lighted knows replaces its queries, as Zed's `highlights.scm` does today.
+- **Getting packs:** from the extensions' own repositories (public, each with its licence), built with tree-sitter's CLI (`tree-sitter build --wasm`), or copied from a Zed installation. Not downloaded from Zed's servers on lighted's behalf: their terms are for Zed.
+
+### Risks
+
+- **Size and build time:** wasmtime adds several MB to the binary and to every build. Measured in step 1, before anything else depends on it.
+- **The grammar's ABI:** a grammar is built for a range of tree-sitter versions. One that lighted's tree-sitter cannot load is said in the status bar and skipped; rebuilding it with a newer CLI fixes it.
+- **The language table is static today** (`&'static Language`): languages found at startup have to join it, with names and extensions that can collide with the built-in ones (the pack wins, and the status bar says so).
+- **Queries written for Zed:** some use captures or predicates Zed adds. Unknown captures are left uncolored; checked against a handful of real extensions in step 2.
+
+### Steps
+
+1. **A WASM grammar** (1 session): the `wasm` feature, one grammar loaded from a file, a document highlighted with it; the binary's size and the build time before and after. If they are too high, the fallback is native grammars built as shared libraries (`.so`, `.dylib`), which need no wasmtime but a C compiler where the pack is built.
+2. **Packs from a folder** (1–2 sessions): Zed's `config.toml` and the queries read from `~/.config/lighted/languages/`; the language table extended at startup; comment marks, folds and indents from the pack. Tested with a few of Zed's extensions (Elixir, Zig, Lua, Svelte).
+3. **Language servers from the settings** (1 session): the `[servers]` table, for packs and to override the built-in languages; the settings file's checks know it.
+4. **Getting a pack** (1 session): `scripts/language-pack.sh <repository>` clones an extension, builds its grammar to WASM and installs the folder; the README's section on languages says how, and which servers to install.

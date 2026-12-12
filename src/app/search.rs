@@ -102,15 +102,33 @@ impl Application {
             | KeyCode::PageUp
             | KeyCode::PageDown => {}
             _ => {
-                if let Some(t) = text.filter(|t| !t.chars().any(char::is_control)) {
-                    match find.replace.as_mut().filter(|_| find.in_replace) {
-                        Some(r) => r.push_str(t),
-                        None => {
-                            find.query.push_str(t);
-                            state.find_refresh(editor);
-                            state.find_jump(editor, FindJump::Here);
-                        }
-                    }
+                if let Some(t) = text {
+                    return self.find_type(t);
+                }
+            }
+        }
+        state.window.request_redraw();
+        true
+    }
+
+    /// Text typed into the find bar, if it has the keyboard: into the
+    /// replace field or the query, which then finds anew.
+    pub(crate) fn find_type(&mut self, text: &str) -> bool {
+        let Some(state) = self.window_state.as_mut() else {
+            return false;
+        };
+        let doc = state.active_doc();
+        let Some(find) = state.find.as_mut().filter(|f| f.focused) else {
+            return false;
+        };
+        if !text.chars().any(char::is_control) {
+            let editor = &mut self.editors[doc];
+            match find.replace.as_mut().filter(|_| find.in_replace) {
+                Some(r) => r.push_str(text),
+                None => {
+                    find.query.push_str(text);
+                    state.find_refresh(editor);
+                    state.find_jump(editor, FindJump::Here);
                 }
             }
         }

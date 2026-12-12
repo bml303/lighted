@@ -150,7 +150,7 @@ impl Application {
     /// A key went to the document. Typing part of a word (or a trigger
     /// character) asks for completions; deleting within a word keeps an
     /// open popup going; anything else closes it.
-    pub(crate) fn completion_after_key(&mut self, key_code: KeyCode, typed: Option<&str>) {
+    pub(crate) fn completion_after_key(&mut self, key_code: Option<KeyCode>, typed: Option<&str>) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -163,7 +163,7 @@ impl Application {
 
         // What was typed, if it was a single character that got inserted.
         let typed = match key_code {
-            KeyCode::Backspace | KeyCode::Delete | KeyCode::Enter | KeyCode::Tab => None,
+            Some(KeyCode::Backspace | KeyCode::Delete | KeyCode::Enter | KeyCode::Tab) => None,
             _ => typed
                 .and_then(|t| {
                     let mut chars = t.chars();
@@ -179,7 +179,7 @@ impl Application {
         });
         let keep_going = match (typed, key_code) {
             (Some(c), _) => is_word_char(c) || is_trigger,
-            (None, KeyCode::Backspace) => was_open && in_word,
+            (None, Some(KeyCode::Backspace)) => was_open && in_word,
             _ => false,
         };
         if !keep_going {

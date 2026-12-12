@@ -124,7 +124,7 @@ impl WindowState {
                     bounds: TextBounds {
                         left: text_left as i32,
                         top: oy as i32,
-                        right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                        right: (pane_x + pane_w - self.right_gutter(p)) as i32,
                         bottom: (oy + stuck) as i32,
                     },
                     default_color: fg,
@@ -140,7 +140,7 @@ impl WindowState {
                 // numbers and the scrollbar.
                 bounds: TextBounds {
                     left: text_left as i32,
-                    right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                    right: (pane_x + pane_w - self.right_gutter(p)) as i32,
                     ..doc_bounds
                 },
                 default_color: fg,
@@ -155,7 +155,7 @@ impl WindowState {
                     scale: 1.0,
                     bounds: TextBounds {
                         left: text_left as i32,
-                        right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                        right: (pane_x + pane_w - self.right_gutter(p)) as i32,
                         ..doc_bounds
                     },
                     default_color: fg,
@@ -600,6 +600,36 @@ impl WindowState {
             }
         }
 
+        // Indent guides, behind the selections; those of the cursor's
+        // block brighter.
+        if self.indent_guides {
+            let fg = self.theme.foreground;
+            let faded = |share: f32| {
+                let mut color = rgba(fg);
+                color[3] = share;
+                color
+            };
+            let guide = self.theme.indent_guide.map_or(faded(0.12), rgba);
+            let active = self.theme.indent_guide_active.map_or(faded(0.3), rgba);
+            let width = crate::editor::indent_width();
+            for &(_, v) in &shown {
+                let view = &self.views[v];
+                let lines = editors[view.doc].lines();
+                let cursor_line = (v == self.active).then_some(self.cursor_line);
+                for ((rx, ry, rw, rh), lit) in self.indent_guide_rects(v, lines, cursor_line, width)
+                {
+                    push_rect(
+                        &mut vertices,
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        if lit { active } else { guide },
+                    );
+                }
+            }
+        }
+
         // Selections (translucent blue, behind the text).
         for (rx, ry, rw, rh) in &selection_rects {
             push_rect(&mut vertices, *rx, *ry, *rw, *rh, [0.23, 0.38, 0.7, 0.6]);
@@ -668,6 +698,11 @@ impl WindowState {
             // Diagnostic underlines (Phase 3d): a thin colored bar under
             // each diagnostic range, colored by severity.
             for (rx, ry, rw, rh, color) in self.diagnostic_rects(v, &editors[self.views[v].doc]) {
+                push_rect(&mut vertices, rx, ry, rw, rh, color);
+            }
+
+            // The minimap, left of the scrollbar.
+            for ((rx, ry, rw, rh), color) in self.minimap_rects(v, &editors[self.views[v].doc]) {
                 push_rect(&mut vertices, rx, ry, rw, rh, color);
             }
 
@@ -790,10 +825,10 @@ impl WindowState {
         let cursor_x = cursor_rect.0;
         let text_left = self.text_left_of(self.active);
         let (pane_x, pane_w) = self.pane_rect(self.focused_pane());
-        let in_view =
-            cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
+        let gutter = self.right_gutter(self.focused_pane());
+        let in_view = cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - gutter + 1.0;
         let typing_here = !self.terminal.focused;
-        let right = pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
+        let right = pane_x + pane_w - gutter + 1.0;
         // (Nor under the lines stuck at the top.)
         let below = origin_y + self.sticky_height(self.active);
         let in_view = in_view && cursor_rect.1 >= below;
@@ -1048,8 +1083,8 @@ impl WindowState {
     /// Selection highlight rectangles of view `idx` in screen space, for a
     /// selection from `anchor` to `cursor`. Each entry is (x, y, w, h).
     /// Empty if nothing is selected.
-    /// The bracket next to the cursor of the active view — the one after
-    /// it, else the one before — and the bracket it pairs with. `None`
+    /// The bracket next to the cursor of the active view (see
+    /// `highlight::bracket_near`) and the bracket it pairs with. `None`
     /// while there is a selection, and in a preview.
     fn bracket_pair(&self, editor: &Editor) -> Option<(Cursor, Cursor)> {
         let view = &self.views[self.active];
@@ -1058,15 +1093,7 @@ impl WindowState {
         }
         let (line, index) = (editor.cursor.line, editor.cursor.index);
         let text = editor.lines().get(line)?;
-        let is_bracket = |at: usize| {
-            text.as_bytes()
-                .get(at)
-                .is_some_and(|b| b"()[]{}".contains(b))
-        };
-        let at = [Some(index), index.checked_sub(1)]
-            .into_iter()
-            .flatten()
-            .find(|at| is_bracket(*at))?;
+        let at = crate::highlight::bracket_near(text, index)?;
         // (The syntax tree may be a keystroke behind the text.)
         if view.revision != editor.revision() {
             return None;
@@ -1196,9 +1223,10 @@ impl WindowState {
             .notice
             .clone()
             .or_else(|| self.find_status(editor))
+            // A tab of changes, or a proposal to review, says what to do.
             .or_else(|| {
-                let review = editor.diff.as_ref()?.proposal.is_some();
-                self.review_status.clone().filter(|_| review)
+                editor.diff.as_ref()?;
+                self.review_status.clone()
             })
             .or_else(|| self.question_status.clone())
             .unwrap_or_else(|| {

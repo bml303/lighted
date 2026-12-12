@@ -4,7 +4,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-**Current state: 0.2, usable day to day on Linux.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions. It runs on Wayland and X11, on x86_64 and aarch64, and (built from source, for now) on macOS with Apple Silicon; [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for each, and [CHANGELOG.md](CHANGELOG.md) says what changed.
+**Current state: usable day to day on Linux and macOS.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions; and an interface for AI coding agents such as Claude Code (MCP), whose changes you review before they are made. It runs on Linux (Wayland and X11, x86_64 and aarch64) and on macOS (Apple Silicon); [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for Linux and a signed app for the Mac, and [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
 
 ## The stack
 
@@ -73,7 +73,7 @@ ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
 
 To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
 
-**Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag v0.2.2 && git push origin v0.2.2` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
+**Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag vX.Y.Z && git push origin vX.Y.Z` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
 
 The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:
 - `MACOS_CERTIFICATE` — the *Developer ID Application* certificate with its private key, exported from Keychain Access as a `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MACOS_CERTIFICATE_PASSWORD`, the password it was exported with;
@@ -130,6 +130,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 **On a Mac**, the keys below are the Mac's: **Cmd** wherever they say Ctrl (Cmd+S, Cmd+C, Cmd+P, Cmd+Shift+P …), and **Option** wherever they say Alt. The exceptions, where a Mac (or VS Code on a Mac) has its own key, or the system has the Cmd key:
 - **Option+← / →** move by word, **Cmd+← / →** to the line's start and end, **Cmd+↑ / ↓** to the document's; with **Shift** they select. **Option+Backspace** deletes the word before the cursor, **Cmd+Backspace** everything before it on the line.
 - **Cmd+G / Cmd+Shift+G** — next / previous match; **Cmd+Option+F** — replace
+- **Ctrl+Option+↓ / ↑** (or Option+F3 / Option+Shift+F3) — next / previous change; Cmd+Option+↓ / ↑ add cursors
+- **Ctrl+Shift+→ / ←** — expand / shrink the selection (Cmd+Shift+↑ / ↓ select to the document's start and end)
 - **Cmd+Option+→ / ←** (or **Ctrl+Tab**) — next / previous tab; **Ctrl+Cmd+→ / ←** — next / previous pane, with **Shift** move the tab there; **Cmd+Option+↑ / ↓** — add a cursor above or below
 - These keep **Ctrl**: **Ctrl+Space** (completion; Cmd+Space is Spotlight), **Ctrl+\`** (terminal), **Ctrl+Shift+G** (source control), **Ctrl+-** (go back). **Cmd+click** goes to a definition.
 - **Option** shortcuts (Option+S, Option+A, Option+R, Option+↑ …) go by the key, whatever character the layout puts on Option with it; any other Option combination types its character, as everywhere on a Mac.
@@ -140,6 +142,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Ctrl+C / Ctrl+X / Ctrl+V** — copy / cut / paste (system clipboard)
 - **Ctrl+Z**, **Ctrl+Shift+Z / Ctrl+Y** — undo, redo
 - **Ctrl+A** — select all
+- **Ctrl+Shift+↑** — expand the selection to the next larger piece of syntax: a word, what is between brackets, the brackets with it, a call, a statement, a block, a function. **Ctrl+Shift+↓** shrinks it back the same way. Only the main cursor; the others go. Pieces come from the syntax tree, so this needs a known language.
 - **Tab** — indent the selected lines, or insert whitespace to the next indent stop
 - **Shift+Tab** — outdent the selected lines (or the cursor's line)
 - **Enter** — new line, keeping the current indentation (one level deeper after `{`, `(` or `[`)
@@ -147,6 +150,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Alt+↑ / Alt+↓** — move the current line up or down
 - **Ctrl+/** — comment the selected lines (or the cursor's line) out, or back in if they all are comments: `//`, `#`, `<!-- -->` or `/* */`, depending on the language. Blank lines are skipped, and the marks line up at the least indented line.
 - The bracket next to the cursor — `()`, `[]`, `{}` — and the one it pairs with are tinted and underlined. Pairs are found in the syntax tree, so a bracket in a string or a comment pairs with nothing; in files of no known language, and in code embedded in another language, nothing is marked.
+- **Ctrl+M** (also on a Mac) goes to the bracket that pairs with the one next to the cursor; away from brackets, to the opening bracket of the pair the cursor is in. The cursor lands outside the pair — before an opening bracket, after a closing one — so pressing again comes back. On a Mac, **Ctrl+Shift+M** selects up to there instead (from before an opening bracket, the whole pair); on Linux that key is the Problems list. Every cursor goes. In the Go menu as *Go to Matching Bracket*.
 
 **Find in file:**
 - **Ctrl+F** — open the find bar (shown in the status bar); a single-line selection becomes the query
@@ -180,6 +184,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `format_on_save` — `true` has the language server format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
+  - `indent_guides` — a thin line at each level of indentation (see *Indent guides*), default `true`.
+  - `minimap` — the whole document, small, at the right edge of each pane (see *Minimap*), default `true`.
   - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts. On a Mac it puts the menus next to the window's own buttons, and is `true` unless set to `false`.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. Only the value changes: your comments and the order of the file stay as they are.
 - Before 0.7.6 the file was `settings.json`. At the first start of a newer lighted, its settings move to `settings.toml` (each with its comment), and the old file is kept as `settings.json.old`.
@@ -239,8 +245,19 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`, `cmd`) and a key joined by `-`: `cmd` is Cmd on a Mac and the Super key elsewhere, `alt` is Option on a Mac (`option` and `super` are accepted too); a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
+- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `new-file`, `new-folder`, `rename-file`, `delete-file`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `expand-selection`, `shrink-selection`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-bracket`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
+
+**Indent guides:**
+
+- A thin vertical line marks each level of indentation, in the whitespace before the text: every `indent_width` columns of spaces, or one per tab. Through blank lines the guides go on as deep as the lines around them, so a block's guide runs unbroken to its end. The guide of the block the cursor is in is brighter.
+- The colors are the theme's (`editor.indent_guide`, `editor.indent_guide_active`), or else the text color, faded. A wrapped line has them only on its first row. `indent_guides = false` in the settings turns them off.
+
+**Minimap:**
+
+- At the right edge of each pane, left of the scrollbar: every line of the document as small strokes in its colors, with a box over the lines on screen. A document longer than the strip scrolls the strip along with it, so its start shows at the top and its end at the bottom.
+- A click scrolls so that the line there is in the middle of the screen; holding the button and moving the mouse keeps scrolling.
+- Panes narrower than about 520 points have none, and previews have none. `minimap = false` in the settings turns it off; the text then gets the room.
 
 **Sticky scroll:**
 - The lines the top of a pane is inside of — the function, the `impl`, the module, told by indentation — stay in sight at its top while their bodies scroll by, up to five of them, on a slightly lighter ground with a line under it. A click on one goes to it (**Alt+-** comes back). The cursor never ends up under them: moving it there scrolls.
@@ -297,7 +314,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - An amber bar in front of a line marks it as changed since the last commit (updated when a file is saved or its tab is shown).
 - **Ctrl+Shift+D** — show the changes in the active file: a read-only tab ("Changes: name") with every line of the file, the added lines tinted green, the removed ones — shown in between, with a `-` for a line number — tinted red. It opens at the first change and follows the file as it is saved or changed on disk; unsaved edits show once saved. A file git does not track yet is new as a whole.
 - **Enter** in that tab (or **Ctrl+Shift+D** again) goes to the file, at the line the cursor is on; **Alt+-** comes back.
-- **Alt+F3** / **Alt+Shift+F3** go to the next / previous change in the file (the lines marked in the gutter, as of the last save), around the ends.
+- **Ctrl+Alt+↓ / ↑** (or **Alt+F3** / **Alt+Shift+F3**) go to the next / previous change in the file (the lines marked in the gutter, as of the last save), around the ends. In a tab of changes (Ctrl+Shift+D) they go from one block of added or removed lines to the next. The status bar there says which change the cursor is in, of how many, and these keys.
 - *Revert Change at Cursor* (Git menu, palette) takes the change the cursor is in back to what the last commit has: changed lines get their old text, added lines go, removed lines return. It is an edit like any other — **Ctrl+Z** undoes it, and nothing is saved. The file must be saved first, because changes are told from what is on disk.
 - **Alt+B** — blame: the status bar says who last changed the cursor's line, when, and in which commit (`a1b2c3d  Name, 2026-03-01: message`).
 - **Ctrl+Shift+G** — source control: the sidebar lists the repository's changed files in place of the file tree — the staged ones first, then the others, each with git's status letter (`M` modified, `A` added, `D` deleted, `?` not tracked yet). Again (while the list has the keyboard) brings the file tree back.
@@ -308,10 +325,10 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - What git does elsewhere — a commit in the terminal, another branch — shows at once: the repository's `.git` directory is watched.
 
 **Menu bar:**
-- **File** — New Tab / Open File… / Open Folder… / Go to File… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
+- **File** — New Tab / Open File… / Open Folder… / Go to File… / New File… / New Folder… / Rename… / Delete… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
 - **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch… / Go to Next Change / Go to Previous Change / Revert Change at Cursor / Blame Line
-- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
-- **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
+- **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Expand Selection / Shrink Selection / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Find / Replace / Find in Files…
+- **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Go to Matching Bracket / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
 - **On a Mac** the menus are in the screen's menu bar, not in the window. In front is the **lighted** menu: About, Settings and the Keymap file, the system's Services and Hide, and Quit (which asks about unsaved changes, as Cmd+Q does). Behind is the **Window** menu: Minimize (Cmd+M), Zoom, Full Screen. The menus show the shortcuts with Cmd; those with only Ctrl or Option are left to the window, so that the terminal and typing keep them. The window keeps the Mac's own buttons, under a title bar that shows through to lighted's colors. The menus are also in the window, next to those buttons, and lighted draws the title; with `custom_title_bar = false` they are only in the menu bar and the strip is empty.
@@ -344,8 +361,13 @@ claude mcp add --scope user lighted -- lighted --mcp
 - **Ctrl+B** — toggle the file-tree sidebar (or click the small tree at the left end of the status bar; the branch next to it shows the source-control list, and **>_** at the right end the terminal)
 - **↑/↓**, **PageUp/PageDown**, **Home/End** — move through the tree (while the sidebar is focused); **→** opens a directory, **←** closes it or moves to the enclosing directory
 - **Mouse wheel** over the tree scrolls it; **drag its right edge** to change its width
-- **Enter** — open the selected entry
+- **Enter** — open the selected entry (on a Mac it renames it, as in the Finder: there **Cmd+↓** opens); **→** opens a file too
 - **Esc** — return control to the editor (clicking in the document also works)
+- **F2** — rename the selected file or folder; **Delete** or **Backspace** (on a Mac also **Cmd+Backspace**) — delete it
+- **New File…**, **New Folder…**, **Rename…** and **Delete…** are in the File menu and the palette too. They act on the tree's selected entry while the tree has the keyboard, else on the active document's file. A new file goes in the selected folder (or the selected file's, or the document's) and opens in a tab.
+- The name is typed in the palette, relative to that folder: `a/b.rs` creates the folders on the way, and a name ending in `/` is a folder. Renaming starts from the old name; a name with a `/` in it moves the file. Nothing is created or renamed over something that is there, or out of the folder (`..`).
+- Deleting asks first (Enter deletes, Esc keeps it), then moves the file or folder to the system's trash, from where it can be put back. Tabs of deleted files close, unless they have unsaved changes: those stay, and saving brings the file back.
+- Open documents follow a rename, also of a folder they are in: the tab, the language server and the highlighting go by the new name.
 
 A window opens with the text rendered in a monospace font, colored by whichever theme is active — a Zed theme JSON is picked up automatically if Zed is installed (see *Theming* below). The cursor is a bar in the theme's foreground color; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting driven by a real `.scm` query. The tab bar at the top shows open documents; a `●` marks unsaved changes. When `rust-analyzer` is installed, opening a `.rs` file also starts a language server: errors/warnings appear as colored underlines, and the message under the cursor shows in the status bar at the bottom.
 
@@ -621,7 +643,8 @@ Phase 3 is delivered in sub-phases:
   pane; folds follow edits and open when the cursor lands inside.
 - ~~**Phase 9e — snippets**~~ ✅ done: tab stops for completions with
   places to fill in, and a file of your own snippets.
-- **Next:** go to matching bracket, a debugger, or the plugin API.
+- ~~**Go to matching bracket**~~ ✅ done (Ctrl+M).
+- **Next:** language packs (see MILESTONES.md), a debugger, or the plugin API.
 - **Later — ecosystem:** own WASM plugin API,
   and optionally real-time collaboration.
 
@@ -663,6 +686,11 @@ So the plan for Phase 4:
    (`wasm32-wasip2` + Wasmtime), our own interface. If Zed compatibility ever
    matters, the WIT definitions are the seam: vendor a *subset* of Zed's
    interfaces and adapt the host side, rather than chasing the full ABI.
+
+Later: languages became their own step before 3, *language packs*: Zed's
+language extensions read as data (a WASM grammar, its queries and
+`config.toml`), with the language server's command from the settings. See
+[MILESTONES.md](MILESTONES.md).
 
 ## Notes
 

@@ -71,7 +71,8 @@ impl WindowState {
         debug_assert_eq!(lines.len(), editor.lines().len());
         let (font_size, line_height) = (self.font_size, self.line_height);
         let pane = self.panes.of(idx);
-        let width = self.text_width_in(pane, PREVIEW_MARGIN);
+        // (Previews have no minimap.)
+        let width = self.text_width_in(pane, PREVIEW_MARGIN) + self.minimap_width(pane);
         let view = &mut self.views[idx];
         view.text_buffer.lines = lines
             .iter()
@@ -101,7 +102,8 @@ impl WindowState {
             return Vec::new();
         };
         let (ox, oy) = self.text_origin_of(idx);
-        let width = self.text_width_in(self.panes.of(idx), view.line_number_width);
+        let pane = self.panes.of(idx);
+        let width = self.text_width_in(pane, view.line_number_width) + self.minimap_width(pane);
         view.text_buffer
             .layout_runs()
             .filter(|run| code.get(run.line_i).copied().unwrap_or(false))

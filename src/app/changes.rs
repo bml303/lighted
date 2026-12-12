@@ -67,19 +67,16 @@ impl Application {
     }
 
     /// Go to the next (`forward`) or the previous change in the active
-    /// document — the lines marked in the gutter — from the cursor,
-    /// around the ends.
+    /// document — the lines marked in the gutter, or in a tab of changes
+    /// its added and removed lines — from the cursor, around the ends.
     pub(crate) fn step_change(&mut self, forward: bool) {
         let Some(state) = self.window_state.as_ref() else {
             return;
         };
-        // Where each run of changed lines starts.
-        let lines = &state.views[state.active].gutter_lines;
-        let starts: Vec<usize> = lines
+        let starts: Vec<usize> = self
+            .change_blocks()
             .iter()
-            .enumerate()
-            .filter(|(i, line)| *i == 0 || lines[i - 1] + 1 != **line)
-            .map(|(_, line)| *line)
+            .map(|(start, _)| *start)
             .collect();
         let cursor = self.editors[state.active_doc()].cursor.line;
         let target = if forward {
@@ -100,6 +97,52 @@ impl Application {
                 self.notify("No changes since the last commit (as of the last save)".to_string())
             }
         }
+    }
+
+    /// The changes in the active document, as the first and last line of
+    /// each run of changed lines: in a tab of changes its added and removed
+    /// lines, elsewhere those marked in the gutter.
+    fn change_blocks(&self) -> Vec<(usize, usize)> {
+        let Some(state) = self.window_state.as_ref() else {
+            return Vec::new();
+        };
+        let lines: Vec<usize> = match self.editors[state.active_doc()].diff.as_ref() {
+            Some(diff) => diff
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (kind, _))| *kind != git::DiffKind::Context)
+                .map(|(row, _)| row)
+                .collect(),
+            None => state.views[state.active].gutter_lines.clone(),
+        };
+        blocks(&lines)
+    }
+
+    /// What the status bar says in a tab of changes: which change the
+    /// cursor is in, and the keys that go from one to the next.
+    pub(crate) fn changes_status_line(&self) -> Option<String> {
+        let state = self.window_state.as_ref()?;
+        let editor = &self.editors[state.active_doc()];
+        if editor.diff.as_ref()?.proposal.is_some() {
+            return None; // a proposal says what to decide instead
+        }
+        let blocks = self.change_blocks();
+        let cursor = editor.cursor.line;
+        let at = blocks
+            .iter()
+            .position(|(start, end)| (*start..=*end).contains(&cursor));
+        let where_ = match (at, blocks.len()) {
+            (_, 0) => "No changes".to_string(),
+            (Some(i), n) => format!("Change {} of {n}", i + 1),
+            (None, 1) => "1 change".to_string(),
+            (None, n) => format!("{n} changes"),
+        };
+        let next = self.keymap.key_name(Command::NextChange);
+        let prev = self.keymap.key_name(Command::PrevChange);
+        Some(format!(
+            "{where_} · {next} / {prev} next / previous · Enter goes to the file"
+        ))
     }
 
     /// Take back the change the cursor is in: its lines become what they
@@ -161,6 +204,19 @@ impl Application {
     }
 }
 
+/// The runs of consecutive lines in `lines` (ascending), as their first
+/// and last line.
+fn blocks(lines: &[usize]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for &line in lines {
+        match out.last_mut() {
+            Some((_, end)) if *end + 1 == line => *end = line,
+            _ => out.push((line, line)),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +264,16 @@ mod tests {
         assert_eq!(start(7), Some(7));
         assert_eq!(start(8), None);
         assert_eq!(start(9), Some(9));
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::blocks;
+
+    #[test]
+    fn changed_lines_make_blocks() {
+        assert_eq!(blocks(&[2, 3, 4, 8, 10, 11]), [(2, 4), (8, 8), (10, 11)]);
+        assert!(blocks(&[]).is_empty());
     }
 }

@@ -238,6 +238,80 @@ impl Highlighter {
         Some((other.start_position().row, other.start_position().column))
     }
 
+    /// The innermost pair of brackets around byte `column` of line `row`
+    /// (anywhere after the opener, up to the closer): where the opener and
+    /// the closer are, each as a line and a byte column. Going by the
+    /// syntax tree, as `matching_bracket` does.
+    pub fn enclosing_brackets(
+        &self,
+        row: usize,
+        column: usize,
+    ) -> Option<((usize, usize), (usize, usize))> {
+        let tree = self.tree.as_ref()?;
+        let at = Point::new(row, column);
+        let mut node = tree.root_node().descendant_for_point_range(at, at)?;
+        loop {
+            let mut cursor = node.walk();
+            let children: Vec<_> = node.children(&mut cursor).collect();
+            for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] {
+                let opener = children.iter().find(|c| c.kind() == open);
+                let closer = children.iter().rev().find(|c| c.kind() == close);
+                if let (Some(o), Some(c)) = (opener, closer)
+                    && o.end_position() <= at
+                    && at <= c.start_position()
+                {
+                    let (o, c) = (o.start_position(), c.start_position());
+                    return Some(((o.row, o.column), (c.row, c.column)));
+                }
+            }
+            node = node.parent()?;
+        }
+    }
+
+    /// The next larger piece of syntax around the text from `start` to
+    /// `end` (each a line and a byte column): the smallest named node of
+    /// the syntax tree that holds more than that, or, inside a pair of
+    /// brackets, what is between them before the pair itself. `None` when
+    /// nothing is larger, or without a syntax tree.
+    pub fn larger_syntax(
+        &self,
+        start: (usize, usize),
+        end: (usize, usize),
+    ) -> Option<((usize, usize), (usize, usize))> {
+        let tree = self.tree.as_ref()?;
+        let (from, to) = (Point::new(start.0, start.1), Point::new(end.0, end.1));
+        let mut node = tree
+            .root_node()
+            .named_descendant_for_point_range(from, to)?;
+        loop {
+            // Inside brackets: their content first.
+            let count = node.child_count();
+            if count >= 2
+                && let (Some(first), Some(last)) = (node.child(0), node.child(count - 1))
+                && matches!(
+                    (first.kind(), last.kind()),
+                    ("(", ")") | ("[", "]") | ("{", "}")
+                )
+            {
+                let (inner_from, inner_to) = (first.end_position(), last.start_position());
+                if inner_from <= from && to <= inner_to && (inner_from, inner_to) != (from, to) {
+                    return Some((
+                        (inner_from.row, inner_from.column),
+                        (inner_to.row, inner_to.column),
+                    ));
+                }
+            }
+            let (node_from, node_to) = (node.start_position(), node.end_position());
+            if node_from <= from && to <= node_to && (node_from, node_to) != (from, to) {
+                return Some((
+                    (node_from.row, node_from.column),
+                    (node_to.row, node_to.column),
+                ));
+            }
+            node = node.parent()?;
+        }
+    }
+
     /// Parse and highlight `lines` from scratch.
     pub fn reset(&mut self, lines: &[String]) {
         self.tree = None;
@@ -866,6 +940,24 @@ fn zed_query_source(lang_name: &str) -> Option<String> {
     None
 }
 
+/// The bracket a cursor at byte `index` of `line` is next to, as its byte
+/// column. The pair the cursor is just outside of comes first (a closer
+/// before it, an opener after it), then the one it is just inside of (a
+/// closer after it, an opener before it), so that going to the partner
+/// and back again finds the same pair.
+pub fn bracket_near(line: &str, index: usize) -> Option<usize> {
+    const OPENERS: &[u8] = b"([{";
+    const CLOSERS: &[u8] = b")]}";
+    let is = |at: Option<usize>, set: &[u8]| {
+        at.filter(|&at| line.as_bytes().get(at).is_some_and(|b| set.contains(b)))
+    };
+    let before = index.checked_sub(1);
+    is(before, CLOSERS)
+        .or_else(|| is(Some(index), OPENERS))
+        .or_else(|| is(Some(index), CLOSERS))
+        .or_else(|| is(before, OPENERS))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,6 +1110,71 @@ mod tests {
         let mut plain = Highlighter::new(None, &theme);
         plain.reset(&lines);
         assert_eq!(plain.matching_bracket(0, 4), None);
+    }
+
+    #[test]
+    fn brackets_around_a_place() {
+        let theme = Theme::default();
+        let mut h = Highlighter::new(Some("x.rs"), &theme);
+        let lines: Vec<String> = ["fn f(a: u8) {", "    g(a, \"[\");", "}"]
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        h.reset(&lines);
+        // In the call's arguments, also in the string; just inside it.
+        assert_eq!(h.enclosing_brackets(1, 7), Some(((1, 5), (1, 12))));
+        assert_eq!(h.enclosing_brackets(1, 10), Some(((1, 5), (1, 12))));
+        assert_eq!(h.enclosing_brackets(1, 6), Some(((1, 5), (1, 12))));
+        // In the body, outside the call; in the parameters.
+        assert_eq!(h.enclosing_brackets(1, 2), Some(((0, 12), (2, 0))));
+        assert_eq!(h.enclosing_brackets(0, 6), Some(((0, 4), (0, 10))));
+        // Outside every pair.
+        assert_eq!(h.enclosing_brackets(0, 1), None);
+    }
+
+    #[test]
+    fn selections_grow_by_syntax() {
+        let theme = Theme::default();
+        let mut h = Highlighter::new(Some("x.rs"), &theme);
+        let lines: Vec<String> = ["fn f() {", "    g(a, b);", "}"]
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        h.reset(&lines);
+        let mut at = ((1, 6), (1, 6)); // in `a`
+        let mut steps = Vec::new();
+        while let Some(next) = h.larger_syntax(at.0, at.1) {
+            steps.push(next);
+            at = next;
+        }
+        assert_eq!(
+            steps,
+            [
+                ((1, 6), (1, 7)),  // a
+                ((1, 6), (1, 10)), // a, b
+                ((1, 5), (1, 11)), // (a, b)
+                ((1, 4), (1, 11)), // g(a, b)
+                ((1, 4), (1, 12)), // g(a, b);
+                ((0, 8), (2, 0)),  // the body's content
+                ((0, 7), (2, 1)),  // the body
+                ((0, 0), (2, 1)),  // the function
+            ]
+        );
+        let mut plain = Highlighter::new(None, &theme);
+        plain.reset(&lines);
+        assert_eq!(plain.larger_syntax((1, 6), (1, 6)), None);
+    }
+
+    #[test]
+    fn the_bracket_next_to_a_cursor() {
+        // Just outside a pair first: after a closer, before an opener.
+        assert_eq!(bracket_near("f()(x)", 3), Some(2));
+        assert_eq!(bracket_near("f (x)", 2), Some(2));
+        // Then just inside: before a closer, after an opener.
+        assert_eq!(bracket_near("(x)", 2), Some(2));
+        assert_eq!(bracket_near("(x)", 1), Some(0));
+        assert_eq!(bracket_near("a b", 1), None);
+        assert_eq!(bracket_near("", 0), None);
     }
 
     #[test]

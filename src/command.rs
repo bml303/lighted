@@ -25,6 +25,10 @@ pub(crate) enum Command {
     PrevTab,
     OpenFile,
     OpenFolder,
+    NewFile,
+    NewFolder,
+    RenameFile,
+    DeleteFile,
     FindFile,
     Save,
     SaveAs,
@@ -36,6 +40,8 @@ pub(crate) enum Command {
     Copy,
     Paste,
     SelectAll,
+    ExpandSelection,
+    ShrinkSelection,
     Find,
     Replace,
     FindNext,
@@ -46,6 +52,7 @@ pub(crate) enum Command {
     ShowHover,
     GotoDefinition,
     GoBack,
+    GotoBracket,
     GotoSymbol,
     GotoProjectSymbol,
     FindReferences,
@@ -116,6 +123,10 @@ impl Command {
         Command::NewTab,
         Command::OpenFile,
         Command::OpenFolder,
+        Command::NewFile,
+        Command::NewFolder,
+        Command::RenameFile,
+        Command::DeleteFile,
         Command::FindFile,
         Command::Save,
         Command::SaveAs,
@@ -130,6 +141,8 @@ impl Command {
         Command::Copy,
         Command::Paste,
         Command::SelectAll,
+        Command::ExpandSelection,
+        Command::ShrinkSelection,
         Command::Find,
         Command::Replace,
         Command::FindNext,
@@ -140,6 +153,7 @@ impl Command {
         Command::ShowHover,
         Command::GotoDefinition,
         Command::GoBack,
+        Command::GotoBracket,
         Command::GotoSymbol,
         Command::GotoProjectSymbol,
         Command::FindReferences,
@@ -232,6 +246,10 @@ impl Command {
             Command::PrevTab => "Previous Tab",
             Command::OpenFile => "Open File…",
             Command::OpenFolder => "Open Folder…",
+            Command::NewFile => "New File…",
+            Command::NewFolder => "New Folder…",
+            Command::RenameFile => "Rename…",
+            Command::DeleteFile => "Delete…",
             Command::FindFile => "Go to File…",
             Command::Save => "Save",
             Command::SaveAs => "Save As…",
@@ -243,6 +261,8 @@ impl Command {
             Command::Copy => "Copy",
             Command::Paste => "Paste",
             Command::SelectAll => "Select All",
+            Command::ExpandSelection => "Expand Selection",
+            Command::ShrinkSelection => "Shrink Selection",
             Command::Find => "Find",
             Command::Replace => "Replace",
             Command::FindNext => "Find Next",
@@ -253,6 +273,7 @@ impl Command {
             Command::ShowHover => "Show Hover",
             Command::GotoDefinition => "Go to Definition",
             Command::GoBack => "Go Back",
+            Command::GotoBracket => "Go to Matching Bracket",
             Command::GotoSymbol => "Go to Symbol in File…",
             Command::GotoProjectSymbol => "Go to Symbol in Project…",
             Command::FindReferences => "Find References",
@@ -329,6 +350,7 @@ impl Command {
                 | Command::LineEnd
                 | Command::DocumentStart
                 | Command::DocumentEnd
+                | Command::GotoBracket
         )
     }
 }
@@ -607,6 +629,8 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-c", Command::Copy),
     ("ctrl-v", Command::Paste),
     ("ctrl-a", Command::SelectAll),
+    ("ctrl-shift-up", Command::ExpandSelection),
+    ("ctrl-shift-down", Command::ShrinkSelection),
     ("ctrl-f", Command::Find),
     ("ctrl-h", Command::Replace),
     ("f3", Command::FindNext),
@@ -617,6 +641,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-i", Command::ShowHover),
     ("f12", Command::GotoDefinition),
     ("alt--", Command::GoBack),
+    ("ctrl-m", Command::GotoBracket),
     ("ctrl-r", Command::GotoSymbol),
     ("ctrl-t", Command::GotoProjectSymbol),
     ("shift-f12", Command::FindReferences),
@@ -664,6 +689,8 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("shift-f9", Command::Unfold),
     ("ctrl-f9", Command::FoldAll),
     ("ctrl-shift-f9", Command::UnfoldAll),
+    ("ctrl-alt-down", Command::NextChange),
+    ("ctrl-alt-up", Command::PrevChange),
     ("alt-f3", Command::NextChange),
     ("alt-shift-f3", Command::PrevChange),
     ("alt-b", Command::BlameLine),
@@ -688,6 +715,12 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::Complete, &["ctrl-space"]),
     (Command::SignatureHelp, &["cmd-shift-space"]),
     (Command::GoBack, &["ctrl--"]),
+    (Command::GotoBracket, &["ctrl-m"]),
+    // (Cmd+Option+↓ / ↑ add cursors.)
+    (Command::NextChange, &["ctrl-alt-down", "alt-f3"]),
+    (Command::PrevChange, &["ctrl-alt-up", "alt-shift-f3"]),
+    (Command::ExpandSelection, &["ctrl-shift-right"]),
+    (Command::ShrinkSelection, &["ctrl-shift-left"]),
     (Command::ToggleTerminal, &["ctrl-`"]),
     (Command::NewTerminal, &["ctrl-shift-`"]),
     (Command::ShowChanges, &["ctrl-shift-g"]),
@@ -1054,6 +1087,18 @@ mod tests {
         assert_eq!(press("cmd-shift-right"), Some(Command::LineEnd));
         assert_eq!(press("cmd-up"), Some(Command::DocumentStart));
         assert_eq!(press("cmd-backspace"), Some(Command::DeleteToLineStart));
+        // Ctrl+M goes to the matching bracket (Cmd+M minimizes); Shift selects.
+        assert_eq!(press("ctrl-m"), Some(Command::GotoBracket));
+        assert_eq!(press("ctrl-shift-m"), Some(Command::GotoBracket));
+        // Expand and shrink the selection; Cmd+Shift+↑ still selects to the start.
+        assert_eq!(press("ctrl-shift-right"), Some(Command::ExpandSelection));
+        assert_eq!(press("ctrl-shift-left"), Some(Command::ShrinkSelection));
+        assert_eq!(press("cmd-shift-up"), Some(Command::DocumentStart));
+        // Changes: Ctrl+Option+↓ / ↑ (and Option+F3); Cmd+Option+↓ adds a cursor.
+        assert_eq!(press("ctrl-alt-down"), Some(Command::NextChange));
+        assert_eq!(press("ctrl-alt-up"), Some(Command::PrevChange));
+        assert_eq!(press("alt-f3"), Some(Command::NextChange));
+        assert_eq!(press("cmd-alt-down"), Some(Command::AddCursorBelow));
         assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
         assert_eq!(press("cmd-g"), Some(Command::FindNext));
         assert_eq!(press("cmd-shift-g"), Some(Command::FindPrev));
@@ -1072,6 +1117,8 @@ mod tests {
         let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
         assert_eq!(press("ctrl-shift-left"), Some(Command::WordLeft));
         assert_eq!(press("ctrl-shift-end"), Some(Command::DocumentEnd));
+        assert_eq!(press("ctrl-alt-down"), Some(Command::NextChange));
+        assert_eq!(press("ctrl-alt-up"), Some(Command::PrevChange));
         // Not a motion: Ctrl+Shift+B is not Ctrl+B.
         assert_eq!(press("ctrl-shift-b"), None);
         // Bound with Shift: that binding.

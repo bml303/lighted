@@ -8,6 +8,7 @@ mod channel;
 mod completion;
 mod diff;
 mod edit;
+mod file_ops;
 mod files;
 mod format;
 mod guard;
@@ -143,6 +144,13 @@ pub(crate) struct Application {
     hints_pending: HashMap<u64, hints::PendingHints>,
     rename_at: Option<(u64, u64, glyphon::Cursor)>,
     signature_asked: bool,
+    /// The input method has just committed text, and no key was pressed
+    /// since (see `Application::on_key`).
+    ime_committed: bool,
+    /// Expand Selection's way back: the selections it grew from, and in
+    /// which document (`Editor::id`) to what it grew last (see `app::edit`).
+    expanded: Vec<(glyphon::Cursor, glyphon::Cursor)>,
+    expanded_to: Option<(u64, glyphon::Cursor, glyphon::Cursor)>,
     hover_due: Option<std::time::Instant>,
     places: Vec<(std::path::PathBuf, glyphon::Cursor)>,
     /// Watches the open files' directories for changes by other programs
@@ -297,6 +305,9 @@ impl Application {
             hints_pending: HashMap::new(),
             rename_at: None,
             signature_asked: false,
+            ime_committed: false,
+            expanded: Vec::new(),
+            expanded_to: None,
             hover_due: None,
             places: Vec::new(),
             terminals: Vec::new(),
@@ -458,6 +469,12 @@ impl winit::application::ApplicationHandler for Application {
             state.set_title_bar_text(&title);
         }
         state.follow_theme();
+        // On a Mac, accents typed with a dead key (^ then e is ê) are put
+        // together by the system's input methods, which winit only asks
+        // when they are allowed. (On Linux, winit puts them together
+        // itself, and the keys arrive as typed text.)
+        #[cfg(target_os = "macos")]
+        state.window.set_ime_allowed(true);
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
         #[cfg(target_os = "macos")]
@@ -546,7 +563,9 @@ impl winit::application::ApplicationHandler for Application {
         // for a decision may have waited long enough.
         let next_answer = self.sync_proposals();
         self.sync_questions();
-        let review = self.proposal_status_line();
+        let review = self
+            .proposal_status_line()
+            .or_else(|| self.changes_status_line());
         let question = self.question_status_line();
         if let Some(state) = self.window_state.as_mut()
             && (state.review_status != review || state.question_status != question)
@@ -576,6 +595,8 @@ impl winit::application::ApplicationHandler for Application {
             WindowEvent::CloseRequested => self.request_quit(),
 
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
+            // An accent and its letter, or what an input method composed.
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.ime_commit(&text),
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 if let Some(state) = self.window_state.as_mut() {
@@ -632,6 +653,9 @@ impl winit::application::ApplicationHandler for Application {
                     } else if dragging {
                         state.scrollbar_drag_to(y, &self.editors);
                         state.window.request_redraw();
+                    } else if state.minimap_drag.is_some() {
+                        state.minimap_drag_to(y, &self.editors);
+                        state.window.request_redraw();
                     } else if state.selecting {
                         let doc = state.active_doc();
                         state.drag_select_to(&mut self.editors[doc], x, y);
@@ -668,7 +692,9 @@ impl winit::application::ApplicationHandler for Application {
                     // thumb drag or track jump instead of an editor click.
                     if let Some(direction) = state.resize_edge(x, y) {
                         let _ = state.window.drag_resize_window(direction);
-                    } else if state.scrollbar_press(x, y, &self.editors) {
+                    } else if state.scrollbar_press(x, y, &self.editors)
+                        || state.minimap_press(x, y, &self.editors)
+                    {
                         state.window.request_redraw();
                     } else {
                         // winit 0.30 doesn't report click counts, so we track
@@ -738,6 +764,7 @@ impl winit::application::ApplicationHandler for Application {
                     && let Some(state) = self.window_state.as_mut()
                 {
                     state.scrollbar_drag = None;
+                    state.minimap_drag = None;
                     state.selecting = false;
                     state.sidebar_resizing = false;
                     state.terminal.resizing = false;

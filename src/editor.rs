@@ -19,7 +19,7 @@ pub fn set_indent_width(width: usize) {
     INDENT_WIDTH.store(width.clamp(1, 16), std::sync::atomic::Ordering::Relaxed);
 }
 
-fn indent_width() -> usize {
+pub(crate) fn indent_width() -> usize {
     INDENT_WIDTH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -1674,7 +1674,6 @@ impl Editor {
 
     /// Move the cursor to a specific position. If `extend` is true, keep the
     /// anchor (extending the selection); otherwise, collapse the selection.
-    #[allow(dead_code)]
     pub fn set_cursor(&mut self, line: usize, index: usize, extend: bool) {
         self.cursor = Cursor::new(line, index);
         if !extend {

@@ -160,6 +160,8 @@ impl Application {
             PaletteChoice::Rename(name) => self.rename_to(name),
             PaletteChoice::Action(index) => self.run_code_action(index),
             PaletteChoice::Commit(message) => self.commit(message),
+            PaletteChoice::FileName { op, dir, name } => self.file_name_chosen(op, dir, name),
+            PaletteChoice::DeleteFile(path) => self.delete_chosen(path),
             PaletteChoice::AgentNote(note) => self.send_to_agent(note),
             PaletteChoice::Reject { id, reason } => self.reject_with_reason(id, reason),
             PaletteChoice::Answer { id, text } => self.answer_question(id, text),

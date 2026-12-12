@@ -2,6 +2,17 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.9.0
+
+- On a Mac, accents typed with a dead key work: ^ then e is ê, ¨ then u is ü, Option+n then n is ñ, in the document, the find bar, the palette and the terminal. lighted lets the Mac's input methods put them together (IME), which also lets input methods for other scripts type. An accent followed by a key it does not combine with gives the accent and then does what the key does (^ then Backspace leaves nothing, ^ then Enter a ^ and a new line).
+- **Ctrl+M** (Linux and Mac) goes to the matching bracket, or, away from brackets, to the opening bracket of the pair around the cursor; pressing again comes back. On a Mac, Ctrl+Shift+M selects to it. In the Go menu and the palette as *Go to Matching Bracket* (`goto-bracket`).
+- The bracket marked next to the cursor is now the one Ctrl+M goes from: between two pairs, `)|(`, the pair the cursor is just outside of, the one before it.
+- **Expand Selection** (Ctrl+Shift+↑; on a Mac Ctrl+Shift+→) grows the selection to the next larger piece of syntax: a word, what is between brackets, the brackets too, a call, a statement, a block, a function. **Shrink Selection** (Ctrl+Shift+↓; Ctrl+Shift+←) goes back step by step. In the Edit menu and the palette (`expand-selection`, `shrink-selection`).
+- **Indent guides**: a thin line at each level of indentation, through blank lines to the end of the block; the guide of the cursor's block is brighter. In the theme's colors (`editor.indent_guide`, `editor.indent_guide_active`) where it has them. The setting `indent_guides` turns them off.
+- **Files from the file tree**: New File…, New Folder…, Rename… (F2; on a Mac also Enter, as in the Finder, where Cmd+↓ then opens) and Delete… (Delete or Backspace) for the selected entry, or the active document's file; also in the File menu and the palette. Names are typed in the palette, relative to the folder (`a/b.rs` creates folders on the way, `name/` is a folder, a `/` in a new name moves). Deleting asks first and moves to the system's trash. Open documents follow a rename; tabs of deleted files close unless they have unsaved changes.
+- **Minimap**: the whole document, small and in its colors, at the right edge of each pane wide enough for it, with a box over what is on screen; a click or a drag there scrolls. The setting `minimap` turns it off.
+- In a tab of changes (Ctrl+Shift+D), Go to Next / Previous Change goes from one block of added or removed lines to the next; it said there were no changes. Both also have **Ctrl+Alt+↓ / ↑** (on a Mac Ctrl+Option+↓ / ↑), besides Alt+F3 / Alt+Shift+F3, which on a Mac's keyboard needs Fn. The status bar there says which change the cursor is in ("Change 2 of 5") and those keys.
+
 ## 0.8.2
 
 - macOS, step 3: the menus are in the Mac's menu bar, with the shortcuts that have Cmd. A **lighted** menu in front (About, Settings, Keymap, Services, Hide, Hide Others, Show All, Quit) and a **Window** menu behind (Minimize, Zoom, Full Screen, Bring All to Front). Cmd+H hides lighted and Cmd+M minimizes it again. A shortcut chosen from the menu does what the key does in the window: nothing while lighted asks about unsaved changes, and in the terminal Cmd+C and Cmd+V copy and paste.
