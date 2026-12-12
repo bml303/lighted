@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.2
+
+- **Open Recent Folder…** (Ctrl+Alt+O, on a Mac Cmd+Option+O; also in the File menu and the palette) lists the last 20 folders opened, most recent first; type to narrow them down, Enter opens one. They are kept in `recent_folders.json` in lighted's config folder.
+- What is typed in the **palette** is edited as in a text field: ←/→, Home/End, by word with Ctrl+←/→ (Option on a Mac), Shift with any of them selects, Ctrl+A (Cmd+A) selects all, Ctrl+Backspace/Delete deletes a word, and cut, copy and paste work. On a Mac also Cmd+←/→, Cmd+Backspace and the Emacs keys of its text fields (Ctrl+A/E, Ctrl+B/F, Ctrl+H/D, Ctrl+K). Until now only typing at the end and Backspace worked.
+- **Rename…** starts with the name before its extension selected, so typing replaces it and keeps the extension; renaming a symbol starts with the whole name selected.
+- The **terminal's tabs** are as tall as the documents' and wider; the showing one is lit and has a gray line along its top. The active document tab has that line too, also with a single pane.
+- The Windows downloads are still not signed: the SignPath Foundation declined the project, and the README and the release notes no longer say they will sign them.
+
 ## 0.10.1
 
 - With no `theme` set, lighted's built-in colors are used. Until now the first theme file found was, whichever sorted first in the themes folder or Zed's extensions, so a theme file put there (or a Zed theme installed) changed the colors unasked. Theme files are used when named in the `theme` setting or `LIGHTED_THEME`.
