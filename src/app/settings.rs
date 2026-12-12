@@ -109,7 +109,7 @@ const ABOUT: &[About] = &[
                of its file's name (that file's first variant), or the path of a \
                theme file. Theme files are looked for in the folder themes next \
                to this file, and in Zed's extensions. \
-               Default: the first theme found, or the built-in colors.",
+               Default: lighted's built-in colors.",
         example: Some("\"ayu light\""),
         expects: "a theme's name in quotes",
     },

@@ -16,10 +16,9 @@
 //!   1. The `theme` setting, then the `LIGHTED_THEME` env var — either a
 //!      path to a theme JSON file, or a name to search for (e.g.
 //!      `LIGHTED_THEME=zedokai`).
-//!   2. The first theme found (lighted's folder first, each folder sorted,
-//!      so deterministic).
-//!   3. A built-in default palette (lighted's own warm dark one; see
-//!      `Theme::default`).
+//!   2. Otherwise the built-in palette (lighted's own warm dark one; see
+//!      `Theme::default`). Theme files found are only used when asked for
+//!      by name: one put in the folder does not change the colors.
 //!
 //! What we extract from a Zed theme:
 //!   - `editor.background` / `editor.foreground`
@@ -77,7 +76,7 @@ impl Theme {
             }
             eprintln!("lighted: theme '{want}' not found");
         }
-        Self::search("").unwrap_or_else(Self::default)
+        Self::default()
     }
 
     /// The theme `want` names: the path of a theme file, or the name of a
@@ -95,7 +94,8 @@ impl Theme {
         Self::search(want.trim())
     }
 
-    /// The built-in fallback palette, used when no Zed theme is found.
+    /// The built-in palette, used when no theme is asked for (or the one
+    /// asked for is not found).
     pub fn default() -> Theme {
         // lighted's own palette: a warm, slightly plum-tinted dark, with
         // saturated pink keywords, yellow strings, green functions, cyan
@@ -152,7 +152,7 @@ impl Theme {
     }
 
     /// Search the theme files (see `theme_files`) for the theme `needle`
-    /// names (see `pick`); with an empty `needle`, the first one there is.
+    /// names (see `pick`).
     fn search(needle: &str) -> Option<Theme> {
         let files: Vec<(String, Value)> = theme_files()
             .into_iter()
@@ -262,12 +262,11 @@ fn variant_names(value: &Value) -> Vec<&str> {
 /// `.json`, and its document): the file and the variant. In order of
 /// preference: a variant of that name ("ayu light"); a file with it in its
 /// name, which means its first variant ("zedokai"); a variant with it in its
-/// name. Case does not count. An empty `needle`: the first file's first
-/// variant.
+/// name. Case does not count. An empty `needle` names none.
 fn pick(needle: &str, files: &[(String, Value)]) -> Option<(usize, usize)> {
     let needle = needle.trim().to_lowercase();
     if needle.is_empty() {
-        return (!files.is_empty()).then_some((0, 0));
+        return None;
     }
     let mut by_file = None;
     let mut by_part = None;
@@ -463,7 +462,7 @@ mod tests {
         assert_eq!(pick("mirage", &files), Some((0, 2)));
         assert_eq!(pick("light", &files), Some((0, 1)));
         assert_eq!(pick("solarized", &files), None);
-        assert_eq!(pick("", &files), Some((0, 0)));
+        assert_eq!(pick("", &files), None);
 
         let theme = Theme::from_zed_variant("ayu", &files[0].1, 1);
         assert_eq!(theme.name, "Ayu Light");
