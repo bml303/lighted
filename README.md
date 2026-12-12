@@ -79,7 +79,7 @@ To build the app yourself: `cargo build --release && scripts/package-macos.sh` w
 (Get-FileHash lighted-0.10.0-x86_64-windows.msi).Hash   # the same as in the .sha256 beside it
 ```
 
-The installer is not signed yet, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*); see the [code signing policy](#code-signing-policy). For those who want nothing installed, `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
+The installer is not signed yet, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*); they are to be signed through the [SignPath Foundation](https://signpath.org): see the [code signing policy](#code-signing-policy). For those who want nothing installed, `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
 
 To build them yourself: `cargo build --release` and then `scripts\package-windows.ps1` writes both to `target\dist\` (the MSI needs WiX 5: `dotnet tool install --global wix --version 5.0.2`).
 
