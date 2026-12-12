@@ -28,12 +28,14 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 | **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup; done in 0.8.0 to 0.8.2 |
 | **Language packs** | More languages without code: a grammar compiled to WASM, its queries and a few settings, in a folder lighted reads at startup, in the layout of Zed's language extensions | 3–5 sessions |
 | **Plugin API** | Plugins that run code, as WASM components with a WIT interface of our own, as the README's plugin strategy decides; only for what language packs and settings cannot do | A design project; weeks rather than sessions |
+| **1.0** | What a 1.x update promises not to break (settings, keymap, command line, MCP tools); large files and unsaved changes after a crash; the platforms' last steps; a front page for users | 3–5 sessions, plus the decisions |
 
 - **MCP interface**: see the section below.
 - **Custom title bar**: see the section at the end. After the MCP interface, or between its steps.
 - **macOS** and **Windows**: see the sections at the end. macOS was the first platform after Linux, because it could be tested on real hardware; Windows followed.
 - **Language packs**: see the section at the end. Next after macOS: the languages lighted does not know are what you miss most, and adding one needs data, not code.
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly, and language packs add whole languages the same way. What is left is plugins that run code; whether they are needed is decided once language packs are in use.
+- **1.0**: see the section at the end. After 0.10.0, the first release on all three systems.
 
 ## MCP interface
 
@@ -238,3 +240,44 @@ None of it runs code of the pack's own, so a language pack is a folder, not a pl
 2. **Packs from a folder** (1–2 sessions): Zed's `config.toml` and the queries read from `~/.config/lighted/languages/`; the language table extended at startup; comment marks, folds and indents from the pack. Tested with a few of Zed's extensions (Elixir, Zig, Lua, Svelte).
 3. **Language servers from the settings** (1 session): the `[servers]` table, for packs and to override the built-in languages; the settings file's checks know it.
 4. **Getting a pack** (1 session): `scripts/language-pack.sh <repository>` clones an extension, builds its grammar to WASM and installs the folder; the README's section on languages says how, and which servers to install.
+
+## 1.0
+
+1.0 is a promise more than a feature: that a 1.x update does not break what people have set up, and that lighted does not lose their work. 0.10.0 was the first release on all three systems; what is between it and 1.0, as gone through after it:
+
+### What 1.0 promises to keep
+
+Written down in the README (a short *Compatibility* section) before 1.0, and kept through 1.x:
+
+- **`settings.toml`**: keys keep their names and meaning. New keys may come; a renamed key keeps working, with a notice, as `settings.json` became `settings.toml` in 0.7.6.
+- **The keymap file and the command names** (`goto-bracket`, `expand-selection` …), which keymaps name.
+- **The command line**: `lighted FILE:LINE:COL`, `lighted DIR`, `--help`, `--version`, `--mcp`.
+- **The MCP tools** (names, parameters, answers), which agents' setups and prompts depend on: the riskiest promise, since the MCP plan above is not finished. From 1.0, changes to them only as new versions of a tool, the old one kept.
+- **Zed's themes and `highlights.scm`**: what is read today keeps being read; nothing is promised about what Zed adds to its formats.
+
+### Not losing work: to find out, and fix, before promising it
+
+- **Large files.** Nothing limits what lighted opens: a 200 MB log is held whole, parsed by tree-sitter and shaped. Not tried yet. It must either cope or say so (a huge file opened without highlighting, say).
+- **A crash with unsaved changes.** The session keeps documents without a file; whether unsaved edits to *files* survive a crash or a power cut is to be checked. If they do not, backup copies of edited documents, every few seconds, are a 1.0 item.
+- **Line breaks and encodings**: done in 0.10.0 (`\r\n` and byte-order marks kept, UTF-16 and Windows-1252 read and saved in them).
+
+### Platforms
+
+- **Windows**: signing (applied for with the SignPath Foundation; Certum's open-source certificate if they decline), winget, and monitors of different scales (which need a second screen to test).
+- **Linux**: only the tarball so far. A Flatpak or an AppImage would install lighted as other apps are; not for 1.0, soon after.
+- **The oldest systems supported**, written down: Ubuntu 22.04 (glibc 2.35), macOS 11, Windows 10 1803.
+
+### Gaps 1.0 may leave open, if it says so
+
+- **Accessibility**: lighted draws all its text on the GPU, so screen readers see none of it. A real gap for an editor, and a large piece of work (AccessKit); named in the README as a known limitation rather than made a condition of 1.0.
+- **Plugins and language packs**: the 14 languages built in, as planned above.
+- **Updates**: lighted does not look for new versions; they are announced on GitHub (and through winget, or later Homebrew, where it comes from there).
+- **The interface is in English only.**
+
+### How it presents itself
+
+The README is a developer's record ("a spike, not a framework", the phases of its building). 1.0 needs a front page for users: what lighted is, how to install it, the first steps and the keys; the design notes further down, or in a file of their own. Done last, just before 1.0.
+
+### The way there
+
+0.10.x for what daily use turns up; 0.11 with large files, crash safety and the compatibility section; then 1.0, after a release candidate if one seems wise. First: trying large files, and what a crash does to unsaved changes.
