@@ -779,12 +779,19 @@ impl WindowState {
         // tinted with the theme's warning color, under a line of it.
         let h = self.height();
         let asking = self.notice_asks && self.notice.is_some();
-        let (bar, line, line_h) = if asking {
-            let mut tint = rgba(self.theme.warning);
+        // A notice to act on (a missing language server's) is tinted in
+        // the theme's info color.
+        let tinted = |color| {
+            let mut tint = rgba(color);
             for (channel, base) in tint.iter_mut().zip(chrome).take(3) {
                 *channel = *channel * 0.3 + base * 0.7;
             }
-            (tint, rgba(self.theme.warning), 2.0)
+            tint
+        };
+        let (bar, line, line_h) = if asking {
+            (tinted(self.theme.warning), rgba(self.theme.warning), 2.0)
+        } else if self.notice_copies().is_some() {
+            (tinted(self.theme.info), rgba(self.theme.info), 2.0)
         } else {
             (chrome, separator, 1.0)
         };

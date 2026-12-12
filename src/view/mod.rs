@@ -223,6 +223,9 @@ pub(crate) struct WindowState {
     /// Whether that message is a question waiting for an answer (the
     /// unsaved-changes prompt): the status bar then stands out.
     pub(crate) notice_asks: bool,
+    /// For a notice that a click copies something from (a missing
+    /// language server's install command): the notice, and what is copied.
+    pub(crate) notice_copy: Option<(String, String)>,
 
     /// True while the left button is held after a single press in the
     /// document: mouse motion then extends the selection (drag select).
@@ -481,6 +484,7 @@ impl WindowState {
             status_message: String::new(),
             status_buffer,
             notice_asks: false,
+            notice_copy: None,
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,

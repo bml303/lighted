@@ -109,6 +109,45 @@ impl Application {
         self.want_hints();
     }
 
+    /// When the active document's language server could not be started,
+    /// say so in the status bar, and how to install it (a click copies
+    /// the command): each time another such document becomes the active
+    /// one.
+    pub(crate) fn hint_missing_server(&mut self) {
+        let Some(state) = self.window_state.as_ref() else {
+            return;
+        };
+        let editor = &self.editors[state.active_doc()];
+        let id = editor.id;
+        if self.lsp_hint_doc == Some(id) {
+            return;
+        }
+        let server = editor
+            .source
+            .as_deref()
+            .and_then(language::for_path)
+            .and_then(|language| Some((language.name, language.server.as_ref()?)));
+        let missing = server.filter(|(_, server)| {
+            self.lsp_unavailable
+                .get(server.program)
+                .is_some_and(|tried| tried.contains(&id))
+        });
+        let Some((language, server)) = missing else {
+            // No server to start, or it is running: nothing to say. (Not
+            // tried yet: decided once it has been.)
+            if server.is_none() || self.lsp_open.contains_key(&id) {
+                self.lsp_hint_doc = Some(id);
+            }
+            return;
+        };
+        self.lsp_hint_doc = Some(id);
+        let (message, copy) = language::missing_server(language, server.program);
+        self.notify(message.clone());
+        if let Some(state) = self.window_state.as_mut() {
+            state.notice_copy = copy.map(|command| (message, command.to_string()));
+        }
+    }
+
     /// Open document `doc` in the server for its language, if there is
     /// one and it is not open yet.
     fn open_in_server(&mut self, doc: usize) {
@@ -128,13 +167,20 @@ impl Application {
 
         // Start the server on first need. The wake closure lets the reader
         // thread nudge the event loop when async results arrive. A server
-        // that cannot be started (not installed) is not tried again.
+        // that cannot be started (not installed) is not tried again for
+        // this document; the first time, the status bar says how to
+        // install it.
         // A server analyzes one workspace, so there is one per kind of
         // server and workspace: a file of another project gets its own.
         let root = workspace_root(std::path::Path::new(source), server.root_markers);
         let key = server_key(server, std::path::Path::new(source));
         if !self.lsp_clients.contains_key(&key) {
-            if self.lsp_unavailable.contains(server.program) {
+            let id = editor.id;
+            if self
+                .lsp_unavailable
+                .get(server.program)
+                .is_some_and(|tried| tried.contains(&id))
+            {
                 return;
             }
             let Some(proxy) = self.lsp_wakeup.clone() else {
@@ -152,13 +198,16 @@ impl Application {
             match client {
                 Some(client) => {
                     self.lsp_clients.insert(key.clone(), client);
+                    self.lsp_unavailable.remove(server.program);
                 }
                 None => {
                     eprintln!(
                         "lighted: could not start {}; no diagnostics for {} files",
                         server.program, server.language_id
                     );
-                    self.lsp_unavailable.insert(server.program);
+                    let tried = self.lsp_unavailable.entry(server.program).or_default();
+                    tried.insert(id);
+                    self.hint_missing_server();
                     return;
                 }
             }

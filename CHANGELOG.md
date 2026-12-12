@@ -6,6 +6,7 @@ What changed in each version, newest first. Every release has a version of its o
 
 - On a Mac, a dead key's accent shows underlined at the cursor until the letter that takes it is typed (in the palette and the find bar, in their input), and the system's pop-ups (the accent menu of a held key, the emoji picker) open at the cursor.
 - On a Mac, Unfold is **Option+F9** instead of Shift+F9, which the system uses to show and hide the Metal Performance HUD.
+- When a file's language server is not installed, the status bar says so, tinted, each time such a file becomes the active one, with how to install it: "Python needs pyright-langserver: npm install -g pyright (click to copy)"; a click copies the command. It was only printed on stderr, unseen when lighted is started from the Dock. Once installed, the server starts when lighted's window comes back to the front or a file of that language is opened; until now it took a restart.
 
 ## 0.9.0
 

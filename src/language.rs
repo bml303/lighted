@@ -323,6 +323,67 @@ pub(crate) fn for_path(path: &str) -> Option<&'static Language> {
     })
 }
 
+/// How to install a language server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Install {
+    /// A command to run in a terminal.
+    Run(&'static str),
+    /// Where it comes from, in words.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    From(&'static str),
+}
+
+/// How to install the language server `program`.
+pub(crate) fn install_hint(program: &str) -> Option<Install> {
+    Some(match program {
+        "rust-analyzer" => Install::Run("rustup component add rust-analyzer"),
+        "pyright-langserver" => Install::Run("npm install -g pyright"),
+        "typescript-language-server" => {
+            Install::Run("npm install -g typescript-language-server typescript")
+        }
+        "gopls" => Install::Run("go install golang.org/x/tools/gopls@latest"),
+        #[cfg(target_os = "macos")]
+        "clangd" => Install::Run("xcode-select --install"),
+        #[cfg(not(target_os = "macos"))]
+        "clangd" => Install::From("the distribution's clangd package"),
+        _ => return None,
+    })
+}
+
+/// What the status bar says when the server `program` for files in
+/// `language` cannot be started, short so that it fits, and the command
+/// a click on it copies.
+pub(crate) fn missing_server(language: &str, program: &str) -> (String, Option<&'static str>) {
+    let name = display_name(language);
+    match install_hint(program) {
+        Some(Install::Run(command)) => (
+            format!("{name} needs {program}: {command} (click to copy)"),
+            Some(command),
+        ),
+        Some(Install::From(source)) => (format!("{name} needs {program}: install {source}"), None),
+        None => (
+            format!("{name} needs {program}, which is not installed"),
+            None,
+        ),
+    }
+}
+
+/// A language's name as people write it.
+fn display_name(language: &str) -> String {
+    match language {
+        "javascript" => "JavaScript".to_string(),
+        "typescript" | "tsx" => "TypeScript".to_string(),
+        "cpp" => "C++".to_string(),
+        "c" => "C".to_string(),
+        _ => {
+            let mut chars = language.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +408,36 @@ mod tests {
         for language in LANGUAGES {
             for key in language.extensions.iter().chain(language.file_names) {
                 assert!(seen.insert(*key), "{key} is claimed twice");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_server_says_how_to_install_it() {
+        assert_eq!(
+            missing_server("python", "pyright-langserver"),
+            (
+                "Python needs pyright-langserver: npm install -g pyright (click to copy)"
+                    .to_string(),
+                Some("npm install -g pyright")
+            )
+        );
+        assert!(
+            missing_server("tsx", "typescript-language-server")
+                .0
+                .starts_with("TypeScript needs")
+        );
+        assert_eq!(
+            missing_server("cpp", "unknown-server"),
+            (
+                "C++ needs unknown-server, which is not installed".to_string(),
+                None
+            )
+        );
+        // Every server lighted knows has a hint.
+        for language in LANGUAGES {
+            if let Some(server) = &language.server {
+                assert!(install_hint(server.program).is_some(), "{}", server.program);
             }
         }
     }
