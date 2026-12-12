@@ -108,10 +108,13 @@ enum Dialect {
 impl Dialect {
     /// The shell the program `program` (a name or a path) is.
     fn of(program: &str) -> Dialect {
-        let name = Path::new(program)
-            .file_name()
-            .map(|name| name.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
+        // (After either kind of slash: a Windows path is told on any
+        // system, as the tests do.)
+        let name = program
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
         if name.starts_with("fish") {
             Dialect::Fish
