@@ -12,6 +12,8 @@
 
 use std::sync::{Arc, LazyLock};
 
+use crate::editor::Encoding;
+
 /// The most bytes of a binary file shown as hex. (16 a line: 65 536 lines.)
 pub const HEX_LIMIT: usize = 1 << 20;
 
@@ -98,20 +100,24 @@ fn kind_of(bytes: &[u8]) -> Option<Kind> {
     Some(Kind::Picture(format))
 }
 
-/// Is this text? UTF-8, without NUL bytes in its first 8 KB (what git
-/// looks at, too).
-pub fn is_text(bytes: &[u8]) -> bool {
-    !bytes[..bytes.len().min(8000)].contains(&0) && std::str::from_utf8(bytes).is_ok()
+/// What a file is, read: text (in the encoding it is in: see
+/// `Encoding::decode`), or something else, with the document's text for it
+/// (a hex dump, or nothing).
+pub enum Opened {
+    Text(Encoding, String),
+    Binary(String, Binary),
 }
 
-/// Read `bytes` (a file's) as something other than text: the
-/// document's text (a hex dump, or nothing), and what it holds. `None`
-/// if it is text after all. A picture or PDF that cannot be decoded is
-/// shown as hex, with a note saying why.
-pub fn open(bytes: &[u8]) -> Option<(String, Binary)> {
+/// Read `bytes` (a file's): a picture or a PDF (known by their first
+/// bytes, whatever else they would pass for), text, or else bytes shown
+/// as hex. A picture or PDF that cannot be decoded is shown as hex, with
+/// a note saying why.
+pub fn open(bytes: &[u8]) -> Opened {
     let kind = kind_of(bytes);
-    if kind.is_none() && is_text(bytes) {
-        return None;
+    if kind.is_none()
+        && let Some((encoding, text)) = Encoding::decode(bytes)
+    {
+        return Opened::Text(encoding, text);
     }
     let size = bytes.len() as u64;
     let binary = |content, note| Binary {
@@ -124,22 +130,22 @@ pub fn open(bytes: &[u8]) -> Option<(String, Binary)> {
     let failed = match kind {
         Some(Kind::Picture(format)) => match decode_picture(bytes, format) {
             Ok(picture) => {
-                return Some((String::new(), binary(Content::Picture(picture), None)));
+                return Opened::Binary(String::new(), binary(Content::Picture(picture), None));
             }
             Err(why) => why,
         },
         Some(Kind::Pdf) => match open_pdf(bytes) {
-            Ok(pdf) => return Some((String::new(), binary(Content::Pdf(pdf), None))),
+            Ok(pdf) => return Opened::Binary(String::new(), binary(Content::Pdf(pdf), None)),
             Err(why) => why,
         },
         None => String::new(),
     };
     let shown = bytes.len().min(HEX_LIMIT);
     let note = (!failed.is_empty()).then_some(failed);
-    Some((
+    Opened::Binary(
         hex_dump(&bytes[..shown]),
         binary(Content::Hex { shown }, note),
-    ))
+    )
 }
 
 /// A hash of a file's `bytes`.
@@ -297,6 +303,17 @@ pub fn human_size(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    fn is_text(bytes: &[u8]) -> bool {
+        matches!(open(bytes), Opened::Text(..))
+    }
+
+    fn binary_of(bytes: &[u8]) -> (String, Binary) {
+        match open(bytes) {
+            Opened::Binary(text, binary) => (text, binary),
+            Opened::Text(..) => panic!("taken for text"),
+        }
+    }
+
     fn png(width: u32, height: u32) -> Vec<u8> {
         let image = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 0, 0, 128]));
         let mut bytes = std::io::Cursor::new(Vec::new());
@@ -306,14 +323,14 @@ mod tests {
 
     #[test]
     fn text_is_not_binary() {
-        assert!(open(b"hello\n").is_none());
-        assert!(open("grüezi\n".as_bytes()).is_none());
-        assert!(open(b"").is_none());
+        assert!(is_text(b"hello\n"));
+        assert!(is_text("grüezi\n".as_bytes()));
+        assert!(is_text(b""));
     }
 
     #[test]
     fn a_picture_is_decoded() {
-        let (text, binary) = open(&png(3, 2)).unwrap();
+        let (text, binary) = binary_of(&png(3, 2));
         assert!(text.is_empty());
         let Content::Picture(picture) = binary.content else {
             panic!("not a picture");
@@ -329,7 +346,7 @@ mod tests {
     fn a_broken_picture_is_shown_as_hex_and_says_why() {
         let mut bytes = png(3, 2);
         bytes.truncate(20);
-        let (text, binary) = open(&bytes).unwrap();
+        let (text, binary) = binary_of(&bytes);
         assert!(text.starts_with("00000000  89 50 4e 47"));
         assert!(matches!(binary.content, Content::Hex { shown: 20 }));
         assert!(binary.note.unwrap().contains("cannot show this picture"));
@@ -338,7 +355,7 @@ mod tests {
     #[test]
     fn other_bytes_are_a_hex_dump() {
         let bytes: Vec<u8> = (0..20).chain([b'A', b'z', 0xff]).collect();
-        let (text, binary) = open(&bytes).unwrap();
+        let (text, binary) = binary_of(&bytes);
         assert_eq!(
             text,
             "00000000  00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  |................|\n\
@@ -352,11 +369,13 @@ mod tests {
     fn utf8_with_nul_bytes_is_binary() {
         assert!(!is_text(b"abc\0def"));
         assert!(is_text(b"abc def"));
+        // Not UTF-8, but no zero bytes: older Windows text.
+        assert!(is_text(&[b'c', b'a', b'f', 0xE9]));
     }
 
     #[test]
     fn a_pdf_that_is_not_one_is_shown_as_hex() {
-        let (_, binary) = open(b"%PDF-1.7\nnot really\0").unwrap();
+        let (_, binary) = binary_of(b"%PDF-1.7\nnot really\0");
         assert!(matches!(binary.content, Content::Hex { .. }));
         assert!(binary.note.unwrap().contains("PDF"));
     }

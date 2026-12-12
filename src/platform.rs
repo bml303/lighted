@@ -482,10 +482,17 @@ mod tests {
     fn a_cmd_script_on_the_path_runs() {
         let dir = std::env::temp_dir().join(format!("lighted-cmd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("lighted-test-server.cmd"), "@echo off\r\necho %1\r\n").unwrap();
+        std::fs::write(
+            dir.join("lighted-test-server.cmd"),
+            "@echo off\r\necho %1\r\n",
+        )
+        .unwrap();
         let path = std::env::join_paths([dir.clone()]).unwrap();
         let found = find_on_path("lighted-test-server", &path, "", |f| f.is_file()).unwrap();
-        let out = std::process::Command::new(found).arg("--stdio").output().unwrap();
+        let out = std::process::Command::new(found)
+            .arg("--stdio")
+            .output()
+            .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "--stdio");
         std::fs::remove_dir_all(&dir).ok();
     }

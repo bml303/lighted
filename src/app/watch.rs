@@ -219,8 +219,12 @@ impl Application {
             return;
         }
         let (text, binary) = match crate::media::open(&bytes) {
-            Some((text, binary)) => (text, Some(binary)),
-            None => (String::from_utf8(bytes).unwrap_or_default(), None),
+            crate::media::Opened::Binary(text, binary) => (text, Some(binary)),
+            crate::media::Opened::Text(encoding, text) => {
+                let (format, held) = crate::editor::TextFormat::read(&text);
+                editor.format = crate::editor::TextFormat { encoding, ..format };
+                (held.into_owned(), None)
+            }
         };
         editor.binary = binary;
         editor.read_only = false;
@@ -243,11 +247,11 @@ impl Application {
         }
         // Unreadable (deleted, or mid-way through being replaced): keep
         // what we have. A replacement shows up as another event.
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(bytes) = std::fs::read(path) else {
             return;
         };
         let editor = &mut self.editors[idx];
-        if !editor.disk_changed(&text) {
+        if !editor.disk_changed(&bytes) {
             return;
         }
         let name = editor.title();
@@ -257,9 +261,12 @@ impl Application {
             ));
             return;
         }
-        // (Its line breaks may have changed too: saving writes them as
-        // they now are.)
-        let (format, held) = crate::editor::TextFormat::read(&text);
+        // (Its line breaks or encoding may have changed too: saving writes
+        // them as they now are. Bytes that are not text any more are left
+        // for when the tab is opened anew.)
+        let Some((format, held)) = crate::editor::TextFormat::decode(&bytes) else {
+            return;
+        };
         editor.format = format;
         if !editor.reload(&held) {
             return;

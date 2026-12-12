@@ -278,6 +278,118 @@ pub struct Editor {
 pub struct TextFormat {
     pub crlf: bool,
     pub bom: bool,
+    pub encoding: Encoding,
+}
+
+/// How a text file's characters are written as bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encoding {
+    #[default]
+    Utf8,
+    /// UTF-16, little- or big-endian: told by its byte-order mark.
+    Utf16Le,
+    Utf16Be,
+    /// Windows' code page for Western European languages (Latin-1, with
+    /// more characters where Latin-1 has control codes): what a file that
+    /// is not UTF-8 is taken to be.
+    Windows1252,
+}
+
+/// Windows-1252's characters for the bytes 0x80 to 0x9F (the others are
+/// Latin-1's, the byte's own value). The five bytes it leaves undefined
+/// stand for the control codes of their value, so every byte reads, and
+/// is written back as it was.
+const WINDOWS_1252_HIGH: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+];
+
+impl Encoding {
+    /// Its name, as people know it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoding::Utf8 => "UTF-8",
+            Encoding::Utf16Le => "UTF-16 LE",
+            Encoding::Utf16Be => "UTF-16 BE",
+            Encoding::Windows1252 => "Windows-1252",
+        }
+    }
+
+    /// Read a file's `bytes` as text: UTF-8 if they are; UTF-16 if they
+    /// start with its byte-order mark (which the text keeps, as it does
+    /// UTF-8's: see `TextFormat::read`); else Windows-1252, unless there
+    /// are zero bytes among the first 8000, which text has not (git tells
+    /// binary files the same way). `None`: not text.
+    pub fn decode(bytes: &[u8]) -> Option<(Encoding, String)> {
+        let utf16 = |be: bool| {
+            let (pairs, odd) = bytes.as_chunks::<2>();
+            // (An odd last byte, or a lone surrogate: not UTF-16 after all.)
+            if !odd.is_empty() {
+                return None;
+            }
+            let units = pairs.iter().map(|&pair| {
+                if be {
+                    u16::from_be_bytes(pair)
+                } else {
+                    u16::from_le_bytes(pair)
+                }
+            });
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok()
+        };
+        match bytes {
+            [0xFF, 0xFE, ..] => {
+                if let Some(text) = utf16(false) {
+                    return Some((Encoding::Utf16Le, text));
+                }
+            }
+            [0xFE, 0xFF, ..] => {
+                if let Some(text) = utf16(true) {
+                    return Some((Encoding::Utf16Be, text));
+                }
+            }
+            _ => {}
+        }
+        if bytes[..bytes.len().min(8000)].contains(&0) {
+            return None;
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return Some((Encoding::Utf8, text.to_string()));
+        }
+        let text = bytes
+            .iter()
+            .map(|&b| match b {
+                0x80..=0x9F => WINDOWS_1252_HIGH[usize::from(b - 0x80)],
+                _ => char::from(b),
+            })
+            .collect();
+        Some((Encoding::Windows1252, text))
+    }
+
+    /// `text` as bytes in this encoding. `Err`: a character it cannot
+    /// write.
+    pub fn encode(self, text: &str) -> Result<Vec<u8>, char> {
+        Ok(match self {
+            Encoding::Utf8 => text.as_bytes().to_vec(),
+            Encoding::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            Encoding::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            Encoding::Windows1252 => {
+                let mut out = Vec::with_capacity(text.len());
+                for c in text.chars() {
+                    let byte = match u32::from(c) {
+                        n @ (0..=0x7F | 0xA0..=0xFF) => n as u8,
+                        _ => match WINDOWS_1252_HIGH.iter().position(|&h| h == c) {
+                            Some(at) => 0x80 + at as u8,
+                            None => return Err(c),
+                        },
+                    };
+                    out.push(byte);
+                }
+                out
+            }
+        })
+    }
 }
 
 impl TextFormat {
@@ -296,7 +408,14 @@ impl TextFormat {
         } else {
             std::borrow::Cow::Borrowed(text)
         };
-        (TextFormat { crlf, bom }, text)
+        (
+            TextFormat {
+                crlf,
+                bom,
+                encoding: Encoding::Utf8,
+            },
+            text,
+        )
     }
 
     /// `text` (with `\n` line breaks) as the file is written.
@@ -312,6 +431,36 @@ impl TextFormat {
         }
         out
     }
+
+    /// What sets the file apart from UTF-8 with `\n` line breaks, for the
+    /// status bar ("Windows-1252 · CRLF"); `None` if nothing does.
+    pub fn describe(self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.encoding != Encoding::Utf8 {
+            parts.push(self.encoding.name());
+        } else if self.bom {
+            parts.push("UTF-8 with BOM");
+        }
+        if self.crlf {
+            parts.push("CRLF");
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    /// `text` (with `\n` line breaks) as the file's bytes. `Err`: a
+    /// character its encoding cannot write.
+    pub fn bytes(self, text: &str) -> Result<Vec<u8>, char> {
+        self.encoding.encode(&self.write(text))
+    }
+
+    /// A file's `bytes` read as text: its format, and the text as the
+    /// editor holds it (see `read`). `None`: not text (see
+    /// `Encoding::decode`).
+    pub fn decode(bytes: &[u8]) -> Option<(TextFormat, String)> {
+        let (encoding, text) = Encoding::decode(bytes)?;
+        let (format, held) = TextFormat::read(&text);
+        Some((TextFormat { encoding, ..format }, held.into_owned()))
+    }
 }
 
 fn split_lines(text: &str) -> Vec<String> {
@@ -322,10 +471,10 @@ fn split_lines(text: &str) -> Vec<String> {
     }
 }
 
-fn content_hash(text: &str) -> u64 {
+fn content_hash(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
+    bytes.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -363,20 +512,32 @@ impl Editor {
         // read-only, never written back.
         let mut unreadable = false;
         let mut binary = None;
+        let mut format = TextFormat::default();
+        // Only a real file has content on disk to compare against later
+        // (its bytes, as they are there).
+        let mut disk_hash = None;
         let (source, text) = match path {
             Some(p) => match fs::read(p) {
-                Ok(bytes) => match crate::media::open(&bytes) {
-                    Some((text, media)) => {
-                        binary = Some(media);
-                        (Some(p.display().to_string()), text)
-                    }
-                    // (`open` found it to be UTF-8.)
-                    None => (
-                        Some(p.display().to_string()),
-                        String::from_utf8(bytes).unwrap_or_default(),
-                    ),
-                },
+                Ok(bytes) => {
+                    disk_hash = Some(content_hash(&bytes));
+                    let text = match crate::media::open(&bytes) {
+                        crate::media::Opened::Binary(text, media) => {
+                            binary = Some(media);
+                            text
+                        }
+                        // Lines are held with `\n` between them; the file's
+                        // own line breaks, byte-order mark and encoding are
+                        // put back when it is saved.
+                        crate::media::Opened::Text(encoding, text) => {
+                            let (read, held) = TextFormat::read(&text);
+                            format = TextFormat { encoding, ..read };
+                            held.into_owned()
+                        }
+                    };
+                    (Some(p.display().to_string()), text)
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    disk_hash = Some(content_hash(b""));
                     (Some(p.display().to_string()), String::new())
                 }
                 Err(err) => {
@@ -386,14 +547,7 @@ impl Editor {
             },
             None => (None, String::new()),
         };
-
-        // Lines are held with `\n` between them; the file's own line breaks
-        // (and byte-order mark) are put back when it is saved.
-        let (format, held) = TextFormat::read(&text);
-        let lines = split_lines(&held);
-        // Only a real file has content on disk to compare against later
-        // (as it is there, line breaks and all).
-        let disk_hash = source.as_ref().map(|_| content_hash(&text));
+        let lines = split_lines(&text);
 
         Self {
             lines,
@@ -522,10 +676,15 @@ impl Editor {
         if !text.is_empty() {
             text.push('\n');
         }
-        // With the file's own line breaks and byte-order mark.
-        let text = self.format.write(&text);
-        fs::write(path, &text)?;
-        self.disk_hash = Some(content_hash(&text));
+        // With the file's own line breaks, byte-order mark and encoding.
+        let bytes = self.format.bytes(&text).map_err(|c| {
+            std::io::Error::other(format!(
+                "“{c}” cannot be written in {}, the file's encoding",
+                self.format.encoding.name()
+            ))
+        })?;
+        fs::write(path, &bytes)?;
+        self.disk_hash = Some(content_hash(&bytes));
         self.source = Some(path.display().to_string());
         self.dirty = false;
         Ok(())
@@ -534,8 +693,8 @@ impl Editor {
     /// `text` was just read from the document's file: is it different from
     /// what we last read or wrote there? Remembers `text` as the file's
     /// content either way, so each outside change is reported once.
-    pub fn disk_changed(&mut self, text: &str) -> bool {
-        let hash = Some(content_hash(text));
+    pub fn disk_changed(&mut self, bytes: impl AsRef<[u8]>) -> bool {
+        let hash = Some(content_hash(bytes.as_ref()));
         let changed = self.disk_hash != hash;
         self.disk_hash = hash;
         changed
@@ -2135,7 +2294,8 @@ mod tests {
             (
                 TextFormat {
                     crlf: true,
-                    bom: false
+                    bom: false,
+                    ..TextFormat::default()
                 },
                 "a\nb\n"
             )
@@ -2146,7 +2306,8 @@ mod tests {
             (
                 TextFormat {
                     crlf: false,
-                    bom: true
+                    bom: true,
+                    ..TextFormat::default()
                 },
                 "a\nb"
             )
@@ -2164,6 +2325,74 @@ mod tests {
             let (format, held) = TextFormat::read(text);
             assert_eq!(format.write(&held), text);
         }
+    }
+
+    #[test]
+    fn text_in_other_encodings_is_read_and_written_back_as_it_was() {
+        // Windows-1252: "café – 5 €", with its quote marks.
+        let cp1252 = b"caf\xe9 \x96 5 \x80 \x93q\x94\r\n";
+        let (format, text) = TextFormat::decode(cp1252).unwrap();
+        assert_eq!(text, "café – 5 € “q”\n");
+        assert_eq!(format.encoding, Encoding::Windows1252);
+        assert!(format.crlf);
+        assert_eq!(format.bytes(&text).unwrap(), cp1252);
+        assert_eq!(format.describe().as_deref(), Some("Windows-1252 · CRLF"));
+        assert_eq!(TextFormat::default().describe(), None);
+        // Every byte reads, and is written back as it was (the five
+        // Windows-1252 leaves undefined too).
+        let all: Vec<u8> = (1..=255).collect();
+        let (format, text) = TextFormat::decode(&all).unwrap();
+        assert_eq!(format.encoding, Encoding::Windows1252);
+        assert_eq!(format.encoding.encode(&text).unwrap(), all);
+        // UTF-16, both ways round, told by the byte-order mark.
+        for (bom, encoding) in [
+            ([0xFF, 0xFE], Encoding::Utf16Le),
+            ([0xFE, 0xFF], Encoding::Utf16Be),
+        ] {
+            let mut bytes = bom.to_vec();
+            bytes.extend(encoding.encode("Grüezi 👋\r\nx\r\n").unwrap());
+            let (format, text) = TextFormat::decode(&bytes).unwrap();
+            assert_eq!(text, "Grüezi 👋\nx\n");
+            assert_eq!(
+                (format.encoding, format.bom, format.crlf),
+                (encoding, true, true)
+            );
+            assert_eq!(format.bytes(&text).unwrap(), bytes);
+        }
+        // UTF-8, and binary (zero bytes) is not text.
+        assert_eq!(
+            TextFormat::decode("ä\n".as_bytes()).unwrap().0,
+            TextFormat::default()
+        );
+        assert!(TextFormat::decode(b"a\0b").is_none());
+        // What Windows-1252 cannot hold is not written.
+        let format = TextFormat::decode(b"\xe9").unwrap().0;
+        assert_eq!(format.bytes("日本"), Err('日'));
+    }
+
+    /// A file in Windows-1252 opens as text, and saving keeps its bytes
+    /// apart from the edit; a character it cannot hold is refused, and
+    /// the file is left as it was.
+    #[test]
+    fn a_windows_1252_file_is_edited_and_saved_in_it() {
+        let dir = std::env::temp_dir().join(format!("lighted-1252-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.txt");
+        std::fs::write(&path, b"Z\xfcrich\n").unwrap();
+        let mut e = Editor::load(Some(&path));
+        assert!(!e.read_only && e.binary.is_none());
+        assert_eq!(e.lines(), &["Zürich"]);
+        e.cursor = Cursor::new(0, "Zürich".len());
+        e.anchor = e.cursor;
+        e.insert_text(" ä");
+        e.save_to(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"Z\xfcrich \xe4\n");
+        e.insert_text(" 日");
+        let err = e.save_to(&path).unwrap_err().to_string();
+        assert!(err.contains("Windows-1252"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"Z\xfcrich \xe4\n");
+        assert!(e.dirty);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A file with Windows' line breaks, or a byte-order mark, is saved
@@ -2488,12 +2717,12 @@ mod tests {
         assert!(unreadable.source.is_none() && unreadable.read_only);
         // Not text: shown as hex, read-only, and never saved over the file.
         let binary = dir.join("binary");
-        std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        std::fs::write(&binary, [0x00, 0x80, 0xff, 0xfe]).unwrap();
         let mut hex = Editor::load(Some(&binary));
-        assert!(hex.text().starts_with("00000000  ff fe 00 80"));
+        assert!(hex.text().starts_with("00000000  00 80 ff fe"));
         assert!(hex.read_only && hex.binary.is_some() && hex.source.is_some());
         assert!(hex.save_to(&binary).is_err());
-        assert_eq!(std::fs::read(&binary).unwrap(), [0xff, 0xfe, 0x00, 0x80]);
+        assert_eq!(std::fs::read(&binary).unwrap(), [0x00, 0x80, 0xff, 0xfe]);
         // No file at all: an empty document.
         assert_eq!(Editor::load(None).text(), "");
         std::fs::remove_dir_all(&dir).ok();

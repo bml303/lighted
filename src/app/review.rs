@@ -115,27 +115,38 @@ pub(crate) fn apply_edits(text: &str, edits: &[(String, String)]) -> Result<Stri
 }
 
 /// The text of the file `path`, which is not open, as the editor would
-/// hold it (`\n` line breaks, no byte-order mark: see `TextFormat`), so
-/// that edits written with `\n` fit a file with `\r\n`. A file that does
-/// not exist is empty.
+/// hold it (`\n` line breaks, no byte-order mark, whatever its encoding:
+/// see `TextFormat`), so that edits written with `\n` fit a file with
+/// `\r\n`. A file that does not exist is empty.
 fn file_text(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(TextFormat::read(&text).1.into_owned()),
+    match std::fs::read(path) {
+        Ok(bytes) => match TextFormat::decode(&bytes) {
+            Some((_, text)) => Ok(text),
+            None => Err(format!("{} is not a text file", path.display())),
+        },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(err) => Err(format!("{}: {err}", path.display())),
     }
 }
 
 /// Write `text` (with `\n` line breaks) to the file `path`, which is not
-/// open, as it was given, with the file's own line breaks and byte-order
-/// mark. A new file, and the folders it is in, are made.
+/// open, as it was given, with the file's own line breaks, byte-order
+/// mark and encoding. A new file, and the folders it is in, are made.
 fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
-    let format = std::fs::read_to_string(path)
-        .map(|old| TextFormat::read(&old).0)
+    let format = std::fs::read(path)
+        .ok()
+        .and_then(|old| TextFormat::decode(&old))
+        .map(|(format, _)| format)
         .unwrap_or_default();
+    let bytes = format.bytes(text).map_err(|c| {
+        std::io::Error::other(format!(
+            "“{c}” cannot be written in {}, the file's encoding",
+            format.encoding.name()
+        ))
+    })?;
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(path, format.write(text)))
+        .and_then(|()| std::fs::write(path, bytes))
 }
 
 /// Where `pattern` occurs in `text`, overlapping occurrences included

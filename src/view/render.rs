@@ -1287,6 +1287,9 @@ impl WindowState {
                     .iter()
                     .find(|d| d.start_line <= self.cursor_line && self.cursor_line <= d.end_line)
                     .map(|d| d.message.lines().next().unwrap_or("").to_string())
+                    // Else, a file that is not UTF-8 with `\n` line breaks
+                    // says what it is: saving writes it so.
+                    .or_else(|| editor.format.describe())
                     .unwrap_or_default()
             });
         // As much as fits before the branch name, or the terminal's
