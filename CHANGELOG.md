@@ -2,7 +2,7 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
-## Unreleased
+## 0.9.1
 
 - On a Mac, a dead key's accent shows underlined at the cursor until the letter that takes it is typed (in the palette and the find bar, in their input), and the system's pop-ups (the accent menu of a held key, the emoji picker) open at the cursor.
 - On a Mac, Unfold is **Option+F9** instead of Shift+F9, which the system uses to show and hide the Metal Performance HUD.
