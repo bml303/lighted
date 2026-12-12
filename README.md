@@ -130,6 +130,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 **On a Mac**, the keys below are the Mac's: **Cmd** wherever they say Ctrl (Cmd+S, Cmd+C, Cmd+P, Cmd+Shift+P …), and **Option** wherever they say Alt. The exceptions, where a Mac (or VS Code on a Mac) has its own key, or the system has the Cmd key:
 - **Option+← / →** move by word, **Cmd+← / →** to the line's start and end, **Cmd+↑ / ↓** to the document's; with **Shift** they select. **Option+Backspace** deletes the word before the cursor, **Cmd+Backspace** everything before it on the line.
 - **Cmd+G / Cmd+Shift+G** — next / previous match; **Cmd+Option+F** — replace
+- **Ctrl+Option+↓ / ↑** (or Option+F3 / Option+Shift+F3) — next / previous change; Cmd+Option+↓ / ↑ add cursors
 - **Ctrl+Shift+→ / ←** — expand / shrink the selection (Cmd+Shift+↑ / ↓ select to the document's start and end)
 - **Cmd+Option+→ / ←** (or **Ctrl+Tab**) — next / previous tab; **Ctrl+Cmd+→ / ←** — next / previous pane, with **Shift** move the tab there; **Cmd+Option+↑ / ↓** — add a cursor above or below
 - These keep **Ctrl**: **Ctrl+Space** (completion; Cmd+Space is Spotlight), **Ctrl+\`** (terminal), **Ctrl+Shift+G** (source control), **Ctrl+-** (go back). **Cmd+click** goes to a definition.
@@ -184,6 +185,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
   - `indent_guides` — a thin line at each level of indentation (see *Indent guides*), default `true`.
+  - `minimap` — the whole document, small, at the right edge of each pane (see *Minimap*), default `true`.
   - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts. On a Mac it puts the menus next to the window's own buttons, and is `true` unless set to `false`.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. Only the value changes: your comments and the order of the file stay as they are.
 - Before 0.7.6 the file was `settings.json`. At the first start of a newer lighted, its settings move to `settings.toml` (each with its comment), and the old file is kept as `settings.json.old`.
@@ -251,6 +253,12 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - A thin vertical line marks each level of indentation, in the whitespace before the text: every `indent_width` columns of spaces, or one per tab. Through blank lines the guides go on as deep as the lines around them, so a block's guide runs unbroken to its end. The guide of the block the cursor is in is brighter.
 - The colors are the theme's (`editor.indent_guide`, `editor.indent_guide_active`), or else the text color, faded. A wrapped line has them only on its first row. `indent_guides = false` in the settings turns them off.
 
+**Minimap:**
+
+- At the right edge of each pane, left of the scrollbar: every line of the document as small strokes in its colors, with a box over the lines on screen. A document longer than the strip scrolls the strip along with it, so its start shows at the top and its end at the bottom.
+- A click scrolls so that the line there is in the middle of the screen; holding the button and moving the mouse keeps scrolling.
+- Panes narrower than about 520 points have none, and previews have none. `minimap = false` in the settings turns it off; the text then gets the room.
+
 **Sticky scroll:**
 - The lines the top of a pane is inside of — the function, the `impl`, the module, told by indentation — stay in sight at its top while their bodies scroll by, up to five of them, on a slightly lighter ground with a line under it. A click on one goes to it (**Alt+-** comes back). The cursor never ends up under them: moving it there scrolls.
 - `"sticky_scroll": false` in the settings turns it off. Previews and diffs have none.
@@ -306,7 +314,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - An amber bar in front of a line marks it as changed since the last commit (updated when a file is saved or its tab is shown).
 - **Ctrl+Shift+D** — show the changes in the active file: a read-only tab ("Changes: name") with every line of the file, the added lines tinted green, the removed ones — shown in between, with a `-` for a line number — tinted red. It opens at the first change and follows the file as it is saved or changed on disk; unsaved edits show once saved. A file git does not track yet is new as a whole.
 - **Enter** in that tab (or **Ctrl+Shift+D** again) goes to the file, at the line the cursor is on; **Alt+-** comes back.
-- **Alt+F3** / **Alt+Shift+F3** go to the next / previous change in the file (the lines marked in the gutter, as of the last save), around the ends.
+- **Ctrl+Alt+↓ / ↑** (or **Alt+F3** / **Alt+Shift+F3**) go to the next / previous change in the file (the lines marked in the gutter, as of the last save), around the ends. In a tab of changes (Ctrl+Shift+D) they go from one block of added or removed lines to the next. The status bar there says which change the cursor is in, of how many, and these keys.
 - *Revert Change at Cursor* (Git menu, palette) takes the change the cursor is in back to what the last commit has: changed lines get their old text, added lines go, removed lines return. It is an edit like any other — **Ctrl+Z** undoes it, and nothing is saved. The file must be saved first, because changes are told from what is on disk.
 - **Alt+B** — blame: the status bar says who last changed the cursor's line, when, and in which commit (`a1b2c3d  Name, 2026-03-01: message`).
 - **Ctrl+Shift+G** — source control: the sidebar lists the repository's changed files in place of the file tree — the staged ones first, then the others, each with git's status letter (`M` modified, `A` added, `D` deleted, `?` not tracked yet). Again (while the list has the keyboard) brings the file tree back.

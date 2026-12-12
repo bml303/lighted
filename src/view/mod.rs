@@ -13,6 +13,7 @@ pub(crate) mod hover;
 pub(crate) mod layout;
 mod line_numbers;
 pub(crate) mod menu;
+pub(crate) mod minimap;
 pub(crate) mod palette;
 pub(crate) mod panes;
 pub(crate) mod preview;
@@ -47,7 +48,7 @@ use winit::window::Window;
 use crate::editor::{Editor, PADDING};
 use crate::theme::Theme;
 use crate::view::layout::{
-    MENU_FONT, MENU_ROW_HEIGHT, SCROLLBAR_WIDTH, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT, SIDEBAR_WIDTH,
+    MENU_FONT, MENU_ROW_HEIGHT, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT, SIDEBAR_WIDTH,
     STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit,
 };
 use crate::view::rects::create_rect_pipeline;
@@ -109,6 +110,10 @@ pub(crate) struct WindowState {
     pub(crate) sticky_scroll: bool,
     /// Indent guides in the documents (see `view::guides`).
     pub(crate) indent_guides: bool,
+    /// Minimaps at the panes' right edges (see `view::minimap`), and the
+    /// view whose minimap the mouse is held on.
+    pub(crate) minimap: bool,
+    pub(crate) minimap_drag: Option<usize>,
     /// The terminal panel below the documents (see `view::terminal`).
     pub(crate) terminal: terminal::TerminalView,
     /// The sidebar lists the repository's changes, not the file tree
@@ -409,6 +414,8 @@ impl WindowState {
             word_wrap: true,
             sticky_scroll: true,
             indent_guides: true,
+            minimap: true,
+            minimap_drag: None,
             sidebar_changes: false,
             branch: String::new(),
             branch_buffer,
@@ -534,10 +541,10 @@ impl WindowState {
 
     /// Width available to a document's text in pane `pane`, for a
     /// line-number column of the given width. Reserves the scrollbar
-    /// column so text never flows underneath it.
+    /// column and the minimap so text never flows underneath them.
     pub(crate) fn text_width_in(&self, pane: usize, line_number_width: f32) -> f32 {
         let (_, w) = self.pane_rect(pane);
-        (w - PADDING - line_number_width - SCROLLBAR_WIDTH).max(1.0)
+        (w - PADDING - line_number_width - self.right_gutter(pane)).max(1.0)
     }
 
     /// Height of the visible document area: the window minus the top chrome
@@ -567,7 +574,11 @@ impl WindowState {
     pub(crate) fn reflow_text(&mut self) {
         let h = self.text_viewport_height();
         for i in 0..self.views.len() {
-            let w = self.text_width_in(self.panes.of(i), self.views[i].line_number_width);
+            let pane = self.panes.of(i);
+            let mut w = self.text_width_in(pane, self.views[i].line_number_width);
+            if self.views[i].preview_code.is_some() {
+                w += self.minimap_width(pane); // (previews have none)
+            }
             self.views[i].text_buffer.set_size(Some(w), Some(h));
             self.views[i]
                 .text_buffer

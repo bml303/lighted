@@ -689,6 +689,8 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("shift-f9", Command::Unfold),
     ("ctrl-f9", Command::FoldAll),
     ("ctrl-shift-f9", Command::UnfoldAll),
+    ("ctrl-alt-down", Command::NextChange),
+    ("ctrl-alt-up", Command::PrevChange),
     ("alt-f3", Command::NextChange),
     ("alt-shift-f3", Command::PrevChange),
     ("alt-b", Command::BlameLine),
@@ -714,6 +716,9 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::SignatureHelp, &["cmd-shift-space"]),
     (Command::GoBack, &["ctrl--"]),
     (Command::GotoBracket, &["ctrl-m"]),
+    // (Cmd+Option+↓ / ↑ add cursors.)
+    (Command::NextChange, &["ctrl-alt-down", "alt-f3"]),
+    (Command::PrevChange, &["ctrl-alt-up", "alt-shift-f3"]),
     (Command::ExpandSelection, &["ctrl-shift-right"]),
     (Command::ShrinkSelection, &["ctrl-shift-left"]),
     (Command::ToggleTerminal, &["ctrl-`"]),
@@ -1089,6 +1094,11 @@ mod tests {
         assert_eq!(press("ctrl-shift-right"), Some(Command::ExpandSelection));
         assert_eq!(press("ctrl-shift-left"), Some(Command::ShrinkSelection));
         assert_eq!(press("cmd-shift-up"), Some(Command::DocumentStart));
+        // Changes: Ctrl+Option+↓ / ↑ (and Option+F3); Cmd+Option+↓ adds a cursor.
+        assert_eq!(press("ctrl-alt-down"), Some(Command::NextChange));
+        assert_eq!(press("ctrl-alt-up"), Some(Command::PrevChange));
+        assert_eq!(press("alt-f3"), Some(Command::NextChange));
+        assert_eq!(press("cmd-alt-down"), Some(Command::AddCursorBelow));
         assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
         assert_eq!(press("cmd-g"), Some(Command::FindNext));
         assert_eq!(press("cmd-shift-g"), Some(Command::FindPrev));
@@ -1107,6 +1117,8 @@ mod tests {
         let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
         assert_eq!(press("ctrl-shift-left"), Some(Command::WordLeft));
         assert_eq!(press("ctrl-shift-end"), Some(Command::DocumentEnd));
+        assert_eq!(press("ctrl-alt-down"), Some(Command::NextChange));
+        assert_eq!(press("ctrl-alt-up"), Some(Command::PrevChange));
         // Not a motion: Ctrl+Shift+B is not Ctrl+B.
         assert_eq!(press("ctrl-shift-b"), None);
         // Bound with Shift: that binding.

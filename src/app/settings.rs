@@ -56,6 +56,8 @@ pub(crate) struct Settings {
     pub(crate) sticky_scroll: bool,
     /// A thin line at each level of indentation.
     pub(crate) indent_guides: bool,
+    /// An overview of the document at each pane's right edge.
+    pub(crate) minimap: bool,
     /// lighted's own title bar, with the menus in it, in place of the
     /// system's. Read when the window opens.
     pub(crate) custom_title_bar: bool,
@@ -80,6 +82,7 @@ impl Default for Settings {
             inlay_hints: true,
             sticky_scroll: true,
             indent_guides: true,
+            minimap: true,
             // On a Mac it keeps the system's buttons, so it is the usual.
             custom_title_bar: cfg!(target_os = "macos"),
         }
@@ -160,6 +163,13 @@ const ABOUT: &[About] = &[
         key: "indent_guides",
         what: "Draw a thin line at each level of indentation, brighter for \
                the block the cursor is in.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
+        key: "minimap",
+        what: "Show the whole document, small, at the right edge of each pane \
+               wide enough for it; a click or a drag there scrolls.",
         example: None,
         expects: "true or false",
     },
@@ -252,6 +262,7 @@ impl Settings {
             "inlay_hints" => self.inlay_hints.into(),
             "sticky_scroll" => self.sticky_scroll.into(),
             "indent_guides" => self.indent_guides.into(),
+            "minimap" => self.minimap.into(),
             "custom_title_bar" => self.custom_title_bar.into(),
             _ => return None,
         })
@@ -387,6 +398,7 @@ pub(crate) fn check(text: &str) -> Checked {
             "inlay_hints" => value.as_bool().map(|on| settings.inlay_hints = on),
             "sticky_scroll" => value.as_bool().map(|on| settings.sticky_scroll = on),
             "indent_guides" => value.as_bool().map(|on| settings.indent_guides = on),
+            "minimap" => value.as_bool().map(|on| settings.minimap = on),
             "custom_title_bar" => value.as_bool().map(|on| settings.custom_title_bar = on),
             "terminal_copy_on_select" => value
                 .as_bool()
@@ -728,6 +740,11 @@ impl Application {
         if let Some(state) = self.window_state.as_mut() {
             state.sticky_scroll = new.sticky_scroll;
             state.indent_guides = new.indent_guides;
+            if state.minimap != new.minimap {
+                // The text gets (or gives) the room.
+                state.minimap = new.minimap;
+                state.reflow_text();
+            }
             state.window.request_redraw();
         }
         self.sync_active_tab();
@@ -936,6 +953,7 @@ mod tests {
                 inlay_hints: false,
                 sticky_scroll: true,
                 indent_guides: true,
+                minimap: true,
                 custom_title_bar: cfg!(target_os = "macos"),
             }
         );
@@ -1102,6 +1120,7 @@ mod tests {
             inlay_hints: false,
             sticky_scroll: false,
             indent_guides: false,
+            minimap: false,
             custom_title_bar: true,
         };
         assert_eq!(parse(&template(&settings)), (settings, Vec::new()));

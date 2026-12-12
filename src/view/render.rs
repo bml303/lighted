@@ -124,7 +124,7 @@ impl WindowState {
                     bounds: TextBounds {
                         left: text_left as i32,
                         top: oy as i32,
-                        right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                        right: (pane_x + pane_w - self.right_gutter(p)) as i32,
                         bottom: (oy + stuck) as i32,
                     },
                     default_color: fg,
@@ -140,7 +140,7 @@ impl WindowState {
                 // numbers and the scrollbar.
                 bounds: TextBounds {
                     left: text_left as i32,
-                    right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                    right: (pane_x + pane_w - self.right_gutter(p)) as i32,
                     ..doc_bounds
                 },
                 default_color: fg,
@@ -155,7 +155,7 @@ impl WindowState {
                     scale: 1.0,
                     bounds: TextBounds {
                         left: text_left as i32,
-                        right: (pane_x + pane_w - SCROLLBAR_WIDTH) as i32,
+                        right: (pane_x + pane_w - self.right_gutter(p)) as i32,
                         ..doc_bounds
                     },
                     default_color: fg,
@@ -701,6 +701,11 @@ impl WindowState {
                 push_rect(&mut vertices, rx, ry, rw, rh, color);
             }
 
+            // The minimap, left of the scrollbar.
+            for ((rx, ry, rw, rh), color) in self.minimap_rects(v, &editors[self.views[v].doc]) {
+                push_rect(&mut vertices, rx, ry, rw, rh, color);
+            }
+
             // Vertical scrollbar (Phase 4h): right edge of the pane, drawn
             // only when the document overflows the viewport. The thumb
             // brightens while hovered or dragged.
@@ -820,10 +825,10 @@ impl WindowState {
         let cursor_x = cursor_rect.0;
         let text_left = self.text_left_of(self.active);
         let (pane_x, pane_w) = self.pane_rect(self.focused_pane());
-        let in_view =
-            cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
+        let gutter = self.right_gutter(self.focused_pane());
+        let in_view = cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - gutter + 1.0;
         let typing_here = !self.terminal.focused;
-        let right = pane_x + pane_w - SCROLLBAR_WIDTH + 1.0;
+        let right = pane_x + pane_w - gutter + 1.0;
         // (Nor under the lines stuck at the top.)
         let below = origin_y + self.sticky_height(self.active);
         let in_view = in_view && cursor_rect.1 >= below;
@@ -1218,9 +1223,10 @@ impl WindowState {
             .notice
             .clone()
             .or_else(|| self.find_status(editor))
+            // A tab of changes, or a proposal to review, says what to do.
             .or_else(|| {
-                let review = editor.diff.as_ref()?.proposal.is_some();
-                self.review_status.clone().filter(|_| review)
+                editor.diff.as_ref()?;
+                self.review_status.clone()
             })
             .or_else(|| self.question_status.clone())
             .unwrap_or_else(|| {

@@ -563,7 +563,9 @@ impl winit::application::ApplicationHandler for Application {
         // for a decision may have waited long enough.
         let next_answer = self.sync_proposals();
         self.sync_questions();
-        let review = self.proposal_status_line();
+        let review = self
+            .proposal_status_line()
+            .or_else(|| self.changes_status_line());
         let question = self.question_status_line();
         if let Some(state) = self.window_state.as_mut()
             && (state.review_status != review || state.question_status != question)
@@ -651,6 +653,9 @@ impl winit::application::ApplicationHandler for Application {
                     } else if dragging {
                         state.scrollbar_drag_to(y, &self.editors);
                         state.window.request_redraw();
+                    } else if state.minimap_drag.is_some() {
+                        state.minimap_drag_to(y, &self.editors);
+                        state.window.request_redraw();
                     } else if state.selecting {
                         let doc = state.active_doc();
                         state.drag_select_to(&mut self.editors[doc], x, y);
@@ -687,7 +692,9 @@ impl winit::application::ApplicationHandler for Application {
                     // thumb drag or track jump instead of an editor click.
                     if let Some(direction) = state.resize_edge(x, y) {
                         let _ = state.window.drag_resize_window(direction);
-                    } else if state.scrollbar_press(x, y, &self.editors) {
+                    } else if state.scrollbar_press(x, y, &self.editors)
+                        || state.minimap_press(x, y, &self.editors)
+                    {
                         state.window.request_redraw();
                     } else {
                         // winit 0.30 doesn't report click counts, so we track
@@ -757,6 +764,7 @@ impl winit::application::ApplicationHandler for Application {
                     && let Some(state) = self.window_state.as_mut()
                 {
                     state.scrollbar_drag = None;
+                    state.minimap_drag = None;
                     state.selecting = false;
                     state.sidebar_resizing = false;
                     state.terminal.resizing = false;

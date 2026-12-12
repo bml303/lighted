@@ -13,7 +13,7 @@ use crate::view::WindowState;
 use crate::view::doc::{document_line, mark_changed};
 use crate::view::folds::{Folds, indent};
 use crate::view::hints::Hints;
-use crate::view::layout::{SCROLLBAR_WIDTH, TOP_BAR_HEIGHT};
+use crate::view::layout::TOP_BAR_HEIGHT;
 
 /// The most lines that stick.
 const MOST: usize = 5;
@@ -134,7 +134,7 @@ impl WindowState {
         (height > 0.0).then_some((
             pane_x,
             TOP_BAR_HEIGHT,
-            pane_w - SCROLLBAR_WIDTH,
+            pane_w - self.right_gutter(self.panes.of(idx)),
             PADDING + height,
         ))
     }
