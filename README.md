@@ -137,6 +137,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Option** shortcuts (Option+S, Option+A, Option+R, Option+↑ …) go by the key, whatever character the layout puts on Option with it; any other Option combination types its character, as everywhere on a Mac.
 - In the terminal, **Cmd+C / Cmd+V** copy and paste, other Cmd keys are the editor's, and **Ctrl** keys go to the shell (Ctrl+C, Ctrl+R). Option types its characters there too; with the arrow keys and Backspace it is Alt.
 - Menus show the keys the Mac way: ⌘ Cmd, ⌥ Option, ⇧ Shift, ⌃ Ctrl.
+- **Accents** from a dead key combine with the next letter (^ then e is ê); until it is typed, the accent shows underlined at the cursor (in the palette and the find bar, in their input). The system's pop-ups — the accent menu of a held key, the emoji picker (Ctrl+Cmd+Space) — open at the cursor.
 
 **Editing shortcuts:**
 - **Ctrl+C / Ctrl+X / Ctrl+V** — copy / cut / paste (system clipboard)
@@ -265,7 +266,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 
 **Folding:**
 - **F9** folds the block the cursor is in: the lines under the cursor's line that are indented further — a function's body, a block, a list — or, if there are none, the block that line is part of. Three dots after the line stand for what is hidden; a closing `}` stays in sight. F9 again folds the next block out.
-- **Shift+F9** on a folded line opens it again, and so does a click on the dots. **Ctrl+F9** folds everything that can be folded, **Ctrl+Shift+F9** opens everything. (All four are in the View menu too.)
+- **Shift+F9** on a folded line opens it again, and so does a click on the dots. **Ctrl+F9** folds everything that can be folded, **Ctrl+Shift+F9** opens everything. (All four are in the View menu too.) On a Mac, Unfold is **Option+F9**: Shift+F9 is the system's, it shows and hides the Metal Performance HUD.
 - A fold opens by itself when the cursor ends up inside — going to a definition, a search match, a problem — or when its hidden lines are edited. Up, Down, Left and Right step over it. Folds belong to the pane: the same file in two panes can be folded differently. They are not kept when the tab is closed.
 
 **Snippets:**

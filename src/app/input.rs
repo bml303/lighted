@@ -56,6 +56,7 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
+        state.set_preedit(String::new());
         if let Some(palette) = state.palette.as_mut() {
             palette.query.push_str(text);
             state.palette_refresh();

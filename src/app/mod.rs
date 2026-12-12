@@ -597,6 +597,19 @@ impl winit::application::ApplicationHandler for Application {
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
             // An accent and its letter, or what an input method composed.
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.ime_commit(&text),
+            // An accent waiting for its letter (empty: no longer).
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {
+                if self.prompt.is_none()
+                    && let Some(state) = self.window_state.as_mut()
+                {
+                    state.set_preedit(text);
+                }
+            }
+            WindowEvent::Ime(winit::event::Ime::Disabled) => {
+                if let Some(state) = self.window_state.as_mut() {
+                    state.set_preedit(String::new());
+                }
+            }
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 if let Some(state) = self.window_state.as_mut() {

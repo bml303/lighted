@@ -140,13 +140,22 @@ impl WindowState {
             }
         };
         let query_caret = caret(!find.in_replace);
+        // An accent being typed shows in the field it goes to.
+        let pending = |active: bool| {
+            if find.focused && active {
+                self.preedit.as_str()
+            } else {
+                ""
+            }
+        };
+        let query = format!("{}{}", find.query, pending(!find.in_replace));
         Some(match &find.replace {
             Some(r) => format!(
-                "Find: {}{query_caret}    Replace: {r}{}    {count}",
-                find.query,
+                "Find: {query}{query_caret}    Replace: {r}{}{}    {count}",
+                pending(find.in_replace),
                 caret(find.in_replace)
             ),
-            None => format!("Find: {}{query_caret}    {count}", find.query),
+            None => format!("Find: {query}{query_caret}    {count}"),
         })
     }
 }

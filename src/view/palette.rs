@@ -559,7 +559,7 @@ impl WindowState {
             }
         }
         // The input, wrapped: a commit message or an answer can be long.
-        let mut input = format!("> {}▏", palette.query);
+        let mut input = format!("> {}{}▏", palette.query, self.preedit);
         let empty_query = palette.query.is_empty();
         match &palette.mode {
             // A search says how much it found, next to the query.
