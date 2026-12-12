@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Run `git -C <dir> <args...>` and return stdout, or `None` if git is
 /// missing, the command failed, or the output isn't valid UTF-8.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::platform::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -215,7 +214,7 @@ fn parse_hunks(diff: &str) -> Vec<usize> {
 /// Run `git -C <dir> <args...>` for its effect. `Err` is what git said
 /// went wrong (the first line of it).
 fn run(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
+    let out = crate::platform::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)

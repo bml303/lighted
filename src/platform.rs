@@ -389,9 +389,136 @@ fn path_between_marks(output: &str, mark: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
+/// On Windows, where lighted is a windowed program (no console of its
+/// own): when it was started from a terminal, write to that terminal —
+/// `lighted --version`, `--help`, and what goes wrong. Output that goes
+/// elsewhere already (a pipe, as `lighted --mcp` has) is left as it is.
+/// Elsewhere this does nothing.
+pub(crate) fn attach_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let missing = |which| {
+            // SAFETY: `GetStdHandle` only reads the process's handles.
+            let handle = unsafe { GetStdHandle(which) };
+            handle.is_null() || handle as isize == -1
+        };
+        if missing(STD_OUTPUT_HANDLE) && missing(STD_ERROR_HANDLE) {
+            // SAFETY: attaching fails harmlessly when there is no console.
+            unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        }
+    }
+}
+
+/// A command that runs `program` in the background, as lighted runs git
+/// and the language servers.
+///
+/// On Windows, `program` is looked up on the PATH as the command line
+/// would, with the extensions in `PATHEXT`: npm installs servers as
+/// `.cmd` scripts (`typescript-language-server.cmd`), which `Command`
+/// does not find by their bare name. And it gets no console window of its
+/// own, which a program started from a windowed one otherwise does.
+pub(crate) fn command(program: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let extensions = std::env::var("PATHEXT").unwrap_or_default();
+        let found = find_on_path(program, &path, &extensions, |file| file.is_file());
+        let mut command = std::process::Command::new(found.as_deref().unwrap_or(program.as_ref()));
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(program)
+}
+
+/// Where Windows' command line would find `program`: in the folders of
+/// `path` (a PATH), as it is or with one of the `extensions` (a PATHEXT,
+/// such as `.COM;.EXE;.BAT;.CMD`), the first that `exists`. A name with a
+/// folder in it, or with an extension of `extensions`, is not looked up
+/// with another extension; nor is it looked up at all with a folder in it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_on_path(
+    program: &str,
+    path: &std::ffi::OsStr,
+    extensions: &str,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    if program.contains(['/', '\\']) {
+        return None;
+    }
+    let extensions: Vec<&str> = if extensions.trim().is_empty() {
+        vec![".COM", ".EXE", ".BAT", ".CMD"]
+    } else {
+        extensions.split(';').filter(|e| !e.is_empty()).collect()
+    };
+    let has_extension = extensions.iter().any(|ext| {
+        program.len() > ext.len() && program[program.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    });
+    let names: Vec<String> = if has_extension {
+        vec![program.to_string()]
+    } else {
+        extensions
+            .iter()
+            .map(|ext| format!("{program}{}", ext.to_ascii_lowercase()))
+            .collect()
+    };
+    std::env::split_paths(path)
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|file| exists(file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server npm installed (a `.cmd` script) starts, once found.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_script_on_the_path_runs() {
+        let dir = std::env::temp_dir().join(format!("lighted-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lighted-test-server.cmd"), "@echo off\r\necho %1\r\n").unwrap();
+        let path = std::env::join_paths([dir.clone()]).unwrap();
+        let found = find_on_path("lighted-test-server", &path, "", |f| f.is_file()).unwrap();
+        let out = std::process::Command::new(found).arg("--stdio").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "--stdio");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn programs_are_found_as_the_windows_command_line_finds_them() {
+        let path = std::env::join_paths(["/a", "/b"]).unwrap();
+        let there = |files: &'static [&'static str]| {
+            move |file: &std::path::Path| files.iter().any(|f| file == std::path::Path::new(f))
+        };
+        let exts = ".COM;.EXE;.BAT;.CMD";
+        // An npm script, in the second folder.
+        let found = find_on_path("tsserver", &path, exts, there(&["/b/tsserver.cmd"]));
+        assert_eq!(found, Some(PathBuf::from("/b/tsserver.cmd")));
+        // .exe before .cmd, in the same folder; the first folder first.
+        let both = there(&["/a/x.cmd", "/a/x.exe", "/b/x.exe"]);
+        assert_eq!(
+            find_on_path("x", &path, exts, both),
+            Some(PathBuf::from("/a/x.exe"))
+        );
+        // Named with its extension: as it is.
+        let found = find_on_path("x.CMD", &path, exts, there(&["/b/x.CMD"]));
+        assert_eq!(found, Some(PathBuf::from("/b/x.CMD")));
+        // A path is not looked up; nothing found is `None`.
+        assert_eq!(
+            find_on_path("/a/x", &path, exts, there(&["/a/x.exe"])),
+            None
+        );
+        assert_eq!(find_on_path("y", &path, exts, there(&[])), None);
+        // No PATHEXT: the usual ones.
+        let found = find_on_path("z", &path, "", there(&["/a/z.bat"]));
+        assert_eq!(found, Some(PathBuf::from("/a/z.bat")));
+    }
 
     #[test]
     fn finds_the_users_shell_in_passwd() {

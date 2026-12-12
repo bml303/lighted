@@ -20,7 +20,7 @@
 //! - `Drop` kills the server, so closing lighted never leaves a zombie.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
@@ -101,7 +101,7 @@ impl LspClient {
     where
         F: Fn() + Send + 'static,
     {
-        let mut child = Command::new(program)
+        let mut child = crate::platform::command(program)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
