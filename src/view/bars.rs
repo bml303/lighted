@@ -110,6 +110,22 @@ impl WindowState {
         }
     }
 
+    /// What a click on the status message copies, while the notice that
+    /// offers it shows.
+    pub(crate) fn notice_copies(&self) -> Option<&str> {
+        let (notice, copy) = self.notice_copy.as_ref()?;
+        (self.notice.as_ref() == Some(notice)).then_some(copy.as_str())
+    }
+
+    /// Is `(x, y)` on the status message (between the buttons at the left
+    /// and the branch name)?
+    pub(crate) fn on_status_message(&self, x: f32, y: f32) -> bool {
+        y >= self.height() - STATUS_BAR_HEIGHT
+            && x >= self.status_text_left()
+            && self.branch_left().is_none_or(|left| x < left - PADDING)
+            && x < self.status_right()
+    }
+
     /// Where the status message starts: after the buttons at the left end.
     pub(crate) fn status_text_left(&self) -> f32 {
         let (left, width) = self.button_span(BarButton::Changes);

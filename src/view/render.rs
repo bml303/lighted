@@ -45,6 +45,8 @@ impl WindowState {
         let editor = &editors[self.active_doc()];
         // Keep the status bar in sync with the cursor + diagnostics.
         self.update_status(editor);
+        // The system's pop-ups (the accent menu, …) open at the cursor.
+        self.update_ime_area();
 
         // Keep the glyphon viewport in sync with the current surface size.
         self.viewport.update(
@@ -777,12 +779,19 @@ impl WindowState {
         // tinted with the theme's warning color, under a line of it.
         let h = self.height();
         let asking = self.notice_asks && self.notice.is_some();
-        let (bar, line, line_h) = if asking {
-            let mut tint = rgba(self.theme.warning);
+        // A notice to act on (a missing language server's) is tinted in
+        // the theme's info color.
+        let tinted = |color| {
+            let mut tint = rgba(color);
             for (channel, base) in tint.iter_mut().zip(chrome).take(3) {
                 *channel = *channel * 0.3 + base * 0.7;
             }
-            (tint, rgba(self.theme.warning), 2.0)
+            tint
+        };
+        let (bar, line, line_h) = if asking {
+            (tinted(self.theme.warning), rgba(self.theme.warning), 2.0)
+        } else if self.notice_copies().is_some() {
+            (tinted(self.theme.info), rgba(self.theme.info), 2.0)
         } else {
             (chrome, separator, 1.0)
         };
@@ -843,6 +852,23 @@ impl WindowState {
                     push_rect(&mut vertices, x, y, CURSOR_WIDTH, self.line_height, color);
                 }
             }
+        }
+
+        // The accent being typed: a box over the text at the cursor, in
+        // the background's color, underlined, with the cursor after it
+        // (its text is drawn in the overlay pass).
+        if let Some((x, y, w, h)) = self.preedit_rect() {
+            let fg = rgba(self.theme.foreground);
+            push_rect(
+                &mut vertices,
+                x,
+                y,
+                w + CURSOR_WIDTH,
+                h,
+                rgba(self.theme.background),
+            );
+            push_rect(&mut vertices, x, y + h - 2.0, w, 1.0, fg);
+            push_rect(&mut vertices, x + w, y, CURSOR_WIDTH, h, fg);
         }
 
         // Dropdown menu (when open): background box + border + hover highlight,
@@ -960,17 +986,22 @@ impl WindowState {
         // pass: preparing the main renderer a second time could replace the
         // vertex buffer the first text draw already recorded.
         let hover_text = self.hover_text();
+        let preedit = self.preedit_rect();
+        let completion = self.completion_text_origin();
         let overlay = match (self.dropdown_geometry(), self.palette_text_origin()) {
             ((Some((bx, by, _, _)), _), _) => {
                 Some((&self.dropdown_buffer, bx + MENU_PADDING_X, by + 4.0, bounds))
             }
             (_, Some((px, py))) => Some((&self.palette_buffer, px, py, bounds)),
-            // The completion popup shows only when neither is open,
-            // the hover popup (cut off at its box: it scrolls) only
-            // when none of the three is.
-            _ => self
-                .completion_text_origin()
-                .map(|(cx, cy)| (&self.completion_buffer, cx, cy, bounds))
+            // Then the accent being typed (over the text at the cursor),
+            // the completion popup, and the hover popup (cut off at its
+            // box: it scrolls), the first that is showing.
+            _ => preedit
+                .map(|(x, y, _, _)| (&self.preedit_buffer, x, y, bounds))
+                .or_else(|| {
+                    let (cx, cy) = completion?;
+                    Some((&self.completion_buffer, cx, cy, bounds))
+                })
                 .or_else(|| {
                     let ((hx, hy), (cx, cy, cw, ch)) = hover_text?;
                     let clip = TextBounds {

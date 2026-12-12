@@ -718,6 +718,8 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::GotoBracket, &["ctrl-m"]),
     // (Cmd+Option+↓ / ↑ add cursors.)
     (Command::NextChange, &["ctrl-alt-down", "alt-f3"]),
+    // (Shift+F9 shows and hides the Mac's Metal Performance HUD.)
+    (Command::Unfold, &["alt-f9"]),
     (Command::PrevChange, &["ctrl-alt-up", "alt-shift-f3"]),
     (Command::ExpandSelection, &["ctrl-shift-right"]),
     (Command::ShrinkSelection, &["ctrl-shift-left"]),
@@ -1098,6 +1100,11 @@ mod tests {
         assert_eq!(press("ctrl-alt-down"), Some(Command::NextChange));
         assert_eq!(press("ctrl-alt-up"), Some(Command::PrevChange));
         assert_eq!(press("alt-f3"), Some(Command::NextChange));
+        // Unfold is Option+F9: Shift+F9 is the system's (the Metal HUD).
+        assert_eq!(press("alt-f9"), Some(Command::Unfold));
+        assert_eq!(press("shift-f9"), None);
+        assert_eq!(press("f9"), Some(Command::Fold));
+        assert_eq!(press("cmd-shift-f9"), Some(Command::UnfoldAll));
         assert_eq!(press("cmd-alt-down"), Some(Command::AddCursorBelow));
         assert_eq!(press("alt-backspace"), Some(Command::DeleteWordLeft));
         assert_eq!(press("cmd-g"), Some(Command::FindNext));

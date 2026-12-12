@@ -56,6 +56,7 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
+        state.set_preedit(String::new());
         if let Some(palette) = state.palette.as_mut() {
             palette.query.push_str(text);
             state.palette_refresh();
@@ -329,6 +330,18 @@ impl Application {
     }
 
     pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
+        // A missing language server's notice: copy its install command.
+        // (Before the click dismisses the notice.)
+        if let Some(command) = self.window_state.as_ref().and_then(|s| {
+            s.on_status_message(mx, my)
+                .then(|| s.notice_copies().map(str::to_string))
+                .flatten()
+        }) {
+            if self.set_clipboard(command.clone()) {
+                self.notify(format!("Copied: {command}"));
+            }
+            return;
+        }
         // A click answers the unsaved-changes prompt with "cancel" and
         // dismisses any status-bar notice, then acts as a normal click.
         self.end_prompt();

@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.9.1
+
+- On a Mac, a dead key's accent shows underlined at the cursor until the letter that takes it is typed (in the palette and the find bar, in their input), and the system's pop-ups (the accent menu of a held key, the emoji picker) open at the cursor.
+- On a Mac, Unfold is **Option+F9** instead of Shift+F9, which the system uses to show and hide the Metal Performance HUD.
+- When a file's language server is not installed, the status bar says so, tinted, each time such a file becomes the active one, with how to install it: "Python needs pyright-langserver: npm install -g pyright (click to copy)"; a click copies the command. It was only printed on stderr, unseen when lighted is started from the Dock. Once installed, the server starts when lighted's window comes back to the front or a file of that language is opened; until now it took a restart.
+
 ## 0.9.0
 
 - On a Mac, accents typed with a dead key work: ^ then e is ê, ¨ then u is ü, Option+n then n is ñ, in the document, the find bar, the palette and the terminal. lighted lets the Mac's input methods put them together (IME), which also lets input methods for other scripts type. An accent followed by a key it does not combine with gives the accent and then does what the key does (^ then Backspace leaves nothing, ^ then Enter a ^ and a new line).

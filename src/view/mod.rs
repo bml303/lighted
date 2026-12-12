@@ -16,6 +16,7 @@ pub(crate) mod menu;
 pub(crate) mod minimap;
 pub(crate) mod palette;
 pub(crate) mod panes;
+pub(crate) mod preedit;
 pub(crate) mod preview;
 pub(crate) mod rects;
 mod render;
@@ -114,6 +115,12 @@ pub(crate) struct WindowState {
     /// view whose minimap the mouse is held on.
     pub(crate) minimap: bool,
     pub(crate) minimap_drag: Option<usize>,
+    /// The text an input method is composing (see `preedit`), and it
+    /// shaped.
+    pub(crate) preedit: String,
+    pub(crate) preedit_buffer: Buffer,
+    /// Where the system was last told the cursor is, for its pop-ups.
+    pub(crate) ime_area: Option<(f32, f32, f32)>,
     /// The terminal panel below the documents (see `view::terminal`).
     pub(crate) terminal: terminal::TerminalView,
     /// The sidebar lists the repository's changes, not the file tree
@@ -216,6 +223,9 @@ pub(crate) struct WindowState {
     /// Whether that message is a question waiting for an answer (the
     /// unsaved-changes prompt): the status bar then stands out.
     pub(crate) notice_asks: bool,
+    /// For a notice that a click copies something from (a missing
+    /// language server's install command): the notice, and what is copied.
+    pub(crate) notice_copy: Option<(String, String)>,
 
     /// True while the left button is held after a single press in the
     /// document: mouse motion then extends the selection (drag select).
@@ -351,6 +361,8 @@ impl WindowState {
         // The palette's text is rebuilt whenever it changes (empty until then).
         let palette_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
+        let preedit_buffer =
+            Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
         let completion_buffer =
             Buffer::new(&mut font_system, Metrics::new(MENU_FONT, MENU_ROW_HEIGHT));
         let terminal_tab_buffer =
@@ -416,6 +428,9 @@ impl WindowState {
             indent_guides: true,
             minimap: true,
             minimap_drag: None,
+            preedit: String::new(),
+            preedit_buffer,
+            ime_area: None,
             sidebar_changes: false,
             branch: String::new(),
             branch_buffer,
@@ -469,6 +484,7 @@ impl WindowState {
             status_message: String::new(),
             status_buffer,
             notice_asks: false,
+            notice_copy: None,
             rect_pipeline,
             rect_bind_group,
             rect_uniform_buffer,
