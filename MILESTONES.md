@@ -263,7 +263,7 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
 
 ### Platforms
 
-- **Windows**: signing (applied for with the SignPath Foundation; Certum's open-source certificate if they decline), winget, and monitors of different scales (which need a second screen to test).
+- **Windows**: signing (the SignPath Foundation declined the application in December 2026; Certum's open-source certificate next), winget, and monitors of different scales (which need a second screen to test).
 - **Linux**: only the tarball so far. A Flatpak or an AppImage would install lighted as other apps are; not for 1.0, soon after.
 - **The oldest systems supported**, written down: Ubuntu 22.04 (glibc 2.35), macOS 11, Windows 10 1803.
 

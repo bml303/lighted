@@ -79,7 +79,7 @@ To build the app yourself: `cargo build --release && scripts/package-macos.sh` w
 (Get-FileHash lighted-0.10.0-x86_64-windows.msi).Hash   # the same as in the .sha256 beside it
 ```
 
-The installer is not signed yet, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*); they are to be signed through the [SignPath Foundation](https://signpath.org): see the [code signing policy](#code-signing-policy). For those who want nothing installed, `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
+The installer and `lighted.exe` are not signed yet, so Windows warns before running them ("Windows protected your PC": *More info*, then *Run anyway*). For those who want nothing installed, `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
 
 To build them yourself: `cargo build --release` and then `scripts\package-windows.ps1` writes both to `target\dist\` (the MSI needs WiX 5: `dotnet tool install --global wix --version 5.0.2`).
 
@@ -718,18 +718,9 @@ language extensions read as data (a WASM grammar, its queries and
 `config.toml`), with the language server's command from the settings. See
 [MILESTONES.md](MILESTONES.md).
 
-## Code signing policy
+## Privacy
 
-The Windows downloads (`lighted.exe`, in the zip and in the MSI, and the MSI itself) are to be signed, from the first release after the project is accepted by the SignPath Foundation; until then they are not signed.
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-- Committers and reviewers: [the repository's collaborators](https://github.com/bml303/lighted/graphs/contributors); a change proposed by anyone else (a pull request) is reviewed by the owner before it is merged.
-- Approvers: [Beat M. Liechti (bml303)](https://github.com/bml303), the owner of the repository.
-
-What is signed is built from this repository's source by the release workflow (`.github/workflows/release.yml`) on GitHub's own machines, from a version's tag; each release is approved for signing by hand.
-
-**Privacy policy.** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. lighted itself does not use the network: it starts the programs you set up (git, language servers, your shell, the programs an agent runs in its terminal), and what those send is up to them.
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. lighted itself does not use the network: it starts the programs you set up (git, language servers, your shell, the programs an agent runs in its terminal), and what those send is up to them.
 
 ## Notes
 
