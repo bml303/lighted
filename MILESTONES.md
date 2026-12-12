@@ -17,7 +17,7 @@ Built before releases were counted (0.1.0, see the [changelog](CHANGELOG.md)). T
 | **Split panes** | Several visible document views, with tabs |
 | **Ecosystem, in part** | Snippets and an integrated terminal |
 
-Beyond the original plan: git (markers, diffs, staging, commits, branches, blame), a Markdown preview, folding, sessions, and since 0.2 a bundled font, a command line, desktop integration and releases.
+Beyond the original plan: git (markers, diffs, staging, commits, branches, blame), a Markdown preview, pictures and PDFs, folding, sessions, and since 0.2 a bundled font, a command line, desktop integration and releases.
 
 ## Planned
 
@@ -31,7 +31,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 
 - **MCP interface**: see the section below.
 - **Custom title bar**: see the section at the end. After the MCP interface, or between its steps.
-- **macOS**: see the section at the end. The first platform after Linux, because it can be tested on real hardware; Windows would follow (see there).
+- **macOS** and **Windows**: see the sections at the end. macOS was the first platform after Linux, because it could be tested on real hardware; Windows followed.
 - **Language packs**: see the section at the end. Next after macOS: the languages lighted does not know are what you miss most, and adding one needs data, not code.
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly, and language packs add whole languages the same way. What is left is plugins that run code; whether they are needed is decided once language packs are in use.
 
@@ -135,7 +135,7 @@ The window's title bar is the system's, and the menu bar is a row of its own bel
 ### Why only Linux, and only opt-in
 
 - **GNOME** draws no title bars for apps: the one there now is winit's own, so a custom one loses nothing native. **KDE and X11** desktops draw a proper bar, which the setting would swap for lighted's: so it stays a choice, not the default.
-- **macOS and Windows**, when lighted runs there, need their own way. macOS keeps its native buttons over a content area that reaches the top (a transparent title bar); Windows makes a fully custom bar awkward (Snap Layouts appear over the system's maximize button). Neither is in this milestone.
+- **macOS and Windows**, when lighted runs there, need their own way. macOS keeps its native buttons over a content area that reaches the top (a transparent title bar); Windows makes a fully custom bar awkward (Snap Layouts appear over the system's maximize button). Neither was in this milestone; both came with their platforms (see *macOS* and *Windows*).
 
 ### Steps
 
@@ -178,9 +178,33 @@ lighted runs on Linux only. Most of what it is built on already works on a Mac: 
 3. **Menu and title bar** (1 session): the menus in the Mac's menu bar, the transparent title bar. *Built in 0.8.2:* the menu bar comes from `MENUS` with muda, plus the lighted and Window menus every Mac app has. Only Cmd shortcuts go in the menu, because macOS hands a menu's key to the menu before the window: Ctrl and Option keys stay with the terminal and typing. A menu command does what its key does in the window (`app::mac_menu`). The window's top strip stays, 28 points high, under a transparent title bar that follows the theme's dark or light. The menus are also in that strip, right of the Mac's buttons: `custom_title_bar` is on by default on a Mac.
 4. **The app and the release** (1–2 sessions): the bundle, the icon, signing and notarization, the release workflow, the README's install section for a Mac. *Built in 0.8.2:* `scripts/package-macos.sh` makes `lighted.app` (Info.plist and icon from `assets/macos/`, the icon made from the SVG by `scripts/macos-icon.sh`) and zips it with `ditto`; the release workflow runs it on macOS 15. It signs with the Developer ID and notarizes with the repository's Apple secrets (ad hoc in a fork without them); on your own Mac a keychain profile does it (`NOTARY_PROFILE`).
 
-### Windows, after that
+## Windows
 
-Most of the porting for the Mac is also the porting for Windows: keeping what asks Linux directly in one place, config and runtime folders, process names, the PATH. What Windows adds: named pipes instead of Unix sockets for the MCP bridge; ConPTY with PowerShell as the default shell, and `run_in_terminal`'s command wrapping written for PowerShell; Windows' process APIs for the tab names and the busy check; and testing in a Windows VM (the free evaluation images) or under Parallels on the Mac, since there is no Windows machine. Its title bar stays the system's: a custom one would lose Snap Layouts.
+Most of the porting for the Mac was also the porting for Windows: what asks the system directly is in `src/platform.rs`. wgpu draws with DirectX 12 (or Vulkan), and winit, the clipboard, the file dialogs, file watching and the pseudo-terminal (ConPTY, through portable-pty) work as they are. Tested on a Windows 11 machine on ARM64.
+
+### What has to change
+
+- **Where things are.** The config in `%APPDATA%\lighted` (where Windows programs keep their settings; `$XDG_CONFIG_HOME` still wins); the MCP sockets in `%LOCALAPPDATA%\lighted`, which only the user can open; Zed's extensions in `%LOCALAPPDATA%\Zed`.
+- **The MCP bridge.** Windows has had AF_UNIX sockets since Windows 10 1803, so the bridge keeps its sockets (through the `uds_windows` crate: std has them only behind an unstable feature) instead of named pipes. The folder's access list does what mode 0700 does elsewhere.
+- **Paths.** `canonicalize` gives `\\?\C:\…` on Windows, which git and language servers do not understand and which does not compare equal to `C:\…`: `platform::canonicalize` drops the prefix where it is not needed, and clippy (`clippy.toml`) refuses the std one. File URIs are `file:///C:/…`; a server's `c:` comes back as `C:`. git writes `C:/…` and wants `/` in paths inside the repository.
+- **The terminal.** PowerShell is the shell (`pwsh` where it is installed, else Windows PowerShell). There are no process groups: the program a tab is named after, and what makes the shell busy, is the shell's newest child process. ConPTY does not end the output when the shell exits, so the shell's process is waited for.
+- **`run_in_terminal`.** The markers around a command are printed with `Write-Host` and `[char]27`, and the status is `$?` or `$LASTEXITCODE`. ConPTY passes the markers on at once but the output only when it next draws, so the end marker may come first: the output is taken in until it has stopped for 300 ms, without the prompt's line. In cmd.exe, which cannot print the markers, agents' commands are refused.
+- **Keys** are Linux's, except that AltGr arrives as Ctrl+Alt: a key pressed with both that types a character and is not bound is typing (`@`, `{`, `|` on many layouts). The **title bar** is lighted's own by default (`custom_title_bar`), as Windows apps such as VS Code have it: the menus in it, buttons as wide as the system's, and the system's shadow, border and rounded corners kept (winit's undecorated shadow). What it loses is Snap Layouts on the maximize button, which need the window to answer `WM_NCHITTEST` with `HTMAXBUTTON`; dragging to a screen edge still snaps.
+
+### Steps
+
+1. **It builds and starts** (1 session): CI on Windows (x64 and ARM64), the folders, the sockets, the paths, the terminal and `run_in_terminal` as above. *Done (0.10.0).* Tested on Windows 11 (ARM64): the window, the file tree with git, highlighting, the tests (the terminal ones against real PowerShell in ConPTY). Since then: the slow opening of files when a language server exits at once, a built-in palette of lighted's own, the title bar, and pictures, PDFs and hex dumps (on every platform).
+2. **Daily use** (1–2 sessions): language servers started as `.cmd` shims (npm installs `typescript-language-server.cmd`, which `Command` does not find by its bare name), Explorer's "Open with", high-DPI and mixed-DPI monitors, the window's icon. *Done (0.10.0)*, but for mixed-DPI monitors, which only a second screen can test. Also done: lighted.exe is a windowed program (no console window), files keep their `\r\n` line breaks and byte-order mark, and text in UTF-16 or Windows-1252 opens as text and is saved in it.
+3. **The release** (1–2 sessions): an MSI and a zip, for x64 and ARM64, from the release workflow on GitHub's Windows runners; then a winget package; the README's install section. In this order:
+   1. **The icon in the executable**, so Explorer, the taskbar and the Start menu show it.
+   2. **"Open with" and PATH**: the MSI registers lighted for text files (Explorer's "Open with", not taking over any file type) and puts `lighted` on the PATH, so that `lighted .` works in a terminal as on Linux and the Mac.
+   3. **The MSI**, built with WiX 5 from `assets/windows/lighted.wxs` (by `scripts/package-windows.ps1`, not `cargo-wix`, whose templates are WiX 3's and per machine): Windows' own installer format, so installing, upgrading and uninstalling are the system's (an entry in Settings → Apps), and IT departments can deploy it. Installed per user, without administrator rights. Next to it a **zip** with `lighted.exe`, for those who want nothing installed.
+   Steps 1 to 3 are done (0.10.0): the release workflow builds the MSI and the zip on `windows-2025` and `windows-11-arm`, and installs the MSI there to check that it runs. Explorer's folder menu also has "Open in lighted".
+   4. **winget** (`winget install lighted`): a manifest submitted to Microsoft's winget-pkgs repository, pointing at the MSI of the GitHub release; each release updates it.
+
+   *Not chosen:* a setup program (Inno Setup, NSIS), which does in its own scripts what an MSI leaves to Windows, and suits managed machines less; MSIX, which must be signed even outside the Store, and whose sandbox gets in the way of an editor that starts shells, language servers and git.
+
+   **Signing** is a step of its own, as the Developer ID was for the Mac: without a code-signing certificate SmartScreen warns when the download is opened ("Windows protected your PC", then "More info → Run anyway"). A certificate costs a yearly fee; Microsoft's Trusted Signing is the cheapest way, if it is open to the publisher (it was not open everywhere, nor to every kind of publisher). The first releases can go out unsigned.
 
 ## Language packs
 

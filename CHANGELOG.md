@@ -2,6 +2,22 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.0
+
+- **Windows** (x64 and ARM64), the milestone's three steps:
+  - lighted builds, runs and is tested on Windows: settings in `%APPDATA%\lighted`, the MCP sockets in `%LOCALAPPDATA%\lighted`, Zed's themes and queries from `%LOCALAPPDATA%\Zed`; the terminal runs PowerShell (in ConPTY), and an agent's `run_in_terminal` too. AltGr types its characters unless the key is bound. CI builds, lints and tests on Windows as well.
+  - The title bar is lighted's own, with the menus in it, as Windows apps have it, and the system's shadow, border and rounded corners (`custom_title_bar = false` gives the system's back).
+  - lighted.exe is a windowed program: no console window opens with it. Started from a terminal, it still writes there (`--version`, `--help`, what goes wrong).
+  - Language servers npm installs as `.cmd` scripts (`typescript-language-server`, `pyright-langserver` …) are found and start; git and the servers open no console windows.
+  - lighted's icon is in lighted.exe, for Explorer, the taskbar and the Start menu.
+  - An **installer** (MSI) and a **zip**, for x64 and ARM64, on the releases page. The MSI installs for you alone, without administrator rights, in `%LOCALAPPDATA%\Programs\lighted`: in the Start menu, on your PATH (`lighted .` in a new terminal), in Explorer's "Open with" for text files and as "Open in lighted" on folders, without taking over any file type. Not signed yet: Windows asks before running it.
+- **Pictures, PDFs and other files**: a file that is not text opens for what it is, read-only. Pictures (PNG, JPEG, GIF, WebP, BMP, ICO) fit the pane, on a checkerboard where they are transparent; PDFs show their pages one under the other, drawn as sharp as they are shown. **+ - 0 1** and Ctrl+wheel zoom; the wheel and the usual keys scroll. The status bar says what it is, its size and the zoom (and for a PDF the page). Anything else is a hex dump of its first MB. A file changed on disk is shown anew.
+- **Ctrl+Shift+V** in an SVG file shows its picture beside it, following the text as it is edited.
+- Files keep their **line breaks** and **encoding**: one with Windows' `\r\n` is saved with them (it was saved with `\n`, which changed every line), a byte-order mark stays, and a file in UTF-16 or Windows-1252 opens as text and is saved in it (it opened as a hex dump). A character the file's encoding cannot hold is refused when saving, and the file is left as it was. The status bar says when a file is not UTF-8 with `\n` ("Windows-1252 · CRLF"). The same goes for files an agent changes that are not open; an agent's change across lines to a file with `\r\n` did not fit at all.
+- A language server that exits at once (rustup's `rust-analyzer` without its component) no longer holds up the window for 10 s, and is not started again for each file opened.
+- The file tree opens and closes folders without waiting for git each time.
+- The built-in theme is a warm dark palette of lighted's own.
+
 ## 0.9.1
 
 - On a Mac, a dead key's accent shows underlined at the cursor until the letter that takes it is typed (in the palette and the find bar, in their input), and the system's pop-ups (the accent menu of a held key, the emoji picker) open at the cursor.

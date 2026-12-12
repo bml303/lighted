@@ -97,7 +97,8 @@ impl WindowState {
     pub(crate) fn minimap_rect(&self, idx: usize) -> Option<(f32, f32, f32, f32)> {
         let pane = self.panes.of(idx);
         let width = self.minimap_width(pane);
-        if width == 0.0 || self.views[idx].preview_code.is_some() {
+        let view = &self.views[idx];
+        if width == 0.0 || view.preview_code.is_some() || view.picture.is_some() {
             return None;
         }
         let (pane_x, pane_w) = self.pane_rect(pane);

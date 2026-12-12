@@ -65,7 +65,7 @@ impl WindowState {
         self.word_wrap = on;
         let wrap = self.wrap();
         for view in &mut self.views {
-            if view.preview_code.is_some() {
+            if view.preview_code.is_some() || view.hex {
                 continue;
             }
             view.text_buffer.set_wrap(wrap);

@@ -187,7 +187,7 @@ impl Application {
         } else {
             self.refresh_terminal();
         }
-        self.sync_runs();
+        let _ = self.sync_runs();
     }
 
     /// A click on the panel's row of tabs. Returns whether it was on it.
@@ -253,7 +253,7 @@ impl Application {
             return;
         }
         self.refresh_terminal();
-        self.sync_runs();
+        let _ = self.sync_runs();
     }
 
     /// Keep the terminals' screens the size of the panel (the window, the

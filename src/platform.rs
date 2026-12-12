@@ -1,22 +1,87 @@
 //! What differs between the systems lighted runs on: where things are,
-//! and what is asked of the system directly. Linux and macOS for now;
-//! everything else in lighted is the same on both.
+//! and what is asked of the system directly. Linux, macOS and Windows;
+//! everything else in lighted is the same on all of them.
 
 use std::path::PathBuf;
 
+/// The real path of `path`: absolute, with links resolved (what
+/// `std::fs::canonicalize` gives). On Windows without its `\\?\` prefix
+/// where the path is a plain one with a drive letter or a share, since that
+/// prefix is not understood by other programs (git, language servers) and
+/// does not compare equal to the same path without it.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn canonicalize(path: impl AsRef<std::path::Path>) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    return Ok(without_verbatim_prefix(real));
+    #[cfg(not(windows))]
+    return Ok(real);
+}
+
+/// `\\?\C:\a` as `C:\a`, and `\\?\UNC\server\share` as `\\server\share`.
+/// Paths that need the prefix (too long, or with names Windows would
+/// otherwise read differently) keep it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let drive = rest.as_bytes();
+        if !(drive.len() >= 3 && drive[0].is_ascii_alphabetic() && &drive[1..3] == br":\") {
+            return path;
+        }
+        rest.to_string()
+    } else {
+        return path;
+    };
+    // Without the prefix, Windows would cut trailing dots and spaces off
+    // names, and the old limit on a path's length would apply again.
+    let unchanged = plain
+        .split('\\')
+        .all(|name| !name.ends_with(['.', ' ']) || name == "." || name == "..");
+    if plain.len() < 260 && unchanged {
+        PathBuf::from(plain)
+    } else {
+        path
+    }
+}
+
+/// An environment variable's value, unless it is missing or empty.
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The folder the MCP sockets go in (`lighted/` below it): one only the
 /// user can read. `$XDG_RUNTIME_DIR` where it is set; on a Mac otherwise
-/// the user's own temporary folder (`/var/folders/…/T`), which is the
+/// the user's own temporary folder (`/var/folders/â€¦/T`), which is the
 /// same for the app started from the Dock and the bridge started from a
-/// terminal. `None` when there is no such folder for certain.
+/// terminal; on Windows `%LOCALAPPDATA%`, which only the user can open.
+/// `None` when there is no such folder for certain.
 pub(crate) fn runtime_dir() -> Option<PathBuf> {
-    let xdg = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from);
+    let xdg = env_dir("XDG_RUNTIME_DIR");
     #[cfg(target_os = "macos")]
     return xdg.or_else(darwin_user_temp_dir);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return xdg.or_else(|| env_dir("LOCALAPPDATA"));
+    #[cfg(not(any(target_os = "macos", windows)))]
     return xdg;
+}
+
+/// The folder lighted's own config folder (`lighted/`) goes in:
+/// `$XDG_CONFIG_HOME`, else `~/.config` (on a Mac too: the folder is meant
+/// to be edited by hand); on Windows `%APPDATA%`, where Windows programs
+/// keep their settings.
+pub(crate) fn config_home() -> Option<PathBuf> {
+    let xdg = env_dir("XDG_CONFIG_HOME");
+    #[cfg(windows)]
+    return xdg.or_else(|| env_dir("APPDATA"));
+    #[cfg(not(windows))]
+    return xdg.or_else(|| env_dir("HOME").map(|home| home.join(".config")));
 }
 
 /// The system's answer for the user's temporary folder (what `$TMPDIR`
@@ -45,8 +110,15 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
 
 /// Zed's data folders, where its extensions (themes, highlight queries)
 /// are looked for: `$XDG_DATA_HOME/zed` or `~/.local/share/zed` on Linux,
-/// `~/Library/Application Support/Zed` on a Mac.
+/// `~/Library/Application Support/Zed` on a Mac, `%LOCALAPPDATA%\Zed` on
+/// Windows.
 pub(crate) fn zed_data_dirs() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return env_dir("LOCALAPPDATA")
+            .map(|local| local.join("Zed"))
+            .into_iter()
+            .collect();
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
         return home
@@ -73,7 +145,7 @@ pub(crate) fn login_shell() -> Option<String> {
 
 /// The login shell of the user's account, as the system has it (a Mac
 /// keeps its users in Directory Services, not in `/etc/passwd`).
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn login_shell() -> Option<String> {
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found: *mut libc::passwd = std::ptr::null_mut();
@@ -96,6 +168,16 @@ pub(crate) fn login_shell() -> Option<String> {
     let shell = unsafe { std::ffi::CStr::from_ptr(entry.pw_shell) };
     let shell = shell.to_string_lossy().trim().to_string();
     (!shell.is_empty()).then_some(shell)
+}
+
+/// The user's shell on Windows, which has no login shell: PowerShell 7
+/// (`pwsh.exe`) where it is installed, else the Windows PowerShell every
+/// Windows has.
+#[cfg(windows)]
+pub(crate) fn login_shell() -> Option<String> {
+    let pwsh = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pwsh.exe").is_file()));
+    Some(if pwsh { "pwsh.exe" } else { "powershell.exe" }.to_string())
 }
 
 /// The shell field of the `/etc/passwd` line (the text `passwd`) for the
@@ -137,6 +219,102 @@ pub(crate) fn process_name(pid: u32) -> Option<String> {
     let name = String::from_utf8_lossy(&buffer[..length.min(buffer.len())]);
     let name = name.trim_end_matches('\0').trim();
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The name of the program process `pid` runs (its file name, without the
+/// folder and without `.exe`), as the Task Manager shows it.
+#[cfg(windows)]
+pub(crate) fn process_name(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    // SAFETY: a handle we close again; the buffer is as long as said, and
+    // the call says how much of it it filled.
+    let path = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; 1024];
+        let mut length = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &mut length,
+        );
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        String::from_utf16_lossy(&buffer[..length as usize])
+    };
+    program_name(&path)
+}
+
+/// The name of a program from the path of its file: `pwsh` for
+/// `C:\Program Files\PowerShell\7\pwsh.exe`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn program_name(path: &str) -> Option<String> {
+    let file = path.rsplit(['\\', '/']).next()?;
+    let name = match file.len().checked_sub(4) {
+        Some(at) if file[at..].eq_ignore_ascii_case(".exe") => &file[..at],
+        _ => file,
+    };
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Wait until process `pid` has exited (at once if it cannot be asked).
+#[cfg(windows)]
+pub(crate) fn wait_for_exit(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: a handle of our own, closed again.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return;
+        }
+        WaitForSingleObject(process, INFINITE);
+        CloseHandle(process);
+    }
+}
+
+/// The program the shell `shell` (a process id) runs, if it runs one: the
+/// child process of the shell started last. Windows has no foreground
+/// process group to ask, so this stands in for it.
+#[cfg(windows)]
+pub(crate) fn shell_child(shell: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: a snapshot handle we close again; `entry` is ours, with its
+    // size set as the calls require.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut child = None;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            // (The list is in the order the processes were started.)
+            if entry.th32ParentProcessID == shell && entry.th32ProcessID != shell {
+                child = Some(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        child
+    }
 }
 
 /// Take the PATH the user's login shell sets up, when we were not started
@@ -211,9 +389,196 @@ fn path_between_marks(output: &str, mark: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
+/// On Windows, where lighted is a windowed program (no console of its
+/// own): when it was started from a terminal, write to that terminal â€”
+/// `lighted --version`, `--help`, and what goes wrong. Output that goes
+/// elsewhere already (a pipe, as `lighted --mcp` has) is left as it is.
+/// Elsewhere this does nothing.
+pub(crate) fn attach_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let missing = |which| {
+            // SAFETY: `GetStdHandle` only reads the process's handles.
+            let handle = unsafe { GetStdHandle(which) };
+            handle.is_null() || handle as isize == -1
+        };
+        if missing(STD_OUTPUT_HANDLE) && missing(STD_ERROR_HANDLE) {
+            // SAFETY: attaching fails harmlessly when there is no console.
+            unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        }
+    }
+}
+
+/// A command that runs `program` in the background, as lighted runs git
+/// and the language servers.
+///
+/// On Windows, `program` is looked up on the PATH as the command line
+/// would, with the extensions in `PATHEXT`: npm installs servers as
+/// `.cmd` scripts (`typescript-language-server.cmd`), which `Command`
+/// does not find by their bare name. And it gets no console window of its
+/// own, which a program started from a windowed one otherwise does.
+pub(crate) fn command(program: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let extensions = std::env::var("PATHEXT").unwrap_or_default();
+        let found = find_on_path(program, &path, &extensions, |file| file.is_file());
+        let mut command = std::process::Command::new(found.as_deref().unwrap_or(program.as_ref()));
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(program)
+}
+
+/// Where Windows' command line would find `program`: in the folders of
+/// `path` (a PATH), as it is or with one of the `extensions` (a PATHEXT,
+/// such as `.COM;.EXE;.BAT;.CMD`), the first that `exists`. A name with a
+/// folder in it, or with an extension of `extensions`, is not looked up
+/// with another extension; nor is it looked up at all with a folder in it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_on_path(
+    program: &str,
+    path: &std::ffi::OsStr,
+    extensions: &str,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    if program.contains(['/', '\\']) {
+        return None;
+    }
+    let extensions: Vec<&str> = if extensions.trim().is_empty() {
+        vec![".COM", ".EXE", ".BAT", ".CMD"]
+    } else {
+        extensions.split(';').filter(|e| !e.is_empty()).collect()
+    };
+    let has_extension = extensions.iter().any(|ext| {
+        program.len() > ext.len() && program[program.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    });
+    let names: Vec<String> = if has_extension {
+        vec![program.to_string()]
+    } else {
+        extensions
+            .iter()
+            .map(|ext| format!("{program}{}", ext.to_ascii_lowercase()))
+            .collect()
+    };
+    std::env::split_paths(path)
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|file| exists(file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Makes Windows' icon, `assets/windows/lighted.ico`, from lighted's
+    /// SVG icon: run it when the SVG changes (the icon is kept in the
+    /// repository, so a build does not need this):
+    ///
+    ///   cargo test -- --ignored make_the_windows_icon
+    ///
+    /// The sizes are those Explorer, the taskbar and the Start menu ask
+    /// for, at 100% to 200% scaling.
+    #[test]
+    #[ignore]
+    fn make_the_windows_icon() {
+        use image::codecs::ico::{IcoEncoder, IcoFrame};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let svg = std::fs::read(root.join("assets/desktop/io.github.bml303.lighted.svg")).unwrap();
+        let tree = resvg::usvg::Tree::from_data(
+            &svg,
+            &resvg::usvg::Options::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let frames: Vec<IcoFrame> = [16, 20, 24, 32, 40, 48, 64, 96, 256]
+            .into_iter()
+            .map(|size: u32| {
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).unwrap();
+                let scale = size as f32 / tree.size().width();
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::from_scale(scale, scale),
+                    &mut pixmap.as_mut(),
+                );
+                // (tiny-skia's pixels are premultiplied; an icon's are not.)
+                let rgba: Vec<u8> = pixmap
+                    .pixels()
+                    .iter()
+                    .flat_map(|p| {
+                        let c = p.demultiply();
+                        [c.red(), c.green(), c.blue(), c.alpha()]
+                    })
+                    .collect();
+                let mut png = Vec::new();
+                image::RgbaImage::from_raw(size, size, rgba)
+                    .unwrap()
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .unwrap();
+                IcoFrame::with_encoded(png, size, size, image::ExtendedColorType::Rgba8).unwrap()
+            })
+            .collect();
+        let out = root.join("assets/windows");
+        std::fs::create_dir_all(&out).unwrap();
+        let file = std::fs::File::create(out.join("lighted.ico")).unwrap();
+        IcoEncoder::new(file).encode_images(&frames).unwrap();
+    }
+
+    /// A server npm installed (a `.cmd` script) starts, once found.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_script_on_the_path_runs() {
+        let dir = std::env::temp_dir().join(format!("lighted-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lighted-test-server.cmd"),
+            "@echo off\r\necho %1\r\n",
+        )
+        .unwrap();
+        let path = std::env::join_paths([dir.clone()]).unwrap();
+        let found = find_on_path("lighted-test-server", &path, "", |f| f.is_file()).unwrap();
+        let out = std::process::Command::new(found)
+            .arg("--stdio")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "--stdio");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn programs_are_found_as_the_windows_command_line_finds_them() {
+        let path = std::env::join_paths(["/a", "/b"]).unwrap();
+        let there = |files: &'static [&'static str]| {
+            move |file: &std::path::Path| files.iter().any(|f| file == std::path::Path::new(f))
+        };
+        let exts = ".COM;.EXE;.BAT;.CMD";
+        // An npm script, in the second folder.
+        let found = find_on_path("tsserver", &path, exts, there(&["/b/tsserver.cmd"]));
+        assert_eq!(found, Some(PathBuf::from("/b/tsserver.cmd")));
+        // .exe before .cmd, in the same folder; the first folder first.
+        let both = there(&["/a/x.cmd", "/a/x.exe", "/b/x.exe"]);
+        assert_eq!(
+            find_on_path("x", &path, exts, both),
+            Some(PathBuf::from("/a/x.exe"))
+        );
+        // Named with its extension: as it is.
+        let found = find_on_path("x.CMD", &path, exts, there(&["/b/x.CMD"]));
+        assert_eq!(found, Some(PathBuf::from("/b/x.CMD")));
+        // A path is not looked up; nothing found is `None`.
+        assert_eq!(
+            find_on_path("/a/x", &path, exts, there(&["/a/x.exe"])),
+            None
+        );
+        assert_eq!(find_on_path("y", &path, exts, there(&[])), None);
+        // No PATHEXT: the usual ones.
+        let found = find_on_path("z", &path, "", there(&["/a/z.bat"]));
+        assert_eq!(found, Some(PathBuf::from("/a/z.bat")));
+    }
 
     #[test]
     fn finds_the_users_shell_in_passwd() {
@@ -238,8 +603,42 @@ mod tests {
     }
 
     #[test]
+    fn verbatim_prefixes_are_dropped_where_they_are_not_needed() {
+        let plain = |path: &str| without_verbatim_prefix(PathBuf::from(path));
+        assert_eq!(
+            plain(r"\\?\C:\Users\me\a.rs"),
+            PathBuf::from(r"C:\Users\me\a.rs")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\host\share\a"),
+            PathBuf::from(r"\\host\share\a")
+        );
+        assert_eq!(plain(r"C:\a"), PathBuf::from(r"C:\a"));
+        // A name with a trailing dot, or a device path, needs the prefix.
+        assert_eq!(plain(r"\\?\C:\a.\b"), PathBuf::from(r"\\?\C:\a.\b"));
+        let device = r"\\?\GLOBALROOT\Device\HarddiskVolume1";
+        assert_eq!(plain(device), PathBuf::from(device));
+        let long = format!(r"\\?\C:\{}", "x".repeat(300));
+        assert_eq!(plain(&long), PathBuf::from(&long));
+    }
+
+    #[test]
+    fn a_programs_name_is_its_file_without_exe() {
+        let pwsh = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        assert_eq!(program_name(pwsh).as_deref(), Some("pwsh"));
+        assert_eq!(program_name(r"C:\bin\Cargo.EXE").as_deref(), Some("Cargo"));
+        assert_eq!(program_name("/usr/bin/fish").as_deref(), Some("fish"));
+        assert_eq!(program_name(r"C:\bin\"), None);
+    }
+
+    #[test]
     fn this_users_shell_and_process_are_found() {
-        assert!(login_shell().is_some_and(|shell| shell.starts_with('/')));
+        let shell = login_shell().expect("a shell");
+        if cfg!(windows) {
+            assert!(shell.ends_with(".exe"));
+        } else {
+            assert!(shell.starts_with('/'));
+        }
         let name = process_name(std::process::id()).expect("our own name");
         assert!(!name.is_empty());
     }

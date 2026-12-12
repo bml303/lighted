@@ -16,8 +16,8 @@ use crate::view::WindowState;
 use crate::view::bars::Label;
 use crate::view::layout::{MENU_BAR_HEIGHT, MENU_FONT};
 
-/// The width of a window button.
-pub(crate) const BUTTON_WIDTH: f32 = 40.0;
+/// The width of a window button (as wide as the system's, on Windows).
+pub(crate) const BUTTON_WIDTH: f32 = if cfg!(windows) { 46.0 } else { 40.0 };
 
 /// On a Mac, the room the window's own buttons (red, yellow, green) take
 /// at the title bar's left end.

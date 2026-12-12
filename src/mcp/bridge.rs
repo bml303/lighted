@@ -81,7 +81,7 @@ fn write_line(message: &Value) -> bool {
 /// until there is something, or a while; one that cannot be reached is
 /// tried again later, and so is finding one.
 fn listen(cwd: &Path) {
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = crate::platform::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let pause = std::time::Duration::from_secs(10);
     // The window listened to, and the last message seen from it.
     let mut current: Option<(PathBuf, u64)> = None;
@@ -285,7 +285,7 @@ pub(crate) fn call_editor_within(
             socket::NO_RUNTIME_DIR
         ));
     }
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = crate::platform::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let running = instances(&cwd);
     if running.is_empty() {
         return Err(format!(

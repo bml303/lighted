@@ -29,7 +29,11 @@ impl Application {
         // key, once it reached the document, asks for it anew (see
         // `signature_after_key`). Anything else the key does ends it.
         self.signature_asked = false;
+        let held = self.altgr_typed(&key_event);
         self.route_key(key_event);
+        if let (Some(held), Some(state)) = (held, self.window_state.as_mut()) {
+            state.modifiers = held;
+        }
         if !self.signature_asked
             && self
                 .window_state
@@ -112,6 +116,32 @@ impl Application {
         }
     }
 
+    /// On Windows, AltGr arrives as Ctrl+Alt: on many layouts it types
+    /// `@ # | [ ] { } \ €`. A key pressed with both that types a character
+    /// and is not bound in the keymap is typing, so for it the two are let
+    /// go of (and the modifiers held returned, to be put back after it).
+    /// Elsewhere AltGr is a modifier of its own, and this does nothing.
+    fn altgr_typed(&mut self, key_event: &KeyEvent) -> Option<winit::keyboard::ModifiersState> {
+        use winit::keyboard::ModifiersState;
+        if !cfg!(windows) {
+            return None;
+        }
+        let state = self.window_state.as_mut()?;
+        let held = state.modifiers;
+        let mods = Mods::from_state(held);
+        let text = key_event.text.as_deref()?;
+        if !(mods.ctrl && mods.alt) || !is_altgr_text(text) {
+            return None;
+        }
+        let bound =
+            Chord::from_event(key_event, mods).is_some_and(|c| self.keymap.lookup(&c).is_some());
+        if bound {
+            return None;
+        }
+        state.modifiers = held - ModifiersState::CONTROL - ModifiersState::ALT;
+        Some(held)
+    }
+
     fn route_key(&mut self, key_event: KeyEvent) {
         // The unsaved-changes prompt is modal: it sees every key first.
         if self.prompt_key(&key_event) {
@@ -184,6 +214,18 @@ impl Application {
                     return;
                 }
                 _ => {}
+            }
+        }
+
+        // A picture or a PDF: the arrows and Page Up/Down scroll it, and
+        // + - 0 1 zoom it — before the keymap, where they move the cursor.
+        if let Some(state) = self.window_state.as_mut()
+            && !(state.sidebar_open && state.sidebar_focused)
+        {
+            let mods = Mods::from_state(state.modifiers);
+            if !(mods.ctrl || mods.cmd || mods.alt) && state.picture_key(&key_event.logical_key) {
+                state.window.request_redraw();
+                return;
             }
         }
 
@@ -907,6 +949,13 @@ pub(crate) fn select_word(editor: &mut Editor, pos: Cursor) {
     editor.cursor = Cursor::new(pos.line, end);
 }
 
+/// Whether `text`, typed with Ctrl+Alt held, is a character AltGr typed:
+/// something printable. (Ctrl alone gives control characters, and Ctrl+Alt
+/// with a key the layout puts nothing on AltGr gives no text at all.)
+fn is_altgr_text(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_control)
+}
+
 /// Whether a key does something rather than type: Backspace, Enter, an
 /// arrow and the like, but not Space or a modifier.
 fn acts(key_event: &KeyEvent) -> bool {
@@ -924,5 +973,21 @@ fn acts(key_event: &KeyEvent) -> bool {
                 | NamedKey::Fn
         ),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn altgr_types_printable_characters_only() {
+        for typed in ["@", "#", "|", "{", "€", "\\"] {
+            assert!(is_altgr_text(typed), "{typed}");
+        }
+        // Ctrl+A, Ctrl+[ (Escape), and no text at all.
+        assert!(!is_altgr_text("\u{1}"));
+        assert!(!is_altgr_text("\u{1b}"));
+        assert!(!is_altgr_text(""));
     }
 }

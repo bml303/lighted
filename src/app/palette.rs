@@ -68,12 +68,12 @@ impl Application {
         }
         let root = project_root_of(state);
         let mut files = project::load_texts(&root, &project::list_files(&root));
-        let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let canonical_root = crate::platform::canonicalize(&root).unwrap_or_else(|_| root.clone());
         for editor in &self.editors {
             let relative = editor
                 .source
                 .as_deref()
-                .and_then(|source| std::fs::canonicalize(source).ok())
+                .and_then(|source| crate::platform::canonicalize(source).ok())
                 .and_then(|path| Some(path.strip_prefix(&canonical_root).ok()?.to_owned()));
             if let Some(relative) = relative
                 && let Some(file) = files

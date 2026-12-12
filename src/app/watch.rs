@@ -86,11 +86,7 @@ impl FileWatcher {
 
 /// The directory to watch for `file`: its parent, canonical.
 fn watch_dir(file: &Path) -> Option<PathBuf> {
-    std::path::absolute(file)
-        .ok()?
-        .parent()?
-        .canonicalize()
-        .ok()
+    crate::platform::canonicalize(std::path::absolute(file).ok()?.parent()?).ok()
 }
 
 impl Application {
@@ -129,7 +125,7 @@ impl Application {
             tree_dirs
                 .iter()
                 .take(MAX_TREE_WATCHES)
-                .filter_map(|dir| dir.canonicalize().ok()),
+                .filter_map(|dir| crate::platform::canonicalize(dir).ok()),
         );
         files.set_watched(wanted);
         files.wanted_for = (sources, tree_dirs);
@@ -153,7 +149,7 @@ impl Application {
                 .and_then(|source| std::path::absolute(source).ok())
                 .filter(|path| {
                     // Events name the file inside its (canonical) directory.
-                    let canonical = path.canonicalize().ok();
+                    let canonical = crate::platform::canonicalize(path).ok();
                     changed.contains(path) || canonical.is_some_and(|p| changed.contains(&p))
                 });
             if let Some(path) = on_disk {
@@ -196,7 +192,7 @@ impl Application {
         let shown: BTreeSet<PathBuf> = state
             .sidebar_dirs()
             .iter()
-            .filter_map(|dir| dir.canonicalize().ok())
+            .filter_map(|dir| crate::platform::canonicalize(dir).ok())
             .collect();
         if state.sidebar_open
             && changed
@@ -207,16 +203,55 @@ impl Application {
         }
     }
 
+    /// The file of document `idx`, not text, may have changed: if it
+    /// did, show it anew (it cannot have unsaved changes). If it has
+    /// become text, it is shown as text — still read-only, as it was.
+    fn check_binary(&mut self, idx: usize, path: &Path) {
+        let Ok(bytes) = std::fs::read(path) else {
+            return; // (as for text, above)
+        };
+        let editor = &mut self.editors[idx];
+        if editor
+            .binary
+            .as_ref()
+            .is_some_and(|b| b.hash == crate::media::hash_of(&bytes))
+        {
+            return;
+        }
+        let (text, binary) = match crate::media::open(&bytes) {
+            crate::media::Opened::Binary(text, binary) => (text, Some(binary)),
+            crate::media::Opened::Text(encoding, text) => {
+                let (format, held) = crate::editor::TextFormat::read(&text);
+                editor.format = crate::editor::TextFormat { encoding, ..format };
+                (held.into_owned(), None)
+            }
+        };
+        editor.binary = binary;
+        editor.read_only = false;
+        editor.reload(&text);
+        editor.read_only = true;
+        editor.dirty = false;
+        if let Some(state) = self.window_state.as_mut() {
+            state.rebuild_tabs(&self.editors);
+            state.window.request_redraw();
+        }
+    }
+
     /// The file of document `idx` may have changed: compare, then reload
     /// the document or — if it has unsaved changes — say what happened.
     fn check_disk(&mut self, idx: usize, path: &Path) {
+        // A picture, a PDF, bytes as hex: shown anew from the file.
+        if self.editors[idx].binary.is_some() {
+            self.check_binary(idx, path);
+            return;
+        }
         // Unreadable (deleted, or mid-way through being replaced): keep
         // what we have. A replacement shows up as another event.
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(bytes) = std::fs::read(path) else {
             return;
         };
         let editor = &mut self.editors[idx];
-        if !editor.disk_changed(&text) {
+        if !editor.disk_changed(&bytes) {
             return;
         }
         let name = editor.title();
@@ -226,7 +261,14 @@ impl Application {
             ));
             return;
         }
-        if !editor.reload(&text) {
+        // (Its line breaks or encoding may have changed too: saving writes
+        // them as they now are. Bytes that are not text any more are left
+        // for when the tab is opened anew.)
+        let Some((format, held)) = crate::editor::TextFormat::decode(&bytes) else {
+            return;
+        };
+        editor.format = format;
+        if !editor.reload(&held) {
             return;
         }
         if let Some(state) = self.window_state.as_mut() {
@@ -266,7 +308,7 @@ mod tests {
     fn writes_in_a_watched_directory_are_reported_until_unwatched() {
         let dir = std::env::temp_dir().join(format!("lighted-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::platform::canonicalize(dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "one").unwrap();
 

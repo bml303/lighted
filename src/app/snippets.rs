@@ -123,7 +123,7 @@ impl Application {
         let Some(path) = snippets_path() else {
             return false;
         };
-        let canonical = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        let canonical = |p: &std::path::Path| crate::platform::canonicalize(p).ok();
         let source = std::path::Path::new(source);
         source == path || (canonical(source).is_some() && canonical(source) == canonical(&path))
     }

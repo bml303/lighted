@@ -42,6 +42,8 @@ impl WindowState {
     }
 
     pub(crate) fn render(&mut self, editors: &[Editor]) {
+        // Pictures first: the status bar says how far they are zoomed.
+        let pictures = self.layout_pictures(editors);
         let editor = &editors[self.active_doc()];
         // Keep the status bar in sync with the cursor + diagnostics.
         self.update_status(editor);
@@ -165,15 +167,18 @@ impl WindowState {
                 });
             }
             // Line numbers: left of the document, aligned row-for-row.
-            areas.push(TextArea {
-                buffer: &view.line_number_buffer,
-                left: text_left - view.line_number_width,
-                top: oy + view.line_number_top,
-                scale: 1.0,
-                bounds: doc_bounds,
-                default_color: fg,
-                custom_glyphs: &[],
-            });
+            // (Not for a picture.)
+            if view.picture.is_none() {
+                areas.push(TextArea {
+                    buffer: &view.line_number_buffer,
+                    left: text_left - view.line_number_width,
+                    top: oy + view.line_number_top,
+                    scale: 1.0,
+                    bounds: doc_bounds,
+                    default_color: fg,
+                    custom_glyphs: &[],
+                });
+            }
         }
 
         // Menu bar titles (one text area each, positioned by `menu_hit_rects`).
@@ -585,6 +590,11 @@ impl WindowState {
             }
         }
 
+        // PDF pages not drawn yet: blank paper.
+        for &(x, y, w, h) in &pictures.blanks {
+            push_rect(&mut vertices, x, y, w, h, [1.0, 1.0, 1.0, 1.0]);
+        }
+
         // Code blocks of a Markdown preview: a tinted background.
         for &(_, v) in &shown {
             for (rx, ry, rw, rh) in self.preview_code_rects(v) {
@@ -841,7 +851,9 @@ impl WindowState {
         // (Nor under the lines stuck at the top.)
         let below = origin_y + self.sticky_height(self.active);
         let in_view = in_view && cursor_rect.1 >= below;
-        if self.views[self.active].preview_code.is_none() && in_view && typing_here {
+        let typable = self.views[self.active].preview_code.is_none()
+            && self.views[self.active].picture.is_none();
+        if typable && in_view && typing_here {
             let (x, y, w, h) = cursor_rect;
             push_rect(&mut vertices, x, y, w, h, rgba(self.theme.foreground));
         }
@@ -931,8 +943,10 @@ impl WindowState {
         }
 
         // Without the system's title bar there is no frame either: a thin
-        // border sets the window off from what is behind it.
-        if self.title_bar.is_some() && !self.window.is_maximized() && !cfg!(target_os = "macos") {
+        // border sets the window off from what is behind it. (A Mac keeps
+        // its frame; Windows draws a shadow and a border.)
+        let framed = cfg!(any(target_os = "macos", windows));
+        if self.title_bar.is_some() && !self.window.is_maximized() && !framed {
             let h = self.height();
             push_rect(&mut vertices, 0.0, 0.0, w, 1.0, separator);
             push_rect(&mut vertices, 0.0, h - 1.0, w, 1.0, separator);
@@ -1040,6 +1054,7 @@ impl WindowState {
             false
         };
 
+        self.prepare_pictures(&pictures);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1079,6 +1094,10 @@ impl WindowState {
 
             // 1) Chrome, selections, gutter, diagnostics (behind the text).
             pass.draw(0..behind_text as u32, 0..1);
+
+            // 1b) Pictures and PDF pages, in their panes. (Their pipeline
+            //     replaces the rectangles'; text binds its own.)
+            self.draw_pictures(&mut pass, &pictures);
 
             // 2) The text: document + chrome labels + status message.
             self.text_renderer
@@ -1260,12 +1279,17 @@ impl WindowState {
                 self.review_status.clone()
             })
             .or_else(|| self.question_status.clone())
+            // A picture, a PDF or a hex dump says what it is.
+            .or_else(|| self.picture_status(editor))
             .unwrap_or_else(|| {
                 editor
                     .diagnostics
                     .iter()
                     .find(|d| d.start_line <= self.cursor_line && self.cursor_line <= d.end_line)
                     .map(|d| d.message.lines().next().unwrap_or("").to_string())
+                    // Else, a file that is not UTF-8 with `\n` line breaks
+                    // says what it is: saving writes it so.
+                    .or_else(|| editor.format.describe())
                     .unwrap_or_default()
             });
         // As much as fits before the branch name, or the terminal's

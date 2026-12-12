@@ -165,7 +165,7 @@ impl Application {
             return true;
         };
         let root = project_root_of(state);
-        let root = root.canonicalize().unwrap_or(root);
+        let root = crate::platform::canonicalize(&root).unwrap_or(root);
         match pending.uri {
             // A file's symbols: open the list — if that file is still
             // the one in front.
@@ -253,7 +253,11 @@ mod tests {
         assert_eq!(labels, ["function  parse", "field     zoom  — Settings"]);
         assert_eq!((listed[0].line, listed[0].start, listed[0].end), (3, 4, 9));
         let listed = rows(symbols, root, true);
-        let labels: Vec<&str> = listed.iter().map(|row| row.label.as_str()).collect();
+        // (Paths are shown the system's way: `src\a.rs` on Windows.)
+        let labels: Vec<String> = listed
+            .iter()
+            .map(|row| row.label.replace(std::path::MAIN_SEPARATOR, "/"))
+            .collect();
         assert_eq!(
             labels,
             [

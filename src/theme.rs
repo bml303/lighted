@@ -18,7 +18,8 @@
 //!      `LIGHTED_THEME=zedokai`).
 //!   2. The first theme found (lighted's folder first, each folder sorted,
 //!      so deterministic).
-//!   3. A built-in default palette (the classic dark One-ish scheme).
+//!   3. A built-in default palette (lighted's own warm dark one; see
+//!      `Theme::default`).
 //!
 //! What we extract from a Zed theme:
 //!   - `editor.background` / `editor.foreground`
@@ -96,41 +97,55 @@ impl Theme {
 
     /// The built-in fallback palette, used when no Zed theme is found.
     pub fn default() -> Theme {
+        // lighted's own palette: a warm, slightly plum-tinted dark, with
+        // saturated pink keywords, yellow strings, green functions, cyan
+        // types and purple numbers. In the spirit of the Monokai family,
+        // but its values are lighted's own (none is taken from another
+        // theme). Every color is easy to read on the background; comments
+        // are quieter on purpose.
+        const PINK: Rgb = (0xEE, 0x6F, 0x9C);
+        const YELLOW: Rgb = (0xEB, 0xC7, 0x6F);
+        const GREEN: Rgb = (0x9B, 0xD2, 0x7B);
+        const CYAN: Rgb = (0x6D, 0xCF, 0xDB);
+        const PURPLE: Rgb = (0xB3, 0x9A, 0xEB);
+        const ORANGE: Rgb = (0xF2, 0x95, 0x5E);
+        const RED: Rgb = (0xF2, 0x5F, 0x7A);
+        const TEXT: Rgb = (0xED, 0xE8, 0xE3);
+        const COMMENT: Rgb = (0x7A, 0x74, 0x7E);
+        const MUTED: Rgb = (0xA2, 0x9D, 0xA5);
         let mut syntax = HashMap::new();
-        // The classic dark palette lighted started with (Phase 3a), plus a
-        // few extra scopes so query captures have something to land on.
-        syntax.insert("keyword".into(), (0xFF, 0x7B, 0xCD)); // pink
-        syntax.insert("string".into(), (0x98, 0xC3, 0x79)); // green
-        syntax.insert("comment".into(), (0x5C, 0x63, 0x70)); // gray
-        syntax.insert("number".into(), (0xD1, 0x9A, 0x66)); // orange
-        syntax.insert("type".into(), (0x61, 0xAF, 0xEF)); // blue
-        syntax.insert("function".into(), (0xE5, 0xC0, 0x7B)); // yellow
-        syntax.insert("constant".into(), (0xD1, 0x9A, 0x66)); // orange
-        syntax.insert("property".into(), (0xE0, 0x6C, 0x75)); // red-ish
-        syntax.insert("operator".into(), (0x56, 0xB6, 0xC2)); // cyan
-        syntax.insert("punctuation".into(), (0xAB, 0xB2, 0xAB)); // soft gray
-        syntax.insert("attribute".into(), (0xC6, 0x78, 0xDD)); // purple
-        syntax.insert("variable".into(), (0xE0, 0x6C, 0x75)); // red-ish
+        syntax.insert("keyword".into(), PINK);
+        syntax.insert("operator".into(), PINK);
+        syntax.insert("string".into(), YELLOW);
+        syntax.insert("comment".into(), COMMENT);
+        syntax.insert("number".into(), PURPLE);
+        syntax.insert("constant".into(), PURPLE);
+        syntax.insert("boolean".into(), PURPLE);
+        syntax.insert("type".into(), CYAN);
+        syntax.insert("constructor".into(), CYAN);
+        syntax.insert("attribute".into(), CYAN);
+        syntax.insert("function".into(), GREEN);
+        syntax.insert("property".into(), TEXT);
+        syntax.insert("variable".into(), TEXT);
+        syntax.insert("punctuation".into(), MUTED);
         // Scopes that markup and data languages use.
-        syntax.insert("tag".into(), (0xE0, 0x6C, 0x75)); // red-ish
-        syntax.insert("constructor".into(), (0x61, 0xAF, 0xEF)); // blue
-        syntax.insert("boolean".into(), (0xD1, 0x9A, 0x66)); // orange
-        syntax.insert("label".into(), (0xC6, 0x78, 0xDD)); // purple
-        syntax.insert("title".into(), (0x61, 0xAF, 0xEF)); // blue
-        syntax.insert("link_uri".into(), (0x56, 0xB6, 0xC2)); // cyan
-        syntax.insert("link_text".into(), (0x98, 0xC3, 0x79)); // green
+        syntax.insert("tag".into(), PINK);
+        syntax.insert("label".into(), ORANGE);
+        syntax.insert("title".into(), YELLOW);
+        syntax.insert("link_uri".into(), CYAN);
+        syntax.insert("link_text".into(), GREEN);
         Theme {
             name: "lighted-default".to_string(),
-            background: (0x1C, 0x1C, 0x21),
-            foreground: (0xD4, 0xD4, 0xD4),
+            background: (0x22, 0x1F, 0x26),
+            foreground: TEXT,
             syntax,
-            error: (0xF4, 0x47, 0x47),
-            warning: (0xE5, 0xC0, 0x7B),
-            info: (0x61, 0xAF, 0xEF),
-            hint: (0x8A, 0x8A, 0x8A),
-            modified: (0xE5, 0xC0, 0x7B),
-            created: (0x98, 0xC3, 0x79),
-            deleted: (0xF4, 0x47, 0x47),
+            error: RED,
+            warning: ORANGE,
+            info: CYAN,
+            hint: (0x8D, 0x88, 0x90),
+            modified: ORANGE,
+            created: GREEN,
+            deleted: RED,
             indent_guide: None,
             indent_guide_active: None,
         }
@@ -454,13 +469,53 @@ mod tests {
         assert_eq!(theme.name, "Ayu Light");
     }
 
+    /// Every color of the built-in palette is easy to read on its
+    /// background (WCAG's contrast ratio, 4.5:1 for text), comments a
+    /// little less (3:1), as they are meant to be quieter.
+    #[test]
+    fn the_built_in_colors_are_easy_to_read() {
+        fn luminance((r, g, b): Rgb) -> f64 {
+            let linear = |c: u8| {
+                let c = f64::from(c) / 255.0;
+                if c <= 0.039_28 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        let contrast = |a: Rgb, b: Rgb| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let theme = Theme::default();
+        let bg = theme.background;
+        let mut colors: Vec<(&str, Rgb)> = theme
+            .syntax
+            .iter()
+            .map(|(scope, color)| (scope.as_str(), *color))
+            .collect();
+        colors.extend([
+            ("foreground", theme.foreground),
+            ("error", theme.error),
+            ("warning", theme.warning),
+            ("info", theme.info),
+        ]);
+        for (name, color) in colors {
+            let least = if name == "comment" { 3.0 } else { 4.5 };
+            let ratio = contrast(color, bg);
+            assert!(ratio >= least, "{name}: {ratio:.2}");
+        }
+    }
+
     #[test]
     fn malformed_json_falls_back_to_defaults() {
         let json = serde_json::json!({ "not": "a zed theme" });
         let theme = Theme::from_zed_json("weird", &json);
         assert_eq!(theme.name, "weird");
-        // Defaults survive: foreground is still the built-in light gray.
-        assert_eq!(theme.foreground, (0xD4, 0xD4, 0xD4));
+        // Defaults survive: the foreground is still the built-in one.
+        assert_eq!(theme.foreground, Theme::default().foreground);
         assert!(theme.syntax.contains_key("keyword"));
     }
 

@@ -20,7 +20,7 @@
 //! - `Drop` kills the server, so closing lighted never leaves a zombie.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
@@ -101,7 +101,7 @@ impl LspClient {
     where
         F: Fn() + Send + 'static,
     {
-        let mut child = Command::new(program)
+        let mut child = crate::platform::command(program)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -525,11 +525,36 @@ impl LspClient {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
 
         // Skip notifications until the response with our id arrives.
-        // (recv with a timeout guard so a confused server can't hang us.)
+        // (recv with a timeout guard so a confused server can't hang us,
+        // and in short steps, so that a server that has exited — rustup's
+        // `rust-analyzer` without the component, say — is given up on at
+        // once rather than after the whole wait.)
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut exited_at: Option<Instant> = None;
         loop {
-            let msg = match self.rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            let msg = match self.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(m) => m,
-                Err(_) => return Err("server did not answer initialize".into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("the server closed its output".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    // (What it wrote before exiting may still be on its way.)
+                    match exited_at {
+                        Some(at) if now >= at + Duration::from_millis(200) => {
+                            return Err("the server exited".into());
+                        }
+                        None if matches!(self.child.try_wait(), Ok(Some(_))) => {
+                            exited_at = Some(now);
+                        }
+                        _ => {}
+                    }
+                    if now >= deadline {
+                        return Err("server did not answer initialize".into());
+                    }
+                    continue;
+                }
             };
             if msg.get("id").and_then(Value::as_i64) == Some(id) {
                 return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
@@ -984,7 +1009,7 @@ pub fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
             }
         }
     }
-    Some(std::path::PathBuf::from(String::from_utf8(bytes).ok()?))
+    Some(path_of(String::from_utf8(bytes).ok()?, cfg!(windows)))
 }
 
 /// The entries in the result of a `textDocument/completion` request: either
@@ -1118,20 +1143,61 @@ pub fn parse_diagnostics(params: &Value) -> Vec<Diagnostic> {
 /// resolved when the file exists, so the same file always gets the same
 /// URI; bytes that may not appear in a URI path are percent-encoded.
 pub fn path_to_uri(path: &std::path::Path) -> String {
-    let absolute = path
-        .canonicalize()
+    let absolute = crate::platform::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf());
+    uri_of(&absolute.to_string_lossy(), cfg!(windows))
+}
+
+/// The `file://` URI of the absolute path `path`. `windows`: it is a
+/// Windows path, `C:\a` (`file:///C:/a`) or `\\server\share`
+/// (`file://server/share`).
+fn uri_of(path: &str, windows: bool) -> String {
+    let path = if windows {
+        let slashed = path.replace('\\', "/");
+        match slashed.strip_prefix("//") {
+            // A share: the server is the URI's host.
+            Some(share) => share.to_string(),
+            None => format!("/{slashed}"),
+        }
+    } else {
+        path.to_string()
+    };
     let mut uri = String::from("file://");
-    for &byte in absolute.to_string_lossy().as_bytes() {
+    for &byte in path.as_bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
                 uri.push(byte as char);
             }
+            b':' if windows => uri.push(':'),
             _ => uri.push_str(&format!("%{byte:02X}")),
         }
     }
     uri
+}
+
+/// The path a `file://` URI's decoded rest (what follows `file://`) names.
+/// `windows`: as a Windows path, with the drive letter in capitals (as
+/// lighted's own paths have it: servers often send `c:`).
+fn path_of(rest: String, windows: bool) -> std::path::PathBuf {
+    if !windows {
+        return std::path::PathBuf::from(rest);
+    }
+    // (`file://localhost/C:/a` is `file:///C:/a`.)
+    let rest = match rest.strip_prefix("localhost/") {
+        Some(local) => format!("/{local}"),
+        None => rest,
+    };
+    let bytes = rest.as_bytes();
+    let path = if bytes.len() >= 3 && bytes[0] == b'/' && bytes[2] == b':' {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        format!("{drive}{}", &rest[2..])
+    } else if rest.starts_with('/') {
+        rest
+    } else {
+        format!("//{rest}")
+    };
+    std::path::PathBuf::from(path.replace('/', "\\"))
 }
 
 #[cfg(test)]
@@ -1460,7 +1526,7 @@ mod tests {
         eprintln!("{places:?}");
         assert_eq!(
             uri_to_path(&places[0].uri),
-            file.canonicalize().ok().or(Some(file))
+            crate::platform::canonicalize(&file).ok().or(Some(file))
         );
         assert_eq!((places[0].line, places[0].character), (1, 3));
 
@@ -1809,7 +1875,9 @@ mod tests {
     fn a_uri_names_the_path_it_was_made_from() {
         let path = std::path::Path::new("/tmp/with space/gr\u{f6}\u{df}e #1.rs");
         let uri = path_to_uri(path);
-        assert_eq!(uri_to_path(&uri).as_deref(), Some(path));
+        // (On Windows the path is on the current drive.)
+        let path = std::path::absolute(path).unwrap();
+        assert_eq!(uri_to_path(&uri), Some(path));
         assert_eq!(
             uri_to_path("file:///a/b%2Bc.rs").as_deref(),
             Some(std::path::Path::new("/a/b+c.rs"))
@@ -1826,14 +1894,59 @@ mod tests {
     fn uris_are_absolute_and_encoded() {
         // A relative path (how `lighted src/main.rs` opens a file) must
         // still give a full URI, or the server ignores the document.
-        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let cwd = crate::platform::canonicalize(std::env::current_dir().unwrap()).unwrap();
         assert_eq!(
             path_to_uri(std::path::Path::new("src/main.rs")),
-            format!("file://{}/src/main.rs", cwd.display())
+            format!("{}/src/main.rs", path_to_uri(&cwd))
+        );
+        assert!(path_to_uri(&cwd).starts_with("file:///"));
+        assert_eq!(
+            uri_of("/no such dir/a b#c.rs", false),
+            "file:///no%20such%20dir/a%20b%23c.rs"
+        );
+    }
+
+    #[test]
+    fn windows_paths_have_uris_of_their_own() {
+        use std::path::PathBuf;
+        assert_eq!(
+            uri_of(r"C:\Users\me\a b.rs", true),
+            "file:///C:/Users/me/a%20b.rs"
         );
         assert_eq!(
-            path_to_uri(std::path::Path::new("/no such dir/a b#c.rs")),
-            "file:///no%20such%20dir/a%20b%23c.rs"
+            uri_of(r"\\server\share\a.rs", true),
+            "file://server/share/a.rs"
+        );
+        let path = |rest: &str| path_of(rest.to_string(), true);
+        assert_eq!(
+            path("/C:/Users/me/a b.rs"),
+            PathBuf::from(r"C:\Users\me\a b.rs")
+        );
+        // Servers often write the drive in lowercase.
+        assert_eq!(path("/c:/a.rs"), PathBuf::from(r"C:\a.rs"));
+        assert_eq!(
+            path("server/share/a.rs"),
+            PathBuf::from(r"\\server\share\a.rs")
+        );
+        assert_eq!(path("localhost/C:/a.rs"), PathBuf::from(r"C:\a.rs"));
+    }
+
+    /// A server that starts and exits at once (rustup's `rust-analyzer`
+    /// without the component) is given up on at once, not after the
+    /// whole wait for its answer, which holds up the window.
+    #[test]
+    fn a_server_that_exits_is_not_waited_for() {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/c", "exit 1"])
+        } else {
+            ("sh", &["-c", "exit 1"])
+        };
+        let started = std::time::Instant::now();
+        assert!(LspClient::spawn(program, args, "file:///", || {}).is_none());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
         );
     }
 

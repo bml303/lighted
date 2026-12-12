@@ -1,6 +1,7 @@
 # A tag `vX.Y.Z` makes a release: the binary for each Linux architecture,
-# packed with its launcher, icon and licences, and lighted.app for Apple
-# Silicon Macs, with checksums and the notes from CHANGELOG.md. A pull request that changes this file or the scripts it
+# packed with its launcher, icon and licences, lighted.app for Apple
+# Silicon Macs, and an MSI and a zip for Windows (x64 and ARM64), with
+# checksums and the notes from CHANGELOG.md. A pull request that changes this file or the scripts it
 # runs only builds the archives, to try them.
 name: Release
 
@@ -11,6 +12,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/**
+      - assets/windows/**
 
 permissions:
   contents: read
@@ -140,10 +142,69 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The MSI and the zip, for x64 and ARM64, each built on its own
+  # machine (see scripts/package-windows.ps1). Not signed yet: Windows
+  # warns before running them (SmartScreen).
+  build-windows:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            Write-Output "::error::tag $env:GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          }
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: WiX
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Pack
+        run: |
+          scripts/package-windows.ps1 -Out dist
+          # It runs and knows its version: from the zip, and installed
+          # from the MSI (for this user, without a window).
+          Expand-Archive (Get-Item dist/*.zip) -DestinationPath "$env:RUNNER_TEMP/zip"
+          $zipped = (Get-ChildItem "$env:RUNNER_TEMP/zip" -Recurse -Filter lighted.exe).FullName
+          $out = cmd /c "`"$zipped`" --version"
+          Write-Output $out
+          if ($out -notmatch '^lighted ') { exit 1 }
+          $msi = (Get-Item dist/*.msi).FullName
+          $install = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP/install.log`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP/install.log" -Tail 40; exit 1 }
+          $out = cmd /c "`"$env:LOCALAPPDATA\Programs\lighted\lighted.exe`" --version"
+          Write-Output $out
+          if ($out -notmatch '^lighted ') { exit 1 }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lighted-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: release
     if: github.ref_type == 'tag'
-    needs: [build, build-macos]
+    needs: [build, build-macos, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -108,12 +108,13 @@ impl Application {
 
     /// The open document that is the file `path`, if there is one.
     pub(super) fn editor_of(&self, path: &Path) -> Option<usize> {
-        let canonical = std::fs::canonicalize(path).ok();
+        let canonical = crate::platform::canonicalize(path).ok();
         self.editors.iter().position(|editor| {
             editor.source.as_deref().is_some_and(|source| {
                 let source = Path::new(source);
                 source == path
-                    || (canonical.is_some() && std::fs::canonicalize(source).ok() == canonical)
+                    || (canonical.is_some()
+                        && crate::platform::canonicalize(source).ok() == canonical)
             })
         })
     }
@@ -147,7 +148,7 @@ impl Application {
         let Some(root) = self.window_state.as_ref().map(project_root_of) else {
             return true;
         };
-        let root = root.canonicalize().unwrap_or(root);
+        let root = crate::platform::canonicalize(&root).unwrap_or(root);
         // The lines the places are on: of open documents as they are in
         // their tabs, of other files as they are on disk.
         let mut texts: Vec<(PathBuf, Vec<String>)> = Vec::new();

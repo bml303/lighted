@@ -98,6 +98,9 @@ pub(crate) struct Application {
     /// those, but for a document opened later, and for all of them when
     /// the window comes back to the front (it may be installed now).
     lsp_unavailable: HashMap<&'static str, HashSet<u64>>,
+    /// When each of those last failed to start: for a while after that it
+    /// is not tried again for documents opened (see `LSP_RETRY_AFTER`).
+    lsp_failed_at: HashMap<&'static str, std::time::Instant>,
     /// The document the status bar last said the language server of is
     /// missing (`Editor::id`): said again when another becomes active.
     lsp_hint_doc: Option<u64>,
@@ -229,6 +232,10 @@ pub(crate) struct Application {
     /// The window's size before it was maximized, as far as known: what
     /// the session had.
     session_window: Option<(u32, u32)>,
+    /// Whether the window has been shown: on Windows it is made hidden
+    /// and shown after its first frame (see `resumed`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    window_shown: bool,
     /// The documents without a file that an earlier session holds and
     /// this run did not open (see `save_session`), once looked up.
     session_carried: Option<Vec<session::Tab>>,
@@ -293,6 +300,7 @@ impl Application {
             window_state: None,
             lsp_clients: HashMap::new(),
             lsp_unavailable: HashMap::new(),
+            lsp_failed_at: HashMap::new(),
             lsp_hint_doc: None,
             lsp_open: HashMap::new(),
             lsp_server: None,
@@ -349,6 +357,7 @@ impl Application {
             session_saved_at: std::time::Instant::now(),
             session_written: String::new(),
             session_window: None,
+            window_shown: false,
             session_carried: None,
             restore_session,
             initial_root,
@@ -374,6 +383,27 @@ impl Application {
 pub(crate) const APP_ID: &str = "io.github.bml303.lighted";
 
 impl Application {
+    /// Draw a frame. At the window's size as it is, should a resize have
+    /// come before there was anything to resize (a window that opens
+    /// maximized, on Windows): drawn at the old size, the frame would
+    /// only fill part of it. On Windows, the first frame also shows the
+    /// window (see `resumed`).
+    fn draw(&mut self) {
+        let Some(state) = self.window_state.as_mut() else {
+            return;
+        };
+        let size = state.window.inner_size();
+        if (size.width, size.height) != (state.surface_config.width, state.surface_config.height) {
+            resize_surface(state, size);
+        }
+        state.render(&self.editors);
+        #[cfg(windows)]
+        if !self.window_shown {
+            self.window_shown = true;
+            state.window.set_visible(true);
+        }
+    }
+
     /// What the command line asked to have open: `first` is the document
     /// the app was made with, `more` come after it.
     pub(crate) fn open_at_start(
@@ -425,6 +455,11 @@ impl winit::application::ApplicationHandler for Application {
         let attributes = Window::default_attributes()
             .with_inner_size(LogicalSize::new(width as f64, height as f64))
             .with_maximized(maximized)
+            // On Windows, hidden until its first frame is drawn: shown
+            // at once, it is black (white where it was before it was
+            // maximized) until then, which on a first start, while the
+            // system looks the program over, is long enough to see.
+            .with_visible(!cfg!(windows))
             // Below this the chrome (menu, tabs, sidebar, status bar) leaves
             // no usable document area.
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
@@ -443,6 +478,21 @@ impl winit::application::ApplicationHandler for Application {
                 .with_titlebar_transparent(true)
                 .with_fullsize_content_view(true)
                 .with_title_hidden(custom_title_bar)
+        };
+        // On Windows a window without the system's title bar keeps the
+        // system's shadow and rounded corners (which frame it, as the
+        // drawn border does elsewhere).
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::IconExtWindows;
+            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            // The icon in lighted.exe (see build.rs), for the taskbar and
+            // Alt+Tab, which ask the window.
+            let icon = winit::window::Icon::from_resource(1, None).ok();
+            attributes
+                .with_undecorated_shadow(custom_title_bar)
+                .with_corner_preference(CornerPreference::Round)
+                .with_window_icon(icon)
         };
         // (So that the desktop knows whose window this is: its launcher
         // and its icon go by this name.)
@@ -474,6 +524,12 @@ impl winit::application::ApplicationHandler for Application {
         if custom_title_bar {
             state.use_title_bar();
             state.set_title_bar_text(&title);
+        }
+        // The thread drawing a PDF's pages wakes the loop when one is done.
+        if let Some(proxy) = self.lsp_wakeup.clone() {
+            state.pictures.wake = Some(std::sync::Arc::new(move || {
+                let _ = proxy.send_event(());
+            }));
         }
         state.follow_theme();
         // On a Mac, accents typed with a dead key (^ then e is ê) are put
@@ -526,12 +582,23 @@ impl winit::application::ApplicationHandler for Application {
 
         // Open the LSP for the initial document (if it's a supported file).
         self.ensure_lsp();
+        // On Windows the window is shown with its first frame (see the
+        // attributes above): drawn here, since a hidden window is never
+        // asked to draw.
+        #[cfg(windows)]
+        self.draw();
     }
 
     /// Custom event: sent by the LSP reader thread when server messages
     /// arrive, by a file dialog's thread when it closes, and by the MCP
     /// socket when a request comes in. Drain them all.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        // PDF pages drawn by their thread.
+        if let Some(state) = self.window_state.as_mut()
+            && state.drain_pictures()
+        {
+            state.window.request_redraw();
+        }
         self.drain_dialogs();
         self.drain_lsp();
         self.drain_watcher();
@@ -570,6 +637,9 @@ impl winit::application::ApplicationHandler for Application {
         // for a decision may have waited long enough.
         let next_answer = self.sync_proposals();
         self.sync_questions();
+        // An agent's command may have finished (output stopped after its
+        // end marker: see `Terminal::run_settles_at`).
+        let next_run = self.sync_runs();
         // Another document may be active, whose server is missing.
         self.hint_missing_server();
         let review = self
@@ -585,7 +655,7 @@ impl winit::application::ApplicationHandler for Application {
         }
         // The mouse may have rested on a symbol for long enough.
         let next_listener = self.sync_channel();
-        let wake = [next_answer, next_listener]
+        let wake = [next_answer, next_listener, next_run]
             .into_iter()
             .flatten()
             .fold(next_save, std::time::Instant::min);
@@ -607,7 +677,10 @@ impl winit::application::ApplicationHandler for Application {
             // An accent and its letter, or what an input method composed.
             // Back in front, perhaps after installing a language server:
             // the missing ones are tried again.
-            WindowEvent::Focused(true) => self.lsp_unavailable.clear(),
+            WindowEvent::Focused(true) => {
+                self.lsp_unavailable.clear();
+                self.lsp_failed_at.clear();
+            }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.ime_commit(&text),
             // An accent waiting for its letter (empty: no longer).
             WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {
@@ -859,8 +932,14 @@ impl winit::application::ApplicationHandler for Application {
                             .last_mouse
                             .and_then(|(x, y)| state.pane_at(x, y))
                             .map_or(state.active, |p| state.panes.list[p].current);
-                        state.scroll_view_by(view, d_lines);
-                        state.scroll_view_sideways(view, sideways);
+                        if state.views[view].picture.is_some() {
+                            // A picture scrolls, or with Ctrl (Cmd) zooms.
+                            let zoom = state.modifiers.control_key() || state.modifiers.super_key();
+                            state.picture_wheel(view, d_lines, sideways, zoom);
+                        } else {
+                            state.scroll_view_by(view, d_lines);
+                            state.scroll_view_sideways(view, sideways);
+                        }
                     }
                     state.window.request_redraw();
                 }
@@ -883,31 +962,33 @@ impl winit::application::ApplicationHandler for Application {
                 let Some(state) = self.window_state.as_mut() else {
                     return;
                 };
-                if size.width == 0 || size.height == 0 {
-                    return;
-                }
-                state.surface_config.width = size.width;
-                state.surface_config.height = size.height;
-                state
-                    .surface
-                    .configure(&state.device, &state.surface_config);
-
-                // Re-flow the text for the new physical size.
-                state.reflow_text();
-                // The file tree shows more or fewer rows now.
-                state.sidebar_scroll_by(0);
-                state.reshape_sidebar();
-
-                state.window.request_redraw();
-            }
-
-            WindowEvent::RedrawRequested => {
-                if let Some(state) = self.window_state.as_mut() {
-                    state.render(&self.editors);
+                if resize_surface(state, size) {
+                    state.window.request_redraw();
                 }
             }
+
+            WindowEvent::RedrawRequested => self.draw(),
 
             _ => {}
         }
     }
+}
+
+/// Make the window's surface `size` (physical pixels), and lay out what
+/// depends on it anew. `false`: no size (a minimized window), nothing done.
+fn resize_surface(state: &mut WindowState, size: winit::dpi::PhysicalSize<u32>) -> bool {
+    if size.width == 0 || size.height == 0 {
+        return false;
+    }
+    state.surface_config.width = size.width;
+    state.surface_config.height = size.height;
+    state
+        .surface
+        .configure(&state.device, &state.surface_config);
+    // Re-flow the text for the new physical size.
+    state.reflow_text();
+    // The file tree shows more or fewer rows now.
+    state.sidebar_scroll_by(0);
+    state.reshape_sidebar();
+    true
 }

@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -15,12 +15,17 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 bytemuck = { version = "1.25.2", features = ["derive"] }
 # The released 0.12.0 is built for wgpu 30; this is the commit that moved
 # it to wgpu 31. Back to a version number with the next release.
+# PDF pages to pixels, in pure Rust.
+hayro = "0.10"
+# Pictures: only the formats shown, no encoders beyond PNG's.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 glyphon = { git = "https://github.com/grovesNL/glyphon.git", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
 libc = "0.2.191"
 notify = "9.0.0"
 pollster = "1.0.3"
 portable-pty = "0.9.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 rfd = "0.18.0"
 serde_json = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
@@ -52,3 +57,18 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22.2", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# AF_UNIX sockets (Windows 10 1803 and later), for the MCP bridge: std
+# has them only behind an unstable feature.
+uds_windows = "1.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
+
+# The icon, and the version shown in Explorer, in lighted.exe (see build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

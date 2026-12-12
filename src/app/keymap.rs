@@ -12,7 +12,7 @@ const KEYMAP_TEMPLATE: &str = "{\n}\n";
 
 /// The keymap file's location: `$LIGHTED_KEYMAP` if set, otherwise
 /// `lighted/keymap.json` in the user's config directory
-/// (`$XDG_CONFIG_HOME`, falling back to `~/.config`).
+/// (see `config_dir`).
 pub(crate) fn keymap_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("LIGHTED_KEYMAP").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
@@ -21,13 +21,9 @@ pub(crate) fn keymap_path() -> Option<PathBuf> {
 }
 
 /// The app's folder in the user's config directory (`$XDG_CONFIG_HOME`,
-/// falling back to `~/.config`).
+/// falling back to `~/.config`; `%APPDATA%` on Windows).
 pub(crate) fn config_dir() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(config.join("lighted"))
+    Some(crate::platform::config_home()?.join("lighted"))
 }
 
 /// The default bindings with the user's keymap file applied on top, plus a
@@ -107,7 +103,7 @@ impl Application {
         let Some(path) = keymap_path() else {
             return false;
         };
-        let canonical = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        let canonical = |p: &std::path::Path| crate::platform::canonicalize(p).ok();
         let source = std::path::Path::new(source);
         source == path || (canonical(source).is_some() && canonical(source) == canonical(&path))
     }

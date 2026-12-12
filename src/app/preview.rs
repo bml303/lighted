@@ -1,13 +1,16 @@
-//! The Markdown preview: a read-only tab, next to its source's, that shows
-//! the source laid out (see `markdown`) and follows it as it is edited.
+//! The preview of a Markdown file (a read-only tab, next to its source's, that
+//! shows the source laid out: see `markdown`) or of an SVG file (its picture:
+//! see `media`), following the source as it is edited.
 
 use crate::app::Application;
 use crate::editor::{Editor, PreviewOf};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::highlight::Highlighter;
 use crate::language;
 use crate::markdown;
+use crate::media;
 use crate::theme::Theme;
 
 impl Application {
@@ -51,8 +54,8 @@ impl Application {
             .as_deref()
             .and_then(language::for_path)
             .is_some_and(|language| language.name == "markdown");
-        if !is_markdown {
-            self.notify("Preview is for Markdown files".to_string());
+        if !is_markdown && !is_svg(source) {
+            self.notify("Preview is for Markdown and SVG files".to_string());
             return;
         }
 
@@ -90,6 +93,48 @@ impl Application {
                 continue;
             }
             let (revision, title) = (source.revision(), source.title());
+            // An SVG: its picture — or, while it cannot be drawn as it is,
+            // the last one, and why.
+            if is_svg(source) {
+                let drawn = media::svg_picture(&source.lines().join("\n"), SVG_AT_LEAST);
+                let size = source.lines().iter().map(|l| l.len() as u64 + 1).sum();
+                let editor = &mut self.editors[idx];
+                let fresh = |content| media::Binary {
+                    content,
+                    size,
+                    generation: crate::editor::next_generation(),
+                    note: None,
+                    hash: 0,
+                };
+                editor.binary = Some(match (drawn, editor.binary.take()) {
+                    (Ok(picture), _) => fresh(media::Content::Picture(picture)),
+                    (Err(why), Some(old)) => media::Binary {
+                        note: Some(why),
+                        ..old
+                    },
+                    (Err(why), None) => media::Binary {
+                        note: Some(why),
+                        ..fresh(media::Content::Picture(Arc::new(media::Picture {
+                            format: "SVG",
+                            size: (1.0, 1.0),
+                            width: 1,
+                            height: 1,
+                            rgba: vec![0; 4],
+                        })))
+                    },
+                });
+                let retitled = editor.preview.as_ref().is_some_and(|p| p.title != title);
+                editor.preview = Some(PreviewOf {
+                    source: source_id(editor),
+                    title,
+                    seen: Some(revision),
+                });
+                state.window.request_redraw();
+                if retitled {
+                    state.rebuild_tabs(&self.editors);
+                }
+                continue;
+            }
             let lines = render_markdown(
                 &mut self.preview_highlighters,
                 &state.theme,
@@ -147,6 +192,20 @@ pub(crate) fn render_markdown(
 }
 
 /// The id of the document `editor` is a preview of.
+/// How many pixels across an SVG's picture has at least, so a small one
+/// stays sharp when it is zoomed.
+const SVG_AT_LEAST: f32 = 1024.0;
+
+/// Is `editor` an SVG file's text?
+fn is_svg(editor: &Editor) -> bool {
+    editor.binary.is_none()
+        && editor.source.as_deref().is_some_and(|path| {
+            let path = std::path::Path::new(path);
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        })
+}
+
 fn source_id(editor: &Editor) -> u64 {
     editor.preview.as_ref().map_or(0, |p| p.source)
 }

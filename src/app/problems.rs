@@ -94,7 +94,7 @@ impl Application {
             return;
         }
         let root = project_root_of(state);
-        let root = root.canonicalize().unwrap_or(root);
+        let root = crate::platform::canonicalize(&root).unwrap_or(root);
         let (rows, errors, warnings) = problem_rows(&self.problems, &root);
         if rows.is_empty() {
             let servers = !self.lsp_clients.is_empty();
@@ -204,7 +204,11 @@ mod tests {
             vec![diagnostic(0, 1, "cannot find value")],
         );
         let (rows, errors, warnings) = problem_rows(&problems, std::path::Path::new("/p"));
-        let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+        // (Paths are shown the system's way: `src\a.rs` on Windows.)
+        let labels: Vec<String> = rows
+            .iter()
+            .map(|row| row.label.replace(std::path::MAIN_SEPARATOR, "/"))
+            .collect();
         assert_eq!(
             labels,
             [

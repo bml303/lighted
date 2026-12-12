@@ -2,10 +2,12 @@
 //! (`lighted --mcp`) talks to it.
 //!
 //! Each instance listens on `$XDG_RUNTIME_DIR/lighted/<pid>.sock` (on a
-//! Mac without it, in the user's temporary folder: see
-//! `platform::runtime_dir`). The
-//! directory is the user's own (mode 0700) and the socket is too (0600),
-//! so only the user's own programs can connect.
+//! Mac without it, in the user's temporary folder; on Windows below
+//! `%LOCALAPPDATA%`: see `platform::runtime_dir`). The directory is the
+//! user's own (mode 0700) and the socket is too (0600), so only the
+//! user's own programs can connect. (On Windows, whose AF_UNIX sockets
+//! these are too, the folder's access list keeps others out: what is in
+//! `%LOCALAPPDATA%` is the user's alone.)
 //!
 //! The exchange is one line of JSON each way per connection:
 //!
@@ -20,7 +22,9 @@
 //! on the event loop's thread.
 
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +32,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 /// The longest request accepted, in bytes.
 const MAX_REQUEST: u64 = 1 << 20;
@@ -45,7 +51,11 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Why there is no socket, when there is no folder for it.
+#[cfg(unix)]
 pub(crate) const NO_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR is not set";
+/// Why there is no socket, when there is no folder for it.
+#[cfg(windows)]
+pub(crate) const NO_RUNTIME_DIR: &str = "LOCALAPPDATA is not set";
 
 /// The directory the sockets are in. `None` without a runtime folder
 /// (on Linux, `XDG_RUNTIME_DIR`): there is then no place that is private
@@ -85,21 +95,13 @@ impl Listener {
     /// is waiting, from another thread.
     pub(crate) fn start(wake: impl Fn() + Send + Sync + 'static) -> Result<Listener, String> {
         let dir = socket_dir().ok_or(NO_RUNTIME_DIR)?;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|err| format!("cannot make {}: {err}", dir.display()))?;
-        // (It may have been there with other permissions.)
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|err| format!("cannot protect {}: {err}", dir.display()))?;
+        make_private_dir(&dir)?;
         let path = dir.join(format!("{}.sock", std::process::id()));
         // A socket of an earlier process that had this pid.
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)
             .map_err(|err| format!("cannot listen on {}: {err}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|err| format!("cannot protect {}: {err}", path.display()))?;
+        make_private_file(&path)?;
 
         let (tx, requests) = channel();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -123,6 +125,40 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// Make `dir` (and its parents), readable only by the user.
+#[cfg(unix)]
+fn make_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|err| format!("cannot make {}: {err}", dir.display()))?;
+    // (It may have been there with other permissions.)
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|err| format!("cannot protect {}: {err}", dir.display()))
+}
+
+/// Make `dir` (and its parents). It takes the access list of the folder
+/// it is in, `%LOCALAPPDATA%`, which only the user (and the system) can
+/// open.
+#[cfg(windows)]
+fn make_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|err| format!("cannot make {}: {err}", dir.display()))
+}
+
+/// Make the file at `path` readable and writable only by the user.
+#[cfg(unix)]
+fn make_private_file(path: &Path) -> Result<(), String> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("cannot protect {}: {err}", path.display()))
+}
+
+/// (On Windows the socket has its folder's access list already.)
+#[cfg(windows)]
+fn make_private_file(_path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// Read one request from `stream`, have the event loop answer it and
@@ -257,8 +293,11 @@ mod tests {
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
         let listener = Listener::start(|| {}).expect("listen");
         let socket = sockets().pop().expect("the socket is listed");
-        let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         // The "event loop": answers one request.
         let editor = std::thread::spawn(move || {

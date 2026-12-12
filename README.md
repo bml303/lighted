@@ -4,7 +4,7 @@ A native, GPU-rendered editor in Rust — the "how hard is it to build a Zed clo
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-**Current state: usable day to day on Linux and macOS.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, code folding, snippets and sessions; and an interface for AI coding agents such as Claude Code (MCP), whose changes you review before they are made. It runs on Linux (Wayland and X11, x86_64 and aarch64) and on macOS (Apple Silicon); [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for Linux and a signed app for the Mac, and [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
+**Current state: usable day to day on Linux and macOS.** Tree-sitter highlighting with Zed themes; language servers (diagnostics, completion, go to definition, rename, quick fixes, inlay hints); split panes, tabs and a file tree; project-wide search and a command palette; git (change markers, diffs, staging, commits, branches, blame); an integrated terminal, a Markdown preview, pictures and PDFs, code folding, snippets and sessions; and an interface for AI coding agents such as Claude Code (MCP), whose changes you review before they are made. It runs on Linux (Wayland and X11, x86_64 and aarch64) and on macOS (Apple Silicon); [releases](https://github.com/bml303/lighted/releases) have a ready-made archive for Linux and a signed app for the Mac, and [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
 
 ## The stack
 
@@ -73,6 +73,16 @@ ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
 
 To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
 
+**On Windows** (10 version 1803 or later, or 11; x64 or ARM64; from 0.10.0), the releases page has an installer, `lighted-*-x86_64-windows.msi` or `lighted-*-aarch64-windows.msi` (for ARM64, such as a Snapdragon laptop). It installs lighted for you alone, without administrator rights, in `%LOCALAPPDATA%\Programs\lighted`. lighted is then in the Start menu and on your PATH (`lighted .` in a terminal opened afterwards), in Explorer's "Open with" for text files, and in a folder's menu as "Open in lighted" (on Windows 11 under "Show more options"). It does not make itself the program for any kind of file. Settings → Apps uninstalls it; a newer installer replaces an older version. To check the download first, in PowerShell:
+
+```powershell
+(Get-FileHash lighted-0.10.0-x86_64-windows.msi).Hash   # the same as in the .sha256 beside it
+```
+
+The installer is not signed yet, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*). For those who want nothing installed, `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
+
+To build them yourself: `cargo build --release` and then `scripts\package-windows.ps1` writes both to `target\dist\` (the MSI needs WiX 5: `dotnet tool install --global wix --version 5.0.2`).
+
 **Making a release.** Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag vX.Y.Z && git push origin vX.Y.Z` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
 
 The Mac's app is signed with a Developer ID and notarized when the repository has these secrets (Settings → Secrets and variables → Actions); without them it is signed ad hoc:
@@ -104,11 +114,11 @@ The window names itself `io.github.bml303.lighted`, which is how the desktop fin
 
 Everything else is optional and missed quietly: `git` (no change markers, no source control), the language servers (no diagnostics or completion for that language), a login shell other than `/bin/sh` for the terminal. Nothing needs to be installed beside the binary, and nothing needs to exist in the home directory: the config folder is made when something is first saved there.
 
-A file that does not exist yet opens empty and is made by saving. One that cannot be read as text (no permission, not UTF-8) is not opened: a read-only tab says why. If the window cannot be made — no graphical session, no GPU driver — it says so in a line and exits with status 1; an argument it does not understand is status 2.
+A file that does not exist yet opens empty and is made by saving. One that cannot be read (no permission) is not opened: a read-only tab says why. One that is not text opens for what it is: a picture, a PDF, or else a hex dump (see *Pictures, PDFs and other files*). If the window cannot be made — no graphical session, no GPU driver — it says so in a line and exits with status 1; an argument it does not understand is status 2.
 
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
 
-Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux and on macOS (Apple Silicon): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
+Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
 
 **Keyboard controls:**
 - **Type** to insert text
@@ -187,7 +197,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
   - `indent_guides` — a thin line at each level of indentation (see *Indent guides*), default `true`.
   - `minimap` — the whole document, small, at the right edge of each pane (see *Minimap*), default `true`.
-  - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false`. It is read when lighted starts. On a Mac it puts the menus next to the window's own buttons, and is `true` unless set to `false`.
+  - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `false` (on Windows and on a Mac `true`). It is read when lighted starts. On a Mac it puts the menus next to the window's own buttons.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. Only the value changes: your comments and the order of the file stay as they are.
 - Before 0.7.6 the file was `settings.json`. At the first start of a newer lighted, its settings move to `settings.toml` (each with its comment), and the old file is kept as `settings.json.old`.
 
@@ -306,10 +316,17 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Alt+Z** turns word wrap off and on for all documents (on by default; the choice is remembered, see *Settings*). With it off, long lines run on to the right: the view follows the cursor sideways, and **Shift+wheel** or a sideways trackpad swipe scrolls. Markdown previews always wrap.
 
 **Markdown preview:**
-- **Ctrl+Shift+V** in a Markdown file opens its preview in a tab of its own, next to the file's; again closes it and returns to the file. The preview follows the source as you type. To see both at once, move the preview to the pane on the right (**Alt+Shift+Right**; a new pane, if there is none).
+- **Ctrl+Shift+V** in a Markdown file opens its preview (in an SVG file, its picture: see *Pictures*) in a tab of its own, next to the file's; again closes it and returns to the file. The preview follows the source as you type. To see both at once, move the preview to the pane on the right (**Alt+Shift+Right**; a new pane, if there is none).
 - Headings, bold and italic, links, inline code, lists and task lists, block quotes, rules, tables (aligned in columns) and code blocks, which are highlighted like files of their language.
 - The preview is read-only, but its text can be selected, copied and searched.
 - Not shown: images (their alt text stands in), and HTML, which appears as written.
+
+**Pictures, PDFs and other files:**
+- A picture (PNG, JPEG, GIF, WebP, BMP, ICO) opens in its tab, whole and never larger than it is; transparent parts show a checkerboard. A PDF shows its pages one under the other, as wide as the pane; the pages in view are drawn as you get to them.
+- **+** and **-** zoom, **0** fits it to the pane again, **1** shows it at its actual size; **Ctrl+wheel** (**Cmd+wheel** on a Mac) zooms at the mouse. The wheel, the arrows, **Page Up/Down**, **Space**, **Home** and **End** scroll.
+- The status bar says what it is, its size and the zoom (a PDF: the page in the middle of the pane, of how many).
+- An SVG file is text, and opens as such: **Ctrl+Shift+V** shows its picture, which follows the text as you edit it (while the text has a mistake, the last picture stays, and the status bar says what is wrong).
+- Any other file that is not text opens as a hex dump (its first MB): offsets, bytes, and the printable ones as characters. Read-only, and none of these is ever saved over its file.
 
 **Git:**
 - An amber bar in front of a line marks it as changed since the last commit (updated when a file is saved or its tab is shown).
@@ -333,7 +350,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
 - **On a Mac** the menus are in the screen's menu bar, not in the window. In front is the **lighted** menu: About, Settings and the Keymap file, the system's Services and Hide, and Quit (which asks about unsaved changes, as Cmd+Q does). Behind is the **Window** menu: Minimize (Cmd+M), Zoom, Full Screen. The menus show the shortcuts with Cmd; those with only Ctrl or Option are left to the window, so that the terminal and typing keep them. The window keeps the Mac's own buttons, under a title bar that shows through to lighted's colors. The menus are also in the window, next to those buttons, and lighted draws the title; with `custom_title_bar = false` they are only in the menu bar and the strip is empty.
-- **Title bar** — with `"custom_title_bar": true`, the menu bar is the window's title bar: the window's buttons at its ends where the desktop puts them (on GNOME, as its button layout says), the window's title in the middle and the version before the buttons. Drag its empty part to move the window, double-click it to maximize or restore, right-click it for the window menu; the window's edges and corners resize it. Without the system's title bar there is no window shadow either: a thin border frames the window instead. Off by default because KDE and other desktops draw a proper title bar of their own; on GNOME, which leaves title bars to the apps, nothing native is lost.
+- **Title bar** — with `"custom_title_bar": true`, the menu bar is the window's title bar: the window's buttons at its ends where the desktop puts them (on GNOME, as its button layout says), the window's title in the middle and the version before the buttons. Drag its empty part to move the window, double-click it to maximize or restore, right-click it for the window menu; the window's edges and corners resize it. Without the system's title bar there is no window shadow either: a thin border frames the window instead. On Linux it is off by default because KDE and other desktops draw a proper title bar of their own; on GNOME, which leaves title bars to the apps, nothing native is lost. **On Windows** it is on by default (`false` brings back the system's title bar): the buttons are as wide as the system's, and Windows keeps the window's shadow, border and rounded corners, so lighted draws no border of its own. Snap Layouts, shown when the mouse rests on the system's maximize button, are not offered; dragging the bar to a screen edge still snaps the window.
 
 **Coding agents (MCP):** a coding agent such as Claude Code can see what the editor knows that the files on disk do not. That is what you are looking at (the active file, the cursor and the selected text), changes you have not saved, and the language servers' answers. `lighted --mcp` is the [MCP](https://modelcontextprotocol.io) server the agent starts. It passes the agent's questions to the running lighted that has the agent's project open: the window whose folder holds the agent's current directory, or else one with a file of it open. For Claude Code:
 
@@ -381,6 +398,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/mcp/` — the MCP interface: `socket.rs` (the socket each window answers on), `bridge.rs` (`lighted --mcp`, the server an agent starts, and how it picks the window), `context.rs` (`lighted --context`, the editor's state for a prompt hook), `tools.rs` (the tools as the agent is told about them), `position.rs` (columns in characters, bytes and UTF-16 units).
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
+- `src/media.rs` — files that are not text: pictures decoded (`image`), PDFs looked into (`hayro`), SVGs drawn (`resvg`), other bytes as a hex dump.
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
   - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
@@ -399,7 +417,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `problems.rs` — the list of the project's problems, and stepping through the active file's.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting shells, a tab for each (and the agents'), showing the panel, and sending keys to it.
-  - `preview.rs` — opening a Markdown preview and keeping it in step with its source.
+  - `preview.rs` — opening a preview (Markdown, or an SVG's picture) and keeping it in step with its source.
   - `diff.rs` — diff tabs: a file's changes against the last commit, kept in step with the file.
   - `changes.rs` — a file's changes from inside it: next / previous, taking one back, blame.
   - `scm.rs` — source control: the list of changes, staging, committing, switching branches.
@@ -425,6 +443,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
   - `sticky.rs` — sticky scroll: which lines the top of a view is inside of, and their text.
   - `folds.rs` — code folding: which lines a view hides (as empty lines of no height in its buffer, so lines still map 1:1), what a block is, and the marks.
   - `menu.rs`, `hover.rs`, `hints.rs`, `palette.rs`, `panes.rs`, `preview.rs`, `tabs.rs`, `terminal.rs`, `sidebar.rs`, `scroll.rs`, `zoom.rs`, `line_numbers.rs`, `search.rs` — one UI part each.
+  - `picture.rs` — pictures and PDF pages in a tab: their own GPU pipeline (textures with mipmaps), zoom and scroll, and a thread drawing the PDF pages in view.
 - `src/command.rs` — `Command` (every menu/shortcut action), `Chord` parsing, and the default `Keymap`.
 - `src/editor.rs` — editor state: text buffer (Vec<String>), cursor (cosmic-text `Cursor`), selection anchor, editing operations, diagnostics.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
@@ -510,7 +529,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 
 **Git integration** (`git.rs` + `view/`):
 - No libgit2 — we shell out to the `git` CLI and parse its stable machine-readable output (`rev-parse --show-toplevel`, `status --porcelain`, `diff HEAD --unified=0`). The parsers are pure string functions with unit tests.
-- **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog.
+- **Save**: `Ctrl+S` writes the document to its file (always ending with a final newline) and clears the dirty flag; untitled documents get a Save As dialog. A file keeps its line breaks: one with Windows' `\r\n` is saved with them, and a byte-order mark stays (the editor holds the lines with `\n` between them, `TextFormat` puts the file's back; the first line break says which kind a file uses). The same goes for its encoding: a file that is not UTF-8 opens as text all the same, as UTF-16 when it starts with that's byte-order mark, else as Windows-1252 (the code page of older Windows text in Western languages; a file with zero bytes in it is not text), and is saved in it; a character it cannot hold is refused when saving, with the reason, and the file is left as it was. When a file is not UTF-8 with `\n`, and nothing else is to be said, the status bar says what it is ("Windows-1252 · CRLF"). The same goes for a file an agent changes that is not open. New files get UTF-8 and `\n`.
 - **File tree**: entries are colored by git state — untracked = green, modified/added/renamed = amber, clean = gray (via `set_rich_text` spans).
 - **Change gutter**: an amber bar marks every line of the active file that differs from HEAD, recomputed on tab switch and after save.
 - **Source control**: the sidebar's rows are either the file tree's or the list of changes (`git status --porcelain`, both status columns); selection, scrolling and clicking are the same code for both. Staging, committing and switching are plain `git add` / `reset` / `commit` / `switch`, run on the UI thread; afterwards (and whenever something changes in `.git`) the branch name, the sidebar, the change gutters and the diff tabs are redone. Background queries run with `GIT_OPTIONAL_LOCKS=0`, so they never take the index lock from a git running in a terminal.

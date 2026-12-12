@@ -83,8 +83,9 @@ impl Default for Settings {
             sticky_scroll: true,
             indent_guides: true,
             minimap: true,
-            // On a Mac it keeps the system's buttons, so it is the usual.
-            custom_title_bar: cfg!(target_os = "macos"),
+            // On a Mac it keeps the system's buttons, so it is the usual; on
+            // Windows, apps draw their own (the menus in it, as VS Code has).
+            custom_title_bar: cfg!(any(target_os = "macos", windows)),
         }
     }
 }
@@ -226,7 +227,8 @@ const ABOUT: &[About] = &[
                in place of the system's. Read when lighted starts. \
                (On a Mac, where it is on unless set to false, the \
                window keeps its own buttons, and the menus are in the \
-               window next to them.)",
+               window next to them. On Windows it is on unless set to \
+               false.)",
         example: None,
         expects: "true or false",
     },
@@ -907,7 +909,7 @@ impl Application {
         let Some(path) = settings_path() else {
             return false;
         };
-        let canonical = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+        let canonical = |p: &std::path::Path| crate::platform::canonicalize(p).ok();
         canonical(std::path::Path::new(source)).is_some_and(|s| Some(s) == canonical(&path))
     }
 }
@@ -954,7 +956,7 @@ mod tests {
                 sticky_scroll: true,
                 indent_guides: true,
                 minimap: true,
-                custom_title_bar: cfg!(target_os = "macos"),
+                custom_title_bar: cfg!(any(target_os = "macos", windows)),
             }
         );
     }

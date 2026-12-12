@@ -34,6 +34,11 @@
 //! the shaped buffer, the syntax tree and the language server each apply
 //! just those changes instead of starting over from the full text.
 
+// On Windows lighted is a windowed program: started from Explorer or the
+// Start menu, no console window opens with it. (Started from a terminal,
+// it still writes there: see `platform::attach_console`.)
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod app;
 mod cli;
 mod command;
@@ -46,6 +51,7 @@ mod linediff;
 mod lsp;
 mod markdown;
 mod mcp;
+mod media;
 mod platform;
 mod project;
 mod snippet;
@@ -59,6 +65,7 @@ use theme::Theme;
 use winit::event_loop::EventLoop;
 
 fn main() {
+    platform::attach_console();
     // `lighted FILE...` opens the files; `lighted FOLDER` opens the folder
     // in the file tree; `lighted` alone opens what was open when it was
     // last quit.

@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Run `git -C <dir> <args...>` and return stdout, or `None` if git is
 /// missing, the command failed, or the output isn't valid UTF-8.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::platform::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -36,7 +35,8 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// The working-tree root of the repository containing `path`, if any.
 pub fn repo_root(path: &Path) -> Option<PathBuf> {
     let out = git(path, &["rev-parse", "--show-toplevel"])?;
-    let root = PathBuf::from(out.trim());
+    // (git on Windows writes `C:/a/b`.)
+    let root = PathBuf::from(native_separators(out.trim()));
     root.is_dir().then_some(root)
 }
 
@@ -50,11 +50,31 @@ pub fn locate(file: &Path) -> Option<(PathBuf, String)> {
     let rel = match file.strip_prefix(&root) {
         Ok(rel) => rel.to_path_buf(),
         Err(_) => {
-            let real = dir.canonicalize().ok()?.join(file.file_name()?);
+            let real = crate::platform::canonicalize(dir)
+                .ok()?
+                .join(file.file_name()?);
             real.strip_prefix(&root).ok()?.to_path_buf()
         }
     };
-    Some((root, rel.to_string_lossy().into_owned()))
+    Some((root, git_separators(&rel.to_string_lossy())))
+}
+
+/// A path as the system writes it: with `\` on Windows.
+fn native_separators(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
+/// A path inside a repository as git writes it: with `/` everywhere.
+pub(crate) fn git_separators(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
 }
 
 /// The files of the repository at `root` that are tracked, or untracked
@@ -194,7 +214,7 @@ fn parse_hunks(diff: &str) -> Vec<usize> {
 /// Run `git -C <dir> <args...>` for its effect. `Err` is what git said
 /// went wrong (the first line of it).
 fn run(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
+    let out = crate::platform::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -589,7 +609,7 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("lighted-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::platform::canonicalize(dir).unwrap();
         std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         for args in [
             &["init", "-q", "-b", "main"][..],

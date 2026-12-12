@@ -16,6 +16,7 @@ pub(crate) mod menu;
 pub(crate) mod minimap;
 pub(crate) mod palette;
 pub(crate) mod panes;
+pub(crate) mod picture;
 pub(crate) mod preedit;
 pub(crate) mod preview;
 pub(crate) mod rects;
@@ -146,6 +147,9 @@ pub(crate) struct WindowState {
     /// The repository's `.git` directory, watched for commits, staging
     /// and branch switches done elsewhere.
     pub(crate) git_dir: Option<std::path::PathBuf>,
+    /// What git said when the file tree was last listed, reused for a
+    /// moment (see `rebuild_sidebar_with`).
+    pub(crate) sidebar_git: Option<crate::view::sidebar::SidebarGit>,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -260,6 +264,8 @@ pub(crate) struct WindowState {
     pub(crate) rect_bind_group: wgpu::BindGroup,
     pub(crate) rect_uniform_buffer: wgpu::Buffer,
     pub(crate) rect_vertex_buffer: wgpu::Buffer,
+    /// Draws pictures and PDF pages (see `view::picture`).
+    pub(crate) pictures: picture::Pictures,
 
     // The window must outlive the surface it backs, so it is kept last.
     pub(crate) window: Arc<Window>,
@@ -378,6 +384,7 @@ impl WindowState {
         // --- rectangle pipeline (tab bar, selections, cursor) ------------------
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
             create_rect_pipeline(&device, swapchain_format);
+        let pictures = picture::Pictures::new(&device, swapchain_format);
 
         // The sidebar starts open on the project of the first document (or
         // of the working directory, for untitled documents), with the
@@ -440,6 +447,7 @@ impl WindowState {
             review_status: None,
             question_status: None,
             git_dir: None,
+            sidebar_git: None,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,
             sidebar_top: 0,
@@ -489,6 +497,7 @@ impl WindowState {
             rect_bind_group,
             rect_uniform_buffer,
             rect_vertex_buffer,
+            pictures,
             window,
         };
         // Font metrics (and with them the line-number digit width), then the
