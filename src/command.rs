@@ -696,8 +696,9 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("shift-f9", Command::Unfold),
     ("ctrl-f9", Command::FoldAll),
     ("ctrl-shift-f9", Command::UnfoldAll),
-    ("ctrl-alt-down", Command::NextChange),
-    ("ctrl-alt-up", Command::PrevChange),
+    // (Not Ctrl+Alt+↓ / ↑: GNOME switches workspaces with them.)
+    ("ctrl-down", Command::NextChange),
+    ("ctrl-up", Command::PrevChange),
     ("alt-f3", Command::NextChange),
     ("alt-shift-f3", Command::PrevChange),
     ("alt-b", Command::BlameLine),
@@ -723,7 +724,8 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::SignatureHelp, &["cmd-shift-space"]),
     (Command::GoBack, &["ctrl--"]),
     (Command::GotoBracket, &["ctrl-m"]),
-    // (Cmd+Option+↓ / ↑ add cursors.)
+    // (Cmd+↓ / ↑ go to the document's ends, Ctrl+↓ / ↑ are the system's,
+    // Cmd+Option+↓ / ↑ add cursors.)
     (Command::NextChange, &["ctrl-alt-down", "alt-f3"]),
     // (Shift+F9 shows and hides the Mac's Metal Performance HUD.)
     (Command::Unfold, &["alt-f9"]),
@@ -1131,8 +1133,9 @@ mod tests {
         let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
         assert_eq!(press("ctrl-shift-left"), Some(Command::WordLeft));
         assert_eq!(press("ctrl-shift-end"), Some(Command::DocumentEnd));
-        assert_eq!(press("ctrl-alt-down"), Some(Command::NextChange));
-        assert_eq!(press("ctrl-alt-up"), Some(Command::PrevChange));
+        assert_eq!(press("ctrl-down"), Some(Command::NextChange));
+        assert_eq!(press("ctrl-up"), Some(Command::PrevChange));
+        assert_eq!(press("ctrl-alt-down"), None, "GNOME's");
         // Not a motion: Ctrl+Shift+B is not Ctrl+B.
         assert_eq!(press("ctrl-shift-b"), None);
         // Bound with Shift: that binding.
