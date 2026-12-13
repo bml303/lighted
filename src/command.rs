@@ -514,6 +514,16 @@ impl Chord {
             let plain = event.key_without_modifiers();
             return Chord::from_key(&plain, event.physical_key, mods);
         }
+        // On Windows, Ctrl+Alt is AltGr: the key is looked up on the
+        // layout's AltGr level, and where that has nothing (O on most
+        // layouts) it comes as no key at all. Then the key's own character
+        // names it. (Where AltGr types something, that is typing.)
+        #[cfg(windows)]
+        if mods.ctrl && mods.alt && !matches!(event.logical_key, Key::Character(_)) {
+            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+            let plain = event.key_without_modifiers();
+            return Chord::from_key(&plain, event.physical_key, mods);
+        }
         Chord::from_key(&event.logical_key, event.physical_key, mods)
     }
 
