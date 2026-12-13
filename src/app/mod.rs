@@ -527,6 +527,13 @@ impl winit::application::ApplicationHandler for Application {
                 wayland::WindowAttributesExtWayland::with_name(attributes, APP_ID, "lighted");
             x11::WindowAttributesExtX11::with_name(attributes, APP_ID, "lighted")
         };
+        // Threads (git's for the file tree, the one drawing a PDF's pages)
+        // wake the loop when they have something.
+        let wake: Option<crate::view::picture::Wake> = self.lsp_wakeup.clone().map(|proxy| {
+            Arc::new(move || {
+                let _ = proxy.send_event(());
+            }) as crate::view::picture::Wake
+        });
         let state = match event_loop.create_window(attributes) {
             Ok(window) => pollster::block_on(WindowState::new(
                 Arc::new(window),
@@ -534,6 +541,7 @@ impl winit::application::ApplicationHandler for Application {
                 &self.editors[0],
                 &self.theme,
                 self.initial_root.as_deref(),
+                wake,
             )),
             Err(err) => Err(format!("cannot open a window: {err}")),
         };
@@ -549,12 +557,6 @@ impl winit::application::ApplicationHandler for Application {
         if custom_title_bar {
             state.use_title_bar();
             state.set_title_bar_text(&title);
-        }
-        // The thread drawing a PDF's pages wakes the loop when one is done.
-        if let Some(proxy) = self.lsp_wakeup.clone() {
-            state.pictures.wake = Some(std::sync::Arc::new(move || {
-                let _ = proxy.send_event(());
-            }));
         }
         state.follow_theme();
         // On a Mac, accents typed with a dead key (^ then e is ê) are put
@@ -643,6 +645,12 @@ impl winit::application::ApplicationHandler for Application {
         // PDF pages drawn by their thread.
         if let Some(state) = self.window_state.as_mut()
             && state.drain_pictures()
+        {
+            state.window.request_redraw();
+        }
+        // What git says of the file tree's folder (asked on a thread).
+        if let Some(state) = self.window_state.as_mut()
+            && state.drain_git()
         {
             state.window.request_redraw();
         }
