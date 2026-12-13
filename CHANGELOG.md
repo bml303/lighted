@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.4
+
+- **The file tree does not wait for git**: it is listed at once, and its colors (and the branch in the status bar) come when git has answered, from a thread of its own. Asking git takes three programs started, on Windows each about a tenth of a second, at the start and whenever the repository changes; the window showed that much later, and froze that long when a commit or a switch of branches was made outside lighted. Until git answers, a folder shown before keeps the colors it had.
+- **lighted's own title bar on Linux too, by default** (`custom_title_bar`), as on Windows and the Mac: the menus in it, and the window's buttons where the desktop puts them. On KDE and other desktops with a title bar of their own, `custom_title_bar = false` brings theirs back.
+
 ## 0.12.3
 
 - **Closing lighted no longer hangs on Linux** when a graphics driver's own clean-up at exit does: lighted now ends past the libraries' clean-up, once its own is done. Qualcomm's driver under WSL (Windows on Snapdragon) waited forever in it, after the window had closed.

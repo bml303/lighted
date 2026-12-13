@@ -87,9 +87,11 @@ impl Default for Settings {
             sticky_scroll: true,
             indent_guides: true,
             minimap: true,
-            // On a Mac it keeps the system's buttons, so it is the usual; on
-            // Windows, apps draw their own (the menus in it, as VS Code has).
-            custom_title_bar: cfg!(any(target_os = "macos", windows)),
+            // On every system: on a Mac it keeps the system's buttons; on
+            // Windows apps draw their own (the menus in it, as VS Code has);
+            // on Linux, GNOME leaves title bars to the apps, and elsewhere
+            // `false` brings the desktop's back.
+            custom_title_bar: true,
         }
     }
 }
@@ -235,11 +237,10 @@ const ABOUT: &[About] = &[
     About {
         key: "custom_title_bar",
         what: "A title bar of lighted's own, with the menus in it, \
-               in place of the system's. Read when lighted starts. \
-               (On a Mac, where it is on unless set to false, the \
-               window keeps its own buttons, and the menus are in the \
-               window next to them. On Windows it is on unless set to \
-               false.)",
+               in place of the system's; false brings the system's \
+               back. Read when lighted starts. (On a Mac the window \
+               keeps its own buttons, and the menus are in the window \
+               next to them.)",
         example: None,
         expects: "true or false",
     },
@@ -970,7 +971,7 @@ mod tests {
                 sticky_scroll: true,
                 indent_guides: true,
                 minimap: true,
-                custom_title_bar: cfg!(any(target_os = "macos", windows)),
+                custom_title_bar: true,
             }
         );
     }

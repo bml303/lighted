@@ -157,6 +157,11 @@ pub(crate) struct WindowState {
     /// What git said when the file tree was last listed, reused for a
     /// moment (see `rebuild_sidebar_with`).
     pub(crate) sidebar_git: Option<crate::view::sidebar::SidebarGit>,
+    /// Git's answer for the file tree, while it is on its way (see
+    /// `ask_git_aside`).
+    pub(crate) git_asked: Option<crate::view::sidebar::GitAsked>,
+    /// Wakes the event loop from another thread (git's answer, a PDF page).
+    pub(crate) wake: Option<picture::Wake>,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -314,12 +319,14 @@ async fn graphics_adapter(
 impl WindowState {
     /// `folder` is the folder lighted is about to open (`lighted FOLDER`):
     /// the file tree starts there rather than where lighted was started.
+    /// `wake` wakes the event loop from other threads (see `wake`).
     pub(crate) async fn new(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
         editor: &Editor,
         theme: &Theme,
         folder: Option<&std::path::Path>,
+        wake: Option<picture::Wake>,
     ) -> Result<Self, String> {
         let physical = window.inner_size();
 
@@ -415,7 +422,9 @@ impl WindowState {
         // --- rectangle pipeline (tab bar, selections, cursor) ------------------
         let (rect_pipeline, rect_bind_group, rect_uniform_buffer, rect_vertex_buffer) =
             create_rect_pipeline(&device, swapchain_format);
-        let pictures = picture::Pictures::new(&device, swapchain_format);
+        let mut pictures = picture::Pictures::new(&device, swapchain_format);
+        // The thread drawing a PDF's pages wakes the loop when one is done.
+        pictures.wake = wake.clone();
 
         // The sidebar starts open on the folder about to be opened, else on
         // the project of the first document (or of the working directory,
@@ -486,6 +495,8 @@ impl WindowState {
             question_status: None,
             git_dir: None,
             sidebar_git: None,
+            git_asked: None,
+            wake,
             sidebar_root: Some(sidebar_root),
             sidebar_expanded,
             sidebar_top: 0,

@@ -45,6 +45,29 @@ pub(crate) struct SidebarGit {
     statuses: HashMap<String, git::FileState>,
 }
 
+/// Ask git about `root`: its repository, the branch, and (if `statuses`)
+/// the files' states. Three programs started, a tenth of a second each on
+/// Windows: the file tree asks on a thread of its own (`ask_git_aside`).
+fn ask_git(root: PathBuf, statuses: bool) -> SidebarGit {
+    let repo = git::repo_root(&root);
+    SidebarGit {
+        branch: repo.as_deref().and_then(git::branch).unwrap_or_default(),
+        statuses: match repo.as_deref() {
+            Some(repo) if statuses => git::statuses(repo),
+            _ => HashMap::new(),
+        },
+        repo,
+        root,
+        at: Instant::now(),
+    }
+}
+
+/// An answer of git's on its way (see `ask_git_aside`), for `root`.
+pub(crate) struct GitAsked {
+    root: PathBuf,
+    answer: std::sync::mpsc::Receiver<SidebarGit>,
+}
+
 /// One row in the file-tree sidebar.
 #[derive(Clone)]
 pub(crate) struct SidebarEntry {
@@ -331,6 +354,56 @@ impl WindowState {
         self.rebuild_sidebar_with(true);
     }
 
+    /// Ask git about `root` for the file tree on a thread of its own; the
+    /// answer wakes the event loop, which takes it (`drain_git`). An answer
+    /// still on its way for an earlier question is no longer waited for.
+    fn ask_git_aside(&mut self, root: PathBuf) {
+        let (tell, answer) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        let asked = root.clone();
+        let started = std::thread::Builder::new()
+            .name("git".into())
+            .spawn(move || {
+                if tell.send(ask_git(asked, true)).is_ok()
+                    && let Some(wake) = wake
+                {
+                    wake();
+                }
+            });
+        self.git_asked = match started {
+            Ok(_) => Some(GitAsked { root, answer }),
+            // (No thread to be had: asked here, then.)
+            Err(_) => {
+                self.sidebar_git = Some(ask_git(root, true));
+                None
+            }
+        };
+    }
+
+    /// Git's answer for the file tree, if it has come: the tree takes its
+    /// colors, the status bar its branch. True if the tree changed.
+    pub(crate) fn drain_git(&mut self) -> bool {
+        let Some(asked) = self.git_asked.as_ref() else {
+            return false;
+        };
+        let git = match asked.answer.try_recv() {
+            Ok(git) => git,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.git_asked = None; // (the thread went without answering)
+                return false;
+            }
+        };
+        self.git_asked = None;
+        // (The tree may have moved on to another folder meanwhile.)
+        if Some(&git.root) != self.sidebar_root.as_ref() {
+            return false;
+        }
+        self.sidebar_git = Some(git);
+        self.rebuild_sidebar_with(false);
+        true
+    }
+
     /// `rebuild_sidebar` with what git said of the same folder a moment
     /// ago, if it did (see `rebuild_sidebar_with`).
     pub(crate) fn rebuild_sidebar_reusing_git(&mut self) {
@@ -341,6 +414,11 @@ impl WindowState {
     /// said last is older than `GIT_REUSE` or about another folder. Opening
     /// and closing folders changes nothing git knows, and asking it takes
     /// three programs started: on Windows that is felt on every click.
+    ///
+    /// The file tree does not wait for git: it is listed at once, with the
+    /// colors git gave its folder before (none for another folder), and
+    /// again when git's answer comes (`drain_git`). The source-control list
+    /// is what git says, and waits for it.
     fn rebuild_sidebar_with(&mut self, fresh: bool) {
         let selected = self
             .sidebar_entries
@@ -350,24 +428,30 @@ impl WindowState {
         let mut entries = Vec::new();
         let root = self.sidebar_root.clone();
         let reuse = !fresh
-            && self.sidebar_git.as_ref().is_some_and(|git| {
+            && (self.sidebar_git.as_ref().is_some_and(|git| {
                 Some(&git.root) == root.as_ref() && git.at.elapsed() < GIT_REUSE
-            });
+            }) || self
+                .git_asked
+                .as_ref()
+                .is_some_and(|asked| Some(&asked.root) == root.as_ref()));
         if !reuse {
-            self.sidebar_git = root.map(|root| {
-                let repo = git::repo_root(&root);
-                SidebarGit {
-                    branch: repo.as_deref().and_then(git::branch).unwrap_or_default(),
-                    // (Only the tree colors its rows by them.)
-                    statuses: match repo.as_deref() {
-                        Some(repo) if !self.sidebar_changes => git::statuses(repo),
-                        _ => HashMap::new(),
-                    },
-                    repo,
-                    root,
-                    at: Instant::now(),
+            match root {
+                Some(root) if !self.sidebar_changes => {
+                    if self
+                        .sidebar_git
+                        .as_ref()
+                        .is_some_and(|git| git.root != root)
+                    {
+                        self.sidebar_git = None;
+                    }
+                    self.ask_git_aside(root);
                 }
-            });
+                root => {
+                    self.git_asked = None;
+                    // (Only the tree colors its rows by the files' states.)
+                    self.sidebar_git = root.map(|root| ask_git(root, false));
+                }
+            }
         }
         let repo = self.sidebar_git.as_ref().and_then(|git| git.repo.clone());
         // The branch, for the status bar and the source-control list.
@@ -496,6 +580,28 @@ impl WindowState {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// What the file tree's thread asks git: in lighted's own checkout a
+    /// repository and a branch (or, detached, a commit); outside of any,
+    /// nothing. (Without git installed there is nothing to check.)
+    #[test]
+    fn git_is_asked_about_the_trees_folder() {
+        if git::repo_root(Path::new(env!("CARGO_MANIFEST_DIR"))).is_none() {
+            return;
+        }
+        let here = ask_git(PathBuf::from(env!("CARGO_MANIFEST_DIR")), true);
+        assert!(here.repo.is_some());
+        assert!(!here.branch.is_empty());
+
+        let outside = std::env::temp_dir().join(format!("lighted-no-git-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let none = ask_git(outside.clone(), true);
+        let _ = std::fs::remove_dir_all(&outside);
+        // (The temporary folder may itself be inside a repository.)
+        if none.repo.is_none() {
+            assert!(none.branch.is_empty() && none.statuses.is_empty());
+        }
+    }
 
     #[test]
     fn the_tree_lists_expanded_directories_in_place() {
