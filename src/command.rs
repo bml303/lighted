@@ -20,6 +20,7 @@ use winit::keyboard::{Key, KeyCode, PhysicalKey};
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Command {
     NewTab,
+    NewWindow,
     CloseTab,
     NextTab,
     PrevTab,
@@ -123,6 +124,7 @@ impl Command {
     /// Every command, in the order the command palette lists them.
     pub(crate) const ALL: &[Command] = &[
         Command::NewTab,
+        Command::NewWindow,
         Command::OpenFile,
         Command::OpenFolder,
         Command::OpenRecentFolder,
@@ -245,6 +247,7 @@ impl Command {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Command::NewTab => "New Tab",
+            Command::NewWindow => "New Window",
             Command::CloseTab => "Close Tab",
             Command::NextTab => "Next Tab",
             Command::PrevTab => "Previous Tab",
@@ -626,6 +629,7 @@ const MAC_KEY_NAMES: &[(KeyCode, &str)] = &[
 /// is the one shown in menus.
 pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-n", Command::NewTab),
+    ("ctrl-shift-n", Command::NewWindow),
     ("ctrl-w", Command::CloseTab),
     ("ctrl-tab", Command::NextTab),
     ("ctrl-shift-tab", Command::PrevTab),

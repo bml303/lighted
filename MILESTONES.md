@@ -28,6 +28,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 | **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup; done in 0.8.0 to 0.8.2 |
 | **Language packs** | More languages without code: a grammar compiled to WASM, its queries and a few settings, in a folder lighted reads at startup, in the layout of Zed's language extensions | 3–5 sessions |
 | **Plugin API** | Plugins that run code, as WASM components with a WIT interface of our own, as the README's plugin strategy decides; only for what language packs and settings cannot do | A design project; weeks rather than sessions |
+| **Stabilizing (0.13)** | No new features: the bugs daily use turns up, and whole kinds of them looked for on purpose (what the event loop waits on, who gets which key); a test for every fix | Until its exit rule holds, weeks rather than sessions |
 | **1.0** | What a 1.x update promises not to break (settings, keymap, command line, MCP tools); large files and unsaved changes after a crash; the platforms' last steps; a front page for users | 3–5 sessions, plus the decisions |
 
 - **MCP interface**: see the section below.
@@ -35,7 +36,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 - **macOS** and **Windows**: see the sections at the end. macOS was the first platform after Linux, because it could be tested on real hardware; Windows followed.
 - **Language packs**: see the section at the end. Next after macOS: the languages lighted does not know are what you miss most, and adding one needs data, not code.
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly, and language packs add whole languages the same way. What is left is plugins that run code; whether they are needed is decided once language packs are in use.
-- **1.0**: see the section at the end. After 0.10.0, the first release on all three systems.
+- **Stabilizing** and **1.0**: see the section at the end. 1.0 after 0.13, which is for bugs only.
 
 ## MCP interface
 
@@ -281,6 +282,23 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
 
 The README is a developer's record ("a spike, not a framework", the phases of its building). 1.0 needs a front page for users: what lighted is, how to install it, the first steps and the keys; the design notes further down, or in a file of their own. *Done in 0.12.7*: the README is the front page (what lighted is, installing, first steps, the main keys, agents in brief); the full reference is `docs/GUIDE.md`, and building, releasing and the design notes are `docs/DEVELOPMENT.md`.
 
+### Stabilizing first (0.13)
+
+In December 2026, with 0.12.8, lighted was not close to 1.0: too many bugs, some subtle and some less so. Most of them were not in new code but where two features meet, each right on its own and tested on its own:
+
+- *One window per folder* (0.12.5) met the MCP socket: a window opening a folder asked every lighted whether it had the folder, itself too, and waited 3 s for its own event loop, which was the one asking (fixed in 0.12.8).
+- *The Mac's menu bar* met *the terminal*: a key the menu shows is a key the menu takes, so showing F9 there would have taken it from htop (0.12.8 passes such a key on to the terminal).
+
+So 0.13 adds no features. It is for:
+
+- **What daily use turns up**, on the Mac and on Windows, each with a test that fails without the fix, so that what is stabilized stays so.
+- **Whole kinds of bug, looked for on purpose** rather than one at a time:
+  - *What the event loop waits on.* Anything it waits for outside itself freezes the window, and macOS writes a hang report of it. Known: the other windows are asked one after another, up to 3 s each, when a folder is opened; backups are flushed to the disk (`F_FULLFSYNC`) on the event loop, seen in a hang report of 0.12.7. To go through: the sockets, the disk, git, the language servers, the clipboard.
+  - *Who gets a key.* The same key is the document's, the terminal's, the menu bar's, the file tree's or the palette's, and on a Mac Option types characters. A table of which key goes where in which state, checked against the code, and tests for it.
+- **The hang reports** in `/Library/Logs/DiagnosticReports/lighted_*` (on Windows, Reliability Monitor's "Stopped responding" entries), read after each release.
+
+It ends when its exit rule holds: two to three weeks of daily use on the Mac and on Windows without a bug that loses work or freezes the window. Then a release candidate for 1.0.
+
 ### The way there
 
-0.10.x for what daily use turns up; 0.11 (done) with formatting of JSON, YAML and TOML by lighted itself, and files of a megabyte on one line opened and typed in quickly; 0.12 (done) with large files, crash safety (and hot exit) and the compatibility section; then 1.0, after a release candidate if one seems wise. First for 1.0: the platforms' last steps (Windows signing, the oldest systems supported written down), then the front page for users.
+0.10.x for what daily use turns up; 0.11 (done) with formatting of JSON, YAML and TOML by lighted itself, and files of a megabyte on one line opened and typed in quickly; 0.12 (done) with large files, crash safety (and hot exit) and the compatibility section; then 0.13 to stabilize (above), and 1.0 after a release candidate. First for 1.0: the platforms' last steps (Windows signing, the oldest systems supported written down), then the front page for users.

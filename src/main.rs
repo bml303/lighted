@@ -74,8 +74,9 @@ fn main() {
     // `lighted FILE...` opens the files; `lighted FOLDER` opens the folder
     // in the file tree, with its tabs as they were; `lighted` alone
     // offers the folders opened before.
-    let (folder, mut files) = match cli::invocation() {
-        cli::Invocation::Run { folder, files } => (folder, files),
+    let (folder, mut files, new_window) = match cli::invocation() {
+        cli::Invocation::Run { folder, files } => (folder, files, false),
+        cli::Invocation::NewWindow => (None, Vec::new(), true),
         cli::Invocation::Help => {
             print!("{}", cli::HELP);
             return;
@@ -107,7 +108,7 @@ fn main() {
     }
     // (Before any thread is started: it may change the environment.)
     platform::adopt_login_path();
-    let restore_session = folder.is_none() && files.is_empty();
+    let restore_session = folder.is_none() && files.is_empty() && !new_window;
     // The first file is the document the window opens with; the others
     // follow once it is there.
     let first = (!files.is_empty()).then(|| files.remove(0));
@@ -139,7 +140,7 @@ fn main() {
     // the event loop (created here because in winit 0.30 only `EventLoop` —
     // not `ActiveEventLoop` — has `create_proxy`).
     let wakeup = event_loop.create_proxy();
-    let mut app = Application::new(editor, theme, wakeup, folder, restore_session);
+    let mut app = Application::new(editor, theme, wakeup, folder, restore_session, new_window);
     app.open_at_start(first, files);
     // From here on the graphics driver is loaded, and lighted ends through
     // `platform::exit`, past the libraries' clean-up (see there).

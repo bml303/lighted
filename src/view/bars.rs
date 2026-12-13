@@ -11,6 +11,11 @@ use crate::view::layout::{MENU_BAR_HEIGHT, MENU_FONT, STATUS_BAR_HEIGHT};
 
 /// Space on each side of a status-bar button's symbol.
 const BUTTON_PADDING: f32 = 6.0;
+/// The least space right of the terminal's button, branch name or not:
+/// the window's corner is hard to click in a Mac's full screen (its hot
+/// corner and the Dock are there), and the button stays where it is when
+/// the branch name comes.
+const CORNER_MARGIN: f32 = 32.0;
 
 /// A button in the status bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +102,8 @@ impl WindowState {
 
     /// The left edge and width of a status-bar button. The file tree's and
     /// the source-control list's are at the left end, the terminal's at the
-    /// right end.
+    /// right end, before the branch name and at least `CORNER_MARGIN` from
+    /// the window's corner.
     pub(crate) fn button_span(&self, button: BarButton) -> (f32, f32) {
         let width = |b: BarButton| self.bar_labels.buttons[b.index()].width + 2.0 * BUTTON_PADDING;
         match button {
@@ -105,7 +111,11 @@ impl WindowState {
             BarButton::Changes => (width(BarButton::Files), width(BarButton::Changes)),
             BarButton::Terminal => {
                 let w = width(BarButton::Terminal);
-                (self.width() - w, w)
+                let right = self
+                    .branch_left()
+                    .map_or(self.width(), |left| left - PADDING / 2.0)
+                    .min(self.width() - CORNER_MARGIN);
+                (right - w, w)
             }
         }
     }
@@ -118,11 +128,10 @@ impl WindowState {
     }
 
     /// Is `(x, y)` on the status message (between the buttons at the left
-    /// and the branch name)?
+    /// and the terminal's button)?
     pub(crate) fn on_status_message(&self, x: f32, y: f32) -> bool {
         y >= self.height() - STATUS_BAR_HEIGHT
             && x >= self.status_text_left()
-            && self.branch_left().is_none_or(|left| x < left - PADDING)
             && x < self.status_right()
     }
 
@@ -132,7 +141,7 @@ impl WindowState {
         left + width + PADDING / 2.0
     }
 
-    /// The right end of the space for the branch name: before the
+    /// The right end of the space for the status message: before the
     /// terminal's button.
     pub(crate) fn status_right(&self) -> f32 {
         self.button_span(BarButton::Terminal).0

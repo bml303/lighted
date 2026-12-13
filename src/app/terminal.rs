@@ -20,7 +20,7 @@ const TERMINAL_FRAME: Duration = Duration::from_millis(16);
 
 /// Commands whose keys still work while the terminal has the keyboard;
 /// every other key press belongs to the shell.
-const PASS_THROUGH: &[Command] = &[
+pub(super) const PASS_THROUGH: &[Command] = &[
     Command::ToggleTerminal,
     Command::NewTerminal,
     Command::NextTerminal,
@@ -388,6 +388,29 @@ impl Application {
             }
         }
         true
+    }
+
+    /// A function key for the terminal that the Mac's menu bar took (see
+    /// `mac_menu`): it is sent as `terminal_key` would have sent it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn terminal_function_key(
+        &mut self,
+        key: winit::keyboard::KeyCode,
+        mods: (bool, bool, bool),
+    ) {
+        self.clear_terminal_selection();
+        let Some(terminal) = self.terminal() else {
+            return;
+        };
+        let app_cursor = terminal.screen().application_cursor();
+        let none = winit::keyboard::Key::Unidentified(winit::keyboard::NativeKey::Unidentified);
+        if let Some(bytes) = key_bytes(key, &none, None, mods, app_cursor) {
+            let scrolled = terminal.screen().scrollback() > 0;
+            terminal.send(&bytes);
+            if scrolled {
+                self.refresh_terminal(); // back to the live screen
+            }
+        }
     }
 
     /// A press in the terminal's screen at `cell`: one click starts a

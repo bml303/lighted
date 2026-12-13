@@ -229,9 +229,17 @@ impl Instance {
 /// The running instances. Sockets nobody listens on any more are
 /// removed: their instance has ended without doing so. One too busy to
 /// say what it has open within `DESCRIBE_TIMEOUT` is passed over.
+///
+/// This process's own socket is left out: an editor asking from its event
+/// loop would otherwise wait on itself, the event loop being the one to
+/// answer, until the timeout.
 fn instances(cwd: &Path) -> Vec<Instance> {
+    let me = std::process::id();
     let mut found = Vec::new();
     for path in socket::sockets() {
+        if is_socket_of(&path, me) {
+            continue;
+        }
         match socket::call(&path, "describe", &json!({}), cwd, DESCRIBE_TIMEOUT) {
             Ok(description) => found.push(Instance::from_description(path, &description)),
             Err(CallError::Gone) => {
@@ -241,6 +249,14 @@ fn instances(cwd: &Path) -> Vec<Instance> {
         }
     }
     found
+}
+
+/// Whether `socket` is the one process `pid` listens on (`<pid>.sock`).
+fn is_socket_of(socket: &Path, pid: u32) -> bool {
+    socket
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem == pid.to_string())
 }
 
 /// Another running lighted that has `folder` in its file tree, if one
@@ -357,6 +373,13 @@ mod tests {
             root: root.map(PathBuf::from),
             documents: documents.iter().map(PathBuf::from).collect(),
         }
+    }
+
+    #[test]
+    fn an_instance_does_not_ask_its_own_socket() {
+        assert!(is_socket_of(Path::new("/run/lighted/4242.sock"), 4242));
+        assert!(!is_socket_of(Path::new("/run/lighted/42421.sock"), 4242));
+        assert!(!is_socket_of(Path::new("/run/lighted/424.sock"), 4242));
     }
 
     /// A folder is open in one window: the window with that very folder is

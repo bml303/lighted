@@ -669,6 +669,16 @@ impl WindowState {
             }
         }
 
+        // The line numbers of a fold's first line and of the line after it:
+        // a band behind them (a click there opens the fold).
+        let mut fold_number_color = rgba(self.theme.info);
+        fold_number_color[3] = 0.3;
+        for &(_, v) in &shown {
+            for (rx, ry, rw, rh) in self.fold_number_rects(v) {
+                push_rect(&mut vertices, rx, ry, rw, rh, fold_number_color);
+            }
+        }
+
         // The bracket pair at the cursor: a tint and a line underneath.
         let mut bracket_color = rgba(self.theme.foreground);
         for (rx, ry, rw, rh) in &bracket_rects {
@@ -1329,11 +1339,9 @@ impl WindowState {
                     })
                     .unwrap_or_default()
             });
-        // As much as fits before the branch name, or the terminal's
-        // button: the rest is cut off, with "…".
-        let right = self
-            .branch_left()
-            .map_or(self.status_right(), |left| left - PADDING);
+        // As much as fits before the terminal's button: the rest is cut
+        // off, with "…".
+        let right = self.status_right() - PADDING / 2.0;
         let char_width = self.char_width * 13.0 / self.font_size;
         let columns = ((right - self.status_text_left()) / char_width).max(1.0) as usize;
         let msg = if msg.chars().count() > columns {

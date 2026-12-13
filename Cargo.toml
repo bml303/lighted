@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.12.7"
+version = "0.12.8"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -74,6 +74,10 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22.2", default-features = false }
+# Whether the menu bar was reached by a key or by a click: a function key
+# it takes goes on to the terminal when that has the keyboard.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 
 [target.'cfg(windows)'.dependencies]
 # AF_UNIX sockets (Windows 10 1803 and later), for the MCP bridge: std

@@ -179,7 +179,7 @@ pub(crate) struct Application {
     #[cfg(target_os = "macos")]
     mac_menu: Option<muda::Menu>,
     #[cfg(target_os = "macos")]
-    menu_events: Option<std::sync::mpsc::Receiver<muda::MenuId>>,
+    menu_events: Option<std::sync::mpsc::Receiver<(muda::MenuId, bool)>>,
     mcp_pending: Vec<mcp::Pending>,
     /// Changes agents have proposed (see `app::review`), questions they
     /// asked (see `app::ask`), the calls waiting for a decision or an
@@ -227,6 +227,11 @@ pub(crate) struct Application {
     /// with its tabs; and remember on quit what is open then (see
     /// `app::session`).
     restore_session: bool,
+    /// Started by New Window: offer the recent folders as `restore_session`
+    /// does, but open nothing of the last session (the window it is from
+    /// may still have it open), and keep no session until a folder is
+    /// opened.
+    new_window: bool,
     keep_session: bool,
     /// The last session was opened in this run (or there was none to).
     session_restored: bool,
@@ -279,13 +284,15 @@ impl Application {
     /// threads (the LSP reader, file dialogs) wake the event loop;
     /// `initial_root` is a folder given on the command line;
     /// `restore_session` says to open what the window had last time and
-    /// offer the recent folders (nothing was given on the command line).
+    /// offer the recent folders (nothing was given on the command line);
+    /// `new_window` that this is a window started by New Window.
     pub(crate) fn new(
         editor: Editor,
         theme: Theme,
         wakeup: winit::event_loop::EventLoopProxy<()>,
         initial_root: Option<std::path::PathBuf>,
         restore_session: bool,
+        new_window: bool,
     ) -> Self {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
         let watcher = {
@@ -377,6 +384,7 @@ impl Application {
             session_folder: None,
             backups: backups::Backups::new(),
             restore_session,
+            new_window,
             initial_root,
             initial_place: None,
             initial_files: Vec::new(),
@@ -597,10 +605,11 @@ impl winit::application::ApplicationHandler for Application {
         // Apply the user's keymap file (and report anything wrong with it).
         self.reload_keymap(false);
         self.reload_snippets(false);
-        let offer_folders = std::mem::take(&mut self.restore_session);
-        if offer_folders {
+        let restore = std::mem::take(&mut self.restore_session);
+        if restore {
             self.restore_session();
         }
+        let offer_folders = restore || std::mem::take(&mut self.new_window);
         // What the command line named: the place in the first file, then
         // the other files — and the first one is shown.
         let first = self.editors.first().map(|editor| editor.id);

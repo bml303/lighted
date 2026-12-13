@@ -48,7 +48,7 @@ lighted .               # this folder in the file tree
 lighted src/main.rs:42  # a file, at line 42
 ```
 
-- **Open a folder** with **Ctrl+Shift+O**, or one opened before with **Ctrl+Alt+O**. The file tree shows it, and the tabs it had come back. A folder is open in one window at a time.
+- **Open a folder** with **Ctrl+Shift+O**, or one opened before with **Ctrl+Alt+O**. The file tree shows it, and the tabs it had come back. A folder is open in one window at a time; **Ctrl+Shift+N** opens another window.
 - **Find a command** with **Ctrl+Shift+P**: every command is in the palette, with its key. The menus have them too.
 - **Settings**: **Ctrl+,** opens `settings.toml`, with every setting and what it does. Saving it applies it. Keys can be changed in `keymap.json` (see [Custom key bindings](docs/GUIDE.md#custom-key-bindings)).
 - **Install the language server** of your language when the status bar asks for it: it says which, and a click copies the command.
