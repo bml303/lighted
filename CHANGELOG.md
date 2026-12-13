@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.1
+
+- **The oldest systems supported**, written down in the README and checked: Linux with glibc 2.35 (Ubuntu 22.04), macOS 11, and **Windows 10 version 1809**, not 1803 as said before: the terminal needs Windows' pseudo-console, which came with 1809.
+
 ## 0.12.0
 
 Not losing work, and large files: what 0.11.1 to 0.11.4 brought (see each below).
