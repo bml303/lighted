@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.4
+
+- A file with a very long line opens quickly: a 1 MB JSON file on one line (a CycloneDX SBOM) took 6–7 s before its window answered, and now takes under a second. Laying out a line looked at all of its colors for each word in it, so the time grew with the square of the line's length. The fix is in the text layout library, cosmic-text, which lighted carries a patched copy of (`vendor/cosmic-text`) until a release of it has the fix.
+
 ## 0.10.3
 
 - A program that writes to the **terminal** in many small pieces (an agent's spinner, a progress bar) no longer takes a whole core and freezes the window: the screen is shown at most 60 times a second, and only the rows that changed are laid out anew. A loop printing 100 times a second took 100% of a core and made the window unresponsive; it now takes about 16%.
