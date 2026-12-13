@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.11.4
+
+- **What 1.0 will keep**, written down in the README's new *Compatibility* section: from 1.0 on, an update within 1.x keeps the settings, the keymap file and its command names, the snippets file, where these files are and the environment variables naming them, the command line, the MCP tools' names and parameters, and what is read of Zed's themes and queries. Not promised: the session and the backups, which lighted moves over itself, the default key bindings, the look and wording, and the Alt+S channel, an experiment.
+
 ## 0.11.3
 
 - **A file with a line over 4 MB opens at once**, read-only, with that line shown broken into pieces of 10 kB; the status bar says so. 20 MB of JSON on one line took 5 s and 5 GB to show, as the text layout lays out a line whole; it now opens in a tenth of a second. Format Document (JSON, YAML, TOML) makes it an ordinary editable document, which saving writes formatted (half a second for those 20 MB). The pieces are never saved; a reload from disk shows the file broken up or not, as its lines now need.
