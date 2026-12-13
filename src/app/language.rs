@@ -84,10 +84,9 @@ impl Application {
             .lsp_open
             .iter()
             .filter(|(id, open)| {
-                !self
-                    .editors
-                    .iter()
-                    .any(|e| e.id == **id && uri_of(e).as_deref() == Some(open.uri.as_str()))
+                !self.editors.iter().any(|e| {
+                    e.id == **id && !e.large && uri_of(e).as_deref() == Some(open.uri.as_str())
+                })
             })
             .map(|(id, _)| *id)
             .collect();
@@ -161,8 +160,8 @@ impl Application {
             return;
         }
         // Untitled documents and languages without a server have nothing
-        // to analyze.
-        let Some(source) = editor.source.as_deref() else {
+        // to analyze; a large file would keep its server busy for long.
+        let Some(source) = editor.source.as_deref().filter(|_| !editor.large) else {
             return;
         };
         let Some(server) = language::for_path(source).and_then(|l| l.server.as_ref()) else {

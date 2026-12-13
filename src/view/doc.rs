@@ -290,7 +290,7 @@ impl WindowState {
         );
         hint_buffer.set_size(None, None);
 
-        let mut highlighter = Highlighter::new(editor.syntax_path(), &self.theme);
+        let mut highlighter = Highlighter::new(editor.colored_path(), &self.theme);
         let hints = Hints::default();
         let folds = Folds::default();
         set_document_text(
@@ -473,7 +473,10 @@ impl WindowState {
 
     pub(crate) fn rehighlight_doc(&mut self, doc: usize, editor: &Editor) {
         for idx in self.views_of(doc) {
-            self.views[idx].highlighter = Highlighter::new(editor.syntax_path(), &self.theme);
+            if idx == 0 && self.first_view_pending {
+                continue; // laid out once the settings are in force
+            }
+            self.views[idx].highlighter = Highlighter::new(editor.colored_path(), &self.theme);
             self.resync_view_text(idx, editor, true);
             self.views[idx].gutter_lines = changed_lines(editor);
         }

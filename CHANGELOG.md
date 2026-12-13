@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.11.1
+
+- **Large files open quickly**: a file over 4 MB is shown without syntax colors and is not given to a language server, and the status bar says so. A file that grows past 4 MB on disk, or shrinks below it, follows when it is reloaded. Coloring costs about 0.2 s and 100 MB of memory for each megabyte of code: a 20 MB Rust file took about 3 s and well over a gigabyte to open, and now takes a tenth of a second and 400 MB. A 200 MB log opens in under a second.
+- The file named on the command line is laid out once, after the settings are read. A font or theme in the settings laid it out a second time, which for a 200 MB log took 2.9 GB of memory instead of 1.7 GB.
+
 ## 0.11.0
 
 - **YAML and TOML formatted by lighted itself**, like JSON: Format Document (Ctrl+Shift+I), Format Selection, `format_on_save` and the agents' `format_document`. YAML with pretty_yaml, indented by the document's indentation in spaces; TOML with taplo, as `taplo fmt` does it. What strings say and the comments stay; text that does not parse is left alone, and the status bar names the line.

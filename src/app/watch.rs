@@ -227,14 +227,30 @@ impl Application {
             }
         };
         editor.binary = binary;
+        let resized = editor.follow_size(bytes.len());
         editor.read_only = false;
         editor.reload(&text);
         editor.read_only = true;
         editor.dirty = false;
+        if resized {
+            self.size_class_changed(idx);
+        }
         if let Some(state) = self.window_state.as_mut() {
             state.rebuild_tabs(&self.editors);
             state.window.request_redraw();
         }
+    }
+
+    /// Document `idx` was reloaded and crossed `LARGE_FILE`: color it
+    /// anew from scratch (or not at all), before its views would have
+    /// followed the reload by parsing it, and give it to its language
+    /// server or take it away.
+    fn size_class_changed(&mut self, idx: usize) {
+        self.editors[idx].diagnostics.clear();
+        if let Some(state) = self.window_state.as_mut() {
+            state.rehighlight_doc(idx, &self.editors[idx]);
+        }
+        self.ensure_lsp();
     }
 
     /// The file of document `idx` may have changed: compare, then reload
@@ -268,7 +284,12 @@ impl Application {
             return;
         };
         editor.format = format;
-        if !editor.reload(&held) {
+        let resized = editor.follow_size(bytes.len());
+        let reloaded = editor.reload(&held);
+        if resized {
+            self.size_class_changed(idx);
+        }
+        if !reloaded {
             return;
         }
         if let Some(state) = self.window_state.as_mut() {

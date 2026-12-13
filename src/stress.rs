@@ -4,9 +4,9 @@
 //! line looked at all of its colors for every word in it.
 //!
 //! The data is made here, from a fixed seed, rather than kept in files:
-//! one-line JSON and JavaScript, many short lines, a line of emoji,
-//! right-to-left and combining characters, brackets nested thousands deep,
-//! and bytes of every kind for decoding.
+//! one-line JSON and JavaScript, many short lines, a large log, a line
+//! of emoji, right-to-left and combining characters, brackets nested
+//! thousands deep, and bytes of every kind for decoding.
 //!
 //! Two kinds of test:
 //! - `survives_*`: the editor's work on the text (open, highlight, lay
@@ -129,6 +129,26 @@ fn many_lines(lines: usize) -> String {
     out
 }
 
+/// Lines of a log, about `bytes` of them.
+fn log_lines(bytes: usize) -> String {
+    let mut random = Random(0x106);
+    let levels = ["INFO", "DEBUG", "WARN", "ERROR"];
+    let mut out = String::new();
+    let mut n = 0;
+    while out.len() < bytes {
+        n += 1;
+        out.push_str(&format!(
+            "2026-12-13T07:{:02}:{:02}Z {} [worker-{}] request {n} handled in {} ms\n",
+            random.below(60),
+            random.below(60),
+            random.pick(&levels),
+            random.below(16),
+            random.below(500),
+        ));
+    }
+    out
+}
+
 /// One line of about `chars` characters from many scripts: emoji (with
 /// skin tones and joiners), flags, CJK, Arabic and Hebrew (right to
 /// left), combining accents, zero-width and other unusual spaces, tabs.
@@ -219,7 +239,7 @@ impl Pane {
         let mut font_system = font_system;
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
         buffer.set_size(Some(1200.0), Some(800.0));
-        let highlighter = Highlighter::new(editor.source.as_deref(), &theme);
+        let highlighter = Highlighter::new(editor.colored_path(), &theme);
         let mut pane = Pane {
             editor,
             theme,
@@ -416,7 +436,16 @@ fn survives_minified_javascript() {
 #[test]
 #[ignore = "slow in a debug build: cargo test --release stress:: -- --ignored"]
 fn survives_many_lines() {
-    exercise("big.rs", &many_lines(300_000));
+    // (Under `LARGE_FILE`, so that it is colored.)
+    exercise("big.rs", &many_lines(250_000));
+}
+
+#[test]
+#[ignore = "slow in a debug build: cargo test --release stress:: -- --ignored"]
+fn survives_a_large_file() {
+    let text = log_lines(3 * crate::editor::LARGE_FILE);
+    assert!(Pane::open("app.rs", &text, FontSystem::new()).editor.large);
+    exercise("app.rs", &text);
 }
 
 #[test]
