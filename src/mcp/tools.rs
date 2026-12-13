@@ -453,6 +453,8 @@ mod tests {
         }
         assert!(exists("editor_state"));
         assert!(exists("show_in_editor"));
+        // (lighted's own questions to its instances: not for agents.)
         assert!(!exists("describe"));
+        assert!(!exists("come_forward"));
     }
 }

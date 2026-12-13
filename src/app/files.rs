@@ -182,7 +182,7 @@ impl Application {
                         self.open_file(path);
                     }
                 }
-                DialogResult::OpenFolder(path) => self.open_folder(path),
+                DialogResult::OpenFolder(path) => self.open_folder_chosen(path),
                 DialogResult::SaveAs(id, path) => {
                     // The tab may have moved (or been closed) meanwhile.
                     let Some(idx) = self.editors.iter().position(|e| e.id == id) else {

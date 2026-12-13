@@ -91,6 +91,20 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // A folder is open in one window only: if another lighted has it, that
+    // window comes to the front, and this one is not made.
+    if let Some(folder) = &folder
+        && files.is_empty()
+        && let Some(open) = mcp::bridge::instance_with_folder(folder)
+        && mcp::bridge::bring_forward(&open)
+    {
+        println!(
+            "lighted: {} is open in another window (pid {}), brought to the front.",
+            open.root.as_deref().unwrap_or(folder).display(),
+            open.pid
+        );
+        return;
+    }
     // (Before any thread is started: it may change the environment.)
     platform::adopt_login_path();
     let restore_session = folder.is_none() && files.is_empty();
