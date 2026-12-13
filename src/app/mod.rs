@@ -560,8 +560,15 @@ impl winit::application::ApplicationHandler for Application {
         state.window.request_redraw();
         self.window_state = Some(state);
         // The user's settings, and zoom and word wrap as they were last
-        // time.
+        // time. The first document is laid out only then: a font or theme
+        // of the settings would otherwise lay it out a second time, which
+        // in a large file takes a second and twice the memory.
         self.load_settings(false);
+        if let Some(state) = self.window_state.as_mut() {
+            state.first_view_pending = false;
+            state.reset_view(0, &self.editors[0]);
+        }
+        self.sync_active_tab();
         if let Some(migrated) = migrated {
             self.notify(migrated);
         }

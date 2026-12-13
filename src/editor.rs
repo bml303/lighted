@@ -264,6 +264,11 @@ pub struct Editor {
     /// How the file writes its line breaks, and whether it has a byte-order
     /// mark: kept for saving (see `TextFormat`).
     pub format: TextFormat,
+    /// The file was larger than `LARGE_FILE` when it was opened or last
+    /// reloaded from disk (typing does not change it): it is shown
+    /// without syntax colors and not given to a language server,
+    /// which would take seconds and gigabytes (see `colored_path`).
+    pub large: bool,
     /// The snippet being filled in, if any.
     snippet: Option<SnippetSession>,
 }
@@ -487,6 +492,11 @@ const CHANGE_LOG_LIMIT: usize = 256;
 /// start over from the full text instead.
 const CHANGE_LOG_MAX_INSERT: usize = 1 << 20;
 
+/// A file larger than this, in bytes, opens without syntax colors or a
+/// language server. Parsing for colors costs about 0.2 s and 100 MB of
+/// memory for each megabyte of code, so this keeps opening under a second.
+pub const LARGE_FILE: usize = 4 << 20;
+
 /// Maximum number of undo entries kept per document.
 const UNDO_LIMIT: usize = 500;
 
@@ -516,10 +526,12 @@ impl Editor {
         // Only a real file has content on disk to compare against later
         // (its bytes, as they are there).
         let mut disk_hash = None;
+        let mut large = false;
         let (source, text) = match path {
             Some(p) => match fs::read(p) {
                 Ok(bytes) => {
                     disk_hash = Some(content_hash(&bytes));
+                    large = bytes.len() > LARGE_FILE;
                     let text = match crate::media::open(&bytes) {
                         crate::media::Opened::Binary(text, media) => {
                             binary = Some(media);
@@ -569,6 +581,7 @@ impl Editor {
             snippet: None,
             binary,
             format,
+            large,
         }
     }
 
@@ -593,6 +606,7 @@ impl Editor {
             diff: None,
             snippet: None,
             binary: None,
+            large: false,
             format: TextFormat::default(),
         }
     }
@@ -632,6 +646,19 @@ impl Editor {
             Some(diff) => diff.path.to_str(),
             None => self.source.as_deref(),
         }
+    }
+
+    /// The file was read anew, `bytes` long: whether it is `large` now.
+    /// Returns whether that changed.
+    pub fn follow_size(&mut self, bytes: usize) -> bool {
+        let large = bytes > LARGE_FILE;
+        std::mem::replace(&mut self.large, large) != large
+    }
+
+    /// The name that picks the syntax colors (see `syntax_path`), or
+    /// `None` for none: a large file is shown as plain text.
+    pub fn colored_path(&self) -> Option<&str> {
+        if self.large { None } else { self.syntax_path() }
     }
 
     /// Tab label: name + dirty dot + close affordance.
@@ -2723,6 +2750,36 @@ mod tests {
             assert!(e.undo(), "op {op}");
             assert_eq!(e.lines(), &["hello world"], "op {op}");
         }
+    }
+
+    #[test]
+    fn a_large_file_is_shown_without_colors() {
+        let dir = std::env::temp_dir().join(format!("lighted-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (small, large) = (dir.join("small.rs"), dir.join("large.rs"));
+        std::fs::write(&small, "x".repeat(LARGE_FILE)).unwrap();
+        std::fs::write(&large, "x".repeat(LARGE_FILE + 1)).unwrap();
+        let (small, large) = (Editor::load(Some(&small)), Editor::load(Some(&large)));
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(!small.large);
+        assert!(
+            small
+                .colored_path()
+                .is_some_and(|p| p.ends_with("small.rs"))
+        );
+        assert!(large.large);
+        assert_eq!(large.colored_path(), None);
+        // Still a Rust file, for what is not colors (comments, formatting).
+        assert!(large.syntax_path().is_some_and(|p| p.ends_with("large.rs")));
+        assert!(!large.read_only);
+
+        // Read anew from disk at another size: it follows.
+        let mut e = small;
+        assert!(!e.follow_size(LARGE_FILE), "no change");
+        assert!(e.follow_size(LARGE_FILE + 1));
+        assert_eq!(e.colored_path(), None);
+        assert!(e.follow_size(10));
+        assert!(e.colored_path().is_some());
     }
 
     #[test]

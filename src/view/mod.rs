@@ -60,6 +60,10 @@ use crate::view::sidebar::SidebarEntry;
 pub(crate) struct WindowState {
     /// The active color scheme; drives chrome, text, gutter, diagnostics.
     pub(crate) theme: Theme,
+    /// The first view is still empty, its document not laid out yet:
+    /// that waits until the settings are in force (see
+    /// `Application::resumed`), and a restyle meanwhile leaves it alone.
+    pub(crate) first_view_pending: bool,
 
     pub(crate) instance: wgpu::Instance,
     pub(crate) device: wgpu::Device,
@@ -502,11 +506,13 @@ impl WindowState {
             rect_vertex_buffer,
             pictures,
             window,
+            first_view_pending: true,
         };
-        // Font metrics (and with them the line-number digit width), then the
-        // first document's view (shaped, highlighted, sized).
+        // Font metrics (and with them the line-number digit width), then a
+        // view for the first document, empty until the settings are in
+        // force (see `Application::resumed`).
         state.set_font_size(DEFAULT_FONT_SIZE);
-        state.add_view(editor, 0);
+        state.add_view(&Editor::new_empty(), 0);
         // Populate the sidebar's entries + shaped buffer (open by default).
         state.rebuild_sidebar();
         Ok(state)
