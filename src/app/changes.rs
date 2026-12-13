@@ -138,10 +138,8 @@ impl Application {
             (None, 1) => "1 change".to_string(),
             (None, n) => format!("{n} changes"),
         };
-        let next = self.keymap.key_name(Command::NextChange);
-        let prev = self.keymap.key_name(Command::PrevChange);
         Some(format!(
-            "{where_} · {next} / {prev} next / previous · Enter goes to the file"
+            "{where_} · Tab / Shift+Tab next / previous · Enter goes to the file"
         ))
     }
 

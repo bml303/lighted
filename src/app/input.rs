@@ -310,6 +310,22 @@ impl Application {
                 self.decide_active_proposal(false);
                 return;
             }
+            // Tab and Shift+Tab in a diff go to the next and the previous
+            // change (in a read-only tab they have nothing else to do).
+            if key_code == Tab
+                && self.window_state.as_ref().is_some_and(|s| {
+                    let mods = s.modifiers;
+                    self.editors[s.active_doc()].diff.is_some()
+                        && !(mods.control_key() || mods.alt_key() || mods.super_key())
+                })
+            {
+                let back = self
+                    .window_state
+                    .as_ref()
+                    .is_some_and(|s| s.modifiers.shift_key());
+                self.step_change(!back);
+                return;
+            }
             // Enter in a diff goes to that line of the file; in a review
             // tab it would leave the proposal, so it says how to decide.
             if matches!(key_code, Enter | NumpadEnter) {
