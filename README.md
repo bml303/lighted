@@ -31,9 +31,9 @@ attributes of that line — no extra render passes.
 ## Run it
 
 ```sh
-cargo run                  # opens what was open when you last quit
+cargo run                  # offers the folders opened before, each with its tabs
 cargo run -- path/to/file  # opens a file
-cargo run -- path/to/dir   # opens a folder in the file tree
+cargo run -- path/to/dir   # opens a folder in the file tree, with its tabs
 ```
 
 The program itself takes any number of files, one folder, and a place in a file:
@@ -172,11 +172,14 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Enter** in the replace field — replace the current match and move to the next; **Ctrl+Enter** — replace all (one undo step)
 
 **Session:**
-- Started without arguments, lighted opens what was open when it was last quit: the folder in the file tree, the files in their panes and tab order, each at its cursor and scroll position, and the tab that had the keyboard. Files that no longer exist are skipped; previews and diffs are not remembered; a file that was open in two panes comes back in the first.
-- The session is written on quit to `~/.config/lighted/session.json` (or the path in `$LIGHTED_SESSION`). A run started with a file as its argument does not restore it, and overwrites it only if a folder was opened in the meantime; one started with a folder opens just that folder, and is remembered on quit.
-- Also remembered: the window's size and whether it was maximized — the window opens like that at every start, with or without arguments — and whether the terminal panel was open and how tall, which comes back with the session.
-- **Documents without a file are kept whole.** Quitting does not ask about them: an untitled tab with text in it is back at the next start, unsaved as it was (closing such a tab, or opening another folder, still asks). A run that does not restore the session takes them along, so they are not lost.
-- While the app runs, the session is written again every half minute in which something about it changed — a crash or a killed session loses little.
+- **Each folder keeps its tabs.** Opening a folder — from the list at start, **Ctrl+Alt+O**, **Ctrl+Shift+O** or `lighted DIR` — opens the files that were open in it when it was last left: in their panes and tab order, each at its cursor and scroll position, with the tab that had the keyboard, and the terminal if it was open. Files that no longer exist are skipped; previews and diffs are not remembered; a file that was open in two panes comes back in the first. Each folder's session is a file in `~/.config/lighted/sessions/`.
+- **Started without arguments**, lighted lists the folders opened before (as **Ctrl+Alt+O** does): **Enter** opens one with its tabs, **Escape** starts without one. A run started with a file opens just that file, and writes no folder's session unless a folder is opened.
+- The window's own session is `~/.config/lighted/session.json` (or the path in `$LIGHTED_SESSION`, with the folders' sessions in `sessions/` beside it): the window's size and whether it was maximized — the window opens like that at every start, with or without arguments — the terminal panel's height, and the documents without a file. Until 0.11.2 there was one session, of the last folder; at the first start it becomes that folder's session.
+- **Documents without a file are kept whole**, by the window rather than a folder. Quitting does not ask about them: an untitled tab with text in it is back at the next start without arguments, unsaved as it was (closing such a tab still asks). Moving on to another folder takes them along. A run started with a file takes them along, so they are not lost.
+- While the app runs, the session is written again every half minute in which something about it changed, and within seconds of a change to a document without a file — a crash or a killed session loses little.
+- **Quitting keeps unsaved changes** (hot exit). Ctrl+Q, or moving on to another folder, does not ask about unsaved changes to files: they are kept (in the backup folder below) for the folder that was open, and when it is opened again its files come back with the changes, unsaved as they were (**Ctrl+Z** takes them away), and the status bar says so, also if a file was changed on disk since. A file opened elsewhere before then gets its changes back too. Read-only documents still ask, and if the changes cannot be written, nothing closes and the status bar says why. The setting `hot_exit = false` asks as before.
+- **Unsaved changes survive a crash.** A few seconds after a document changes, its unsaved text is copied to `~/.config/lighted/backup/` (or the folder in `$LIGHTED_BACKUP`); the copy goes once the changes are saved or dropped, and they go when lighted quits normally, unless kept for next time (above). After a crash, a power cut or a killed lighted, the next start opens those documents with the unsaved changes back (**Ctrl+Z** takes them away again), and the status bar says so; also if the file was changed on disk since. A second lighted window leaves the backups of one that is running alone.
+- **Saving writes a file whole or not at all**: to a temporary file beside it, flushed to the disk, then renamed over it, keeping its permissions and writing through a symbolic link to the file it names. A file with several names (hard links), one owned by someone else, or one in a folder where no file can be made is written in place, as before. `session.json` and the other files lighted writes for itself are written the same way.
 
 **Settings:**
 - **Ctrl+,** (or **Open Settings File** in the File menu and the palette) opens `~/.config/lighted/settings.toml` (or `$XDG_CONFIG_HOME/lighted/settings.toml`, or the path in `$LIGHTED_SETTINGS`), a [TOML](https://toml.io) file with every setting in it, each with a comment saying what it does. Settings it does not have yet are added (with their defaults) when you open it. Saving the file applies it at once; anything wrong with it is said in the status bar, and the rest still applies. While you edit it, what is wrong is marked where it is, like a language server's diagnostics (hover, the status bar, the Problems list, F8): a value of the wrong kind or out of range, a theme or font that is not there, TOML that does not parse (errors), a setting lighted does not know, with the one you may have meant (a warning). A setting commented out (`# theme = "one dark"`) or left out has its default.
@@ -192,6 +195,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `terminal_font_family` — the terminal's font, by name (`"JetBrains Mono"`). Default: the documents' font. A Nerd Font is not needed for a prompt's icons: they come with the app.
   - `terminal_font_size` — the terminal's font size in percent of the documents' (at the same zoom), 50 to 200, default 100: `80` is smaller, `120` larger.
   - `terminal_copy_on_select` — text selected in the terminal goes to the clipboard as soon as the mouse button is released, without Ctrl+Shift+C, default `true`.
+  - `hot_exit` — `false` asks about unsaved changes when lighted quits or opens another folder, instead of keeping them for next time; default `true`.
   - `format_on_save` — `true` has the language server (for JSON, YAML and TOML, lighted itself) format a document before it is saved, default `false`.
   - `inlay_hints` — show the language server's inlay hints (see *Language server*), default `true`.
   - `sticky_scroll` — keep the lines the top of a pane is inside of in sight (see *Sticky scroll*), default `true`.
@@ -207,8 +211,8 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Esc** or a plain click goes back to a single cursor.
 
 **File shortcuts:**
-- **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree. Moving on from another folder closes all tabs first (they belong to the project being left), after asking about unsaved changes.
-- **Ctrl+Alt+O** (Cmd+Option+O on a Mac) — open a folder opened before: the palette lists the last 20, most recent first (`~/.config/lighted/recent_folders.json`); type to narrow them down, **Enter** opens.
+- **Ctrl+O** — open file(s); **Ctrl+Shift+O** — open a folder in the file tree. Moving on from another folder closes its tabs first (they belong to the project being left, which keeps their unsaved changes; documents without a file come along), or with `hot_exit = false` asks about unsaved changes first.
+- **Ctrl+Alt+O** (Cmd+Option+O on a Mac) — open a folder opened before, with its tabs: the palette lists the last 20, most recent first (`~/.config/lighted/recent_folders.json`); type to narrow them down, **Enter** opens. Starting lighted without arguments shows the same list.
 - **Ctrl+S** — save (asks for a name if the document is untitled); **Ctrl+Shift+S** — save as; **Ctrl+Alt+S** — save all documents with unsaved changes (untitled ones are left for you to name)
 
 **Completion** (in files whose language server is running, see *Languages*):
@@ -295,7 +299,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 
 **Tab shortcuts:**
 - **Ctrl+N** — new tab
-- **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same)
+- **Ctrl+W** — close tab (asks first if it has unsaved changes: **S** save, **D** discard, **Esc** cancel; quitting asks the same with `hot_exit = false`)
 - **Ctrl+Tab / Ctrl+Shift+Tab** — cycle the tabs of the focused pane
 - A **single click** on a file in the tree opens it in a *preliminary* tab, its title in italics: the next file clicked takes that tab over, so browsing does not pile up tabs. A **double click** on the file or on the tab — or editing the file — makes the tab a lasting one. Files opened any other way (Ctrl+P, dialogs, search results, Enter in the tree) get lasting tabs.
 
@@ -352,7 +356,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Go to Matching Bracket / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
 - **View** — Toggle Sidebar / Zoom In (`Ctrl+=`) / Zoom Out (`Ctrl+-`) / Reset Zoom (`Ctrl+0`). Zoom scales the whole window — document, menus, tabs, file tree and status bar — in steps of 10%, from 50% to 300%. The zoom is remembered between sessions (see *Settings*).
 - **Esc** — close an open menu
-- **On a Mac** the menus are in the screen's menu bar, not in the window. In front is the **lighted** menu: About, Settings and the Keymap file, the system's Services and Hide, and Quit (which asks about unsaved changes, as Cmd+Q does). Behind is the **Window** menu: Minimize (Cmd+M), Zoom, Full Screen. The menus show the shortcuts with Cmd; those with only Ctrl or Option are left to the window, so that the terminal and typing keep them. The window keeps the Mac's own buttons, under a title bar that shows through to lighted's colors. The menus are also in the window, next to those buttons, and lighted draws the title; with `custom_title_bar = false` they are only in the menu bar and the strip is empty.
+- **On a Mac** the menus are in the screen's menu bar, not in the window. In front is the **lighted** menu: About, Settings and the Keymap file, the system's Services and Hide, and Quit (which keeps unsaved changes, as Cmd+Q does). Behind is the **Window** menu: Minimize (Cmd+M), Zoom, Full Screen. The menus show the shortcuts with Cmd; those with only Ctrl or Option are left to the window, so that the terminal and typing keep them. The window keeps the Mac's own buttons, under a title bar that shows through to lighted's colors. The menus are also in the window, next to those buttons, and lighted draws the title; with `custom_title_bar = false` they are only in the menu bar and the strip is empty.
 - **Title bar** — with `"custom_title_bar": true`, the menu bar is the window's title bar: the window's buttons at its ends where the desktop puts them (on GNOME, as its button layout says), the window's title in the middle and the version before the buttons. Drag its empty part to move the window, double-click it to maximize or restore, right-click it for the window menu; the window's edges and corners resize it. Without the system's title bar there is no window shadow either: a thin border frames the window instead. On Linux it is off by default because KDE and other desktops draw a proper title bar of their own; on GNOME, which leaves title bars to the apps, nothing native is lost. **On Windows** it is on by default (`false` brings back the system's title bar): the buttons are as wide as the system's, and Windows keeps the window's shadow, border and rounded corners, so lighted draws no border of its own. Snap Layouts, shown when the mouse rests on the system's maximize button, are not offered; dragging the bar to a screen edge still snaps the window.
 
 **Coding agents (MCP):** a coding agent such as Claude Code can see what the editor knows that the files on disk do not. That is what you are looking at (the active file, the cursor and the selected text), changes you have not saved, and the language servers' answers. `lighted --mcp` is the [MCP](https://modelcontextprotocol.io) server the agent starts. It passes the agent's questions to the running lighted that has the agent's project open: the window whose folder holds the agent's current directory, or else one with a file of it open. For Claude Code:

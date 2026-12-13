@@ -32,15 +32,30 @@ impl Application {
         self.perform_unless_unsaved(PendingAction::Quit);
     }
 
+    /// Would `action` lose `editor`'s unsaved changes? Quitting loses
+    /// nothing of the documents the session keeps, and with hot exit
+    /// (`keeps_unsaved`) nothing of files either; leaving a folder then
+    /// loses nothing at all.
+    fn loses(&self, action: PendingAction, editor: &Editor) -> bool {
+        editor.dirty
+            && match action {
+                PendingAction::CloseTab(id) => editor.id == id,
+                PendingAction::Quit => {
+                    !(self.lives_in_session(editor) || self.keeps_unsaved(editor))
+                }
+                PendingAction::OpenFolder => {
+                    !(self.goes_along(editor) || self.keeps_unsaved(editor))
+                }
+            }
+    }
+
     /// Carry out `action`, which loses every document's unsaved changes —
     /// or, if there are any, ask first.
     pub(crate) fn perform_unless_unsaved(&mut self, action: PendingAction) {
-        // (Quitting loses nothing of the documents the session keeps.)
-        let quit = matches!(action, PendingAction::Quit);
         let dirty: Vec<&Editor> = self
             .editors
             .iter()
-            .filter(|e| e.dirty && !(quit && self.lives_in_session(e)))
+            .filter(|e| self.loses(action, e))
             .collect();
         let what = match dirty.as_slice() {
             [] => {
@@ -94,11 +109,21 @@ impl Application {
         match action {
             PendingAction::Quit => {
                 self.save_session();
-                self.should_quit = true;
+                if self.keep_unsaved(false) {
+                    self.should_quit = true;
+                }
             }
             PendingAction::OpenFolder => {
                 if let Some(path) = self.next_folder.take() {
+                    // (The folder being left keeps its tabs for next time,
+                    // and with hot exit what is unsaved in its files.)
+                    self.save_session();
+                    if !self.keep_unsaved(true) {
+                        return;
+                    }
+                    let along = self.take_along();
                     self.close_all_tabs();
+                    self.bring_along(along);
                     self.show_folder(path);
                 }
             }
@@ -123,8 +148,7 @@ impl Application {
             .enumerate()
             .filter(|(_, e)| match action {
                 PendingAction::CloseTab(id) => e.id == id,
-                PendingAction::Quit => e.dirty && !self.lives_in_session(e),
-                PendingAction::OpenFolder => e.dirty,
+                _ => self.loses(action, e),
             })
             .map(|(i, _)| i)
             .collect();
@@ -147,5 +171,41 @@ impl Application {
             state.rebuild_tabs(&self.editors);
         }
         self.perform(action);
+    }
+
+    /// The documents that go along to the next folder (`goes_along`),
+    /// taken out of their tabs (an empty document in their place) to be
+    /// shown again by `bring_along` once the tabs are closed.
+    fn take_along(&mut self) -> Vec<Editor> {
+        let mut along = Vec::new();
+        for doc in 0..self.editors.len() {
+            let editor = &self.editors[doc];
+            if self.goes_along(editor) && (editor.dirty || editor.lines() != [""]) {
+                along.push(std::mem::replace(
+                    &mut self.editors[doc],
+                    Editor::new_empty(),
+                ));
+            }
+        }
+        along
+    }
+
+    /// Show the documents `take_along` took, in place of the empty one
+    /// all tabs were closed to.
+    fn bring_along(&mut self, along: Vec<Editor>) {
+        if along.is_empty() {
+            return;
+        }
+        for editor in along {
+            self.editors.push(editor);
+            self.show_new_document();
+        }
+        if let Some(view) = self
+            .window_state
+            .as_ref()
+            .and_then(|state| state.views_of(0).first().copied())
+        {
+            self.force_close_tab_at(view);
+        }
     }
 }

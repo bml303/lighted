@@ -146,7 +146,7 @@ fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
     })?;
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(path, bytes))
+        .and_then(|()| crate::backup::write_file(path, &bytes))
 }
 
 /// Where `pattern` occurs in `text`, overlapping occurrences included

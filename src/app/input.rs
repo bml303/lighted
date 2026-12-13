@@ -845,7 +845,9 @@ impl Application {
             Command::MoveTabLeft => self.move_tab_to_pane(-1),
             Command::OpenFile => self.request_dialog(DialogKind::OpenFile),
             Command::OpenFolder => self.request_dialog(DialogKind::OpenFolder),
-            Command::OpenRecentFolder => self.open_recent_folder(),
+            Command::OpenRecentFolder => {
+                self.open_recent_folder();
+            }
             Command::NewFile => self.new_file(false),
             Command::NewFolder => self.new_file(true),
             Command::RenameFile => self.rename_file(),

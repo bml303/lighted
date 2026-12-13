@@ -42,6 +42,8 @@ impl Application {
     /// focused pane, and give it the keyboard.
     pub(crate) fn show_new_document(&mut self) {
         let doc = self.editors.len() - 1;
+        // (With what a lighted that stopped left unsaved in it.)
+        self.restore_backup(doc);
         if let Some(state) = self.window_state.as_mut() {
             state.active = state.add_view(&self.editors[doc], doc);
         }
@@ -253,15 +255,18 @@ impl Application {
         }
     }
 
-    /// Open the folder `path` in the file tree. Moving on from another
-    /// folder closes every tab first — they belong to the project being
-    /// left — after asking about unsaved changes.
+    /// Open the folder `path` in the file tree, with the tabs it had (see
+    /// `app::session`). Moving on from another folder closes its tabs
+    /// first — they belong to the project being left, whose session keeps
+    /// them. With hot exit, what is unsaved in its files is kept for it
+    /// and documents without a file come along; otherwise lighted asks
+    /// about unsaved changes first.
     pub(crate) fn open_folder(&mut self, path: std::path::PathBuf) {
+        let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
         let leaving = self
-            .window_state
+            .session_folder
             .as_ref()
-            .and_then(|s| s.sidebar_root.as_ref())
-            .is_some_and(|old| *old != path);
+            .is_some_and(|old| *old != absolute);
         if leaving {
             self.next_folder = Some(path);
             self.perform_unless_unsaved(PendingAction::OpenFolder);
@@ -300,6 +305,14 @@ impl Application {
     /// Make `path` the root of the file tree and show it.
     pub(crate) fn show_folder(&mut self, path: std::path::PathBuf) {
         self.folder_opened(&path);
+        let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+        let entering = self.session_folder.as_ref() != Some(&absolute);
+        if entering {
+            self.session_folder = Some(absolute.clone());
+            self.restore_folder_session(&absolute);
+            // (And what was kept unsaved when it was left.)
+            self.restore_left(false);
+        }
         let Some(state) = self.window_state.as_mut() else {
             return;
         };

@@ -370,7 +370,9 @@ impl Application {
                     }
                 }
                 Target::OnDisk(path, text) => {
-                    if let Err(err) = std::fs::write(&path, apply_text_edits(&text, &edits)) {
+                    if let Err(err) =
+                        crate::backup::write_file(&path, apply_text_edits(&text, &edits).as_bytes())
+                    {
                         failed.push(format!("{}: {err}", path.display()));
                     }
                 }

@@ -1,0 +1,503 @@
+//! Backups of unsaved changes, so that a crash or a power cut does not
+//! lose them, and writing files so that a crash during a save does not
+//! lose the file.
+//!
+//! A document with unsaved changes is written, a few seconds after it
+//! changed, to a file of its own in `lighted/backup/` in the config
+//! folder: `PID-ID.backup`, for the process it belongs to and the
+//! document. Its first line says what it is (JSON: the file, and the hash
+//! of the file's content the changes were made to); the text follows.
+//! Another lighted takes a backup over by renaming it to its own number.
+//! When the changes are saved or dropped, the backup goes. What is left
+//! belongs to a lighted that stopped without quitting: the next one to
+//! open the file brings the text back as unsaved changes (see
+//! `app::backups`).
+//!
+//! Quitting (or leaving a folder) with unsaved changes keeps them
+//! (hot exit): their backups become `kept-….backup`, which belong to no
+//! process, and say which folder they were left in, to come back when
+//! that folder is opened again.
+//!
+//! Every file here is written whole or not at all (`write_atomically`):
+//! to a temporary file beside it, flushed to the disk, then renamed over
+//! it. Files the user saves are written the same way where that keeps
+//! the file what it was (`write_file`).
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use serde_json::{Value, json};
+
+/// The folder of backups: `lighted/backup` in the config folder, or the
+/// folder `$LIGHTED_BACKUP` names.
+pub(crate) fn backup_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LIGHTED_BACKUP") {
+        return Some(PathBuf::from(dir));
+    }
+    Some(crate::app::keymap::config_dir()?.join("backup"))
+}
+
+/// What a backup says about itself, in its first line.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Header {
+    /// The document's file, absolute; `None` for a document without one.
+    pub path: Option<PathBuf>,
+    /// The hash of the file's content as the document last read or wrote
+    /// it (see `Editor::disk_hash`): different from the file's now, the
+    /// file was changed by something else since.
+    pub disk_hash: Option<u64>,
+    /// Kept on purpose when lighted quit or left a folder (hot exit), not
+    /// left behind by a crash.
+    pub kept: bool,
+    /// The folder open when it was kept: it comes back with that folder.
+    pub folder: Option<PathBuf>,
+}
+
+impl Header {
+    fn to_line(&self) -> String {
+        let mut line = json!({
+            "path": self.path,
+            // (As a string: JSON numbers do not hold 64 bits.)
+            "disk_hash": self.disk_hash.map(|hash| hash.to_string()),
+            "kept": self.kept,
+            "folder": self.folder,
+        })
+        .to_string();
+        line.push('\n');
+        line
+    }
+
+    fn from_line(line: &str) -> Option<Header> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        Some(Header {
+            path: value["path"].as_str().map(PathBuf::from),
+            disk_hash: value["disk_hash"].as_str().and_then(|s| s.parse().ok()),
+            kept: value["kept"].as_bool().unwrap_or(false),
+            folder: value["folder"].as_str().map(PathBuf::from),
+        })
+    }
+}
+
+/// A backup found in the folder.
+#[derive(Clone, Debug)]
+pub(crate) struct Found {
+    pub file: PathBuf,
+    /// The process it belongs to, by its name; `None` for one kept on
+    /// purpose, which belongs to whoever opens it.
+    pub owner: Option<u32>,
+    pub header: Header,
+    pub modified: std::time::SystemTime,
+}
+
+impl Found {
+    /// The text kept in it.
+    pub(crate) fn text(&self) -> std::io::Result<String> {
+        let bytes = std::fs::read(&self.file)?;
+        let start = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |at| at + 1);
+        String::from_utf8(bytes[start..].to_vec()).map_err(std::io::Error::other)
+    }
+}
+
+/// The name of the backup of document `id` of process `pid`.
+pub(crate) fn file_name(pid: u32, id: u64) -> String {
+    format!("{pid}-{id}.backup")
+}
+
+/// A name for a backup kept on purpose (see `Header::kept`), of document
+/// `id`: of no process, and not to be met again.
+pub(crate) fn kept_file_name(id: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("kept-{}-{id}-{now}.backup", std::process::id())
+}
+
+/// Every backup in `dir`, by what its first line says; files that are not
+/// backups are passed over.
+pub(crate) fn list(dir: &Path) -> Vec<Found> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "backup"))
+        .filter_map(|entry| {
+            let file = entry.path();
+            let name = file.file_stem()?.to_str()?;
+            let owner = match name.split_once('-')? {
+                ("kept", _) => None,
+                (pid, _) => Some(pid.parse().ok()?),
+            };
+            let mut line = String::new();
+            std::io::BufReader::new(std::fs::File::open(&file).ok()?)
+                .read_line(&mut line)
+                .ok()?;
+            Some(Found {
+                owner,
+                header: Header::from_line(&line)?,
+                modified: entry.metadata().ok()?.modified().ok()?,
+                file,
+            })
+        })
+        .collect()
+}
+
+/// Whether the lighted that is process `pid` is still running: a process
+/// of that number that runs lighted's program. (A number taken over by
+/// another program is not lighted.)
+pub(crate) fn lighted_running(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let ours = crate::platform::process_name(std::process::id());
+    match (crate::platform::process_name(pid), ours) {
+        (Some(theirs), Some(ours)) => theirs == ours,
+        // (Not known what we are: running is the safe answer, so that a
+        // running lighted's backup is never taken.)
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The backups left by lighteds that are no longer running, newest
+/// first.
+pub(crate) fn orphans(dir: &Path) -> Vec<Found> {
+    let mut found: Vec<Found> = list(dir)
+        .into_iter()
+        .filter(|found| found.owner.is_none_or(|pid| !lighted_running(pid)))
+        .collect();
+    found.sort_by_key(|found| std::cmp::Reverse(found.modified));
+    found
+}
+
+/// Write `bytes` to `path` whole or not at all: to a temporary file in
+/// the same folder, flushed to the disk, then renamed over `path`.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = temporary_beside(path)?;
+    let written = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// A name for a temporary file next to `path`: hidden, and naming the
+/// process, so that it is told apart and nothing else is overwritten.
+fn temporary_beside(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?;
+    let mut temporary = std::ffi::OsString::from(".");
+    temporary.push(name);
+    temporary.push(format!(".lighted-{}.tmp", std::process::id()));
+    Ok(path.with_file_name(temporary))
+}
+
+/// Save `bytes` as the file `path`. Where it can be done without making
+/// the file something else, written whole or not at all (as
+/// `write_atomically` does), so that a crash or a power cut in the middle
+/// leaves the file as it was: through a symbolic link to the file it
+/// names, with the file's permissions. Otherwise written in place, as
+/// before: a file with other names (hard links), one owned by someone
+/// else, one in a folder where no file can be made, and on Windows one
+/// that another program holds open.
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // The file itself, not a link to it.
+    let target = crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let existing = std::fs::metadata(&target).ok();
+    if existing.as_ref().is_some_and(|meta| !replaceable(meta)) {
+        return std::fs::write(&target, bytes);
+    }
+    let Ok(temporary) = temporary_beside(&target) else {
+        return std::fs::write(&target, bytes);
+    };
+    let made = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        if let Some(meta) = &existing {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return std::fs::write(&target, bytes);
+    }
+    if std::fs::rename(&temporary, &target).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return std::fs::write(&target, bytes);
+    }
+    // (The rename itself is on the disk once the folder is.)
+    #[cfg(unix)]
+    if let Some(dir) = target.parent()
+        && let Ok(dir) = std::fs::File::open(if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        })
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Can the file `meta` describes be replaced by a new one without
+/// becoming something else?
+#[cfg(unix)]
+fn replaceable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: no arguments, no failure.
+    let me = unsafe { libc::geteuid() };
+    meta.is_file() && meta.nlink() == 1 && meta.uid() == me
+}
+
+#[cfg(not(unix))]
+fn replaceable(meta: &std::fs::Metadata) -> bool {
+    meta.is_file()
+}
+
+/// What the writer thread is asked to do.
+enum Job {
+    /// Write a backup: the file, then its header and text.
+    Write(PathBuf, String, String),
+    Remove(PathBuf),
+}
+
+/// The thread that writes backups, so that the window does not wait for
+/// the disk.
+pub(crate) struct Writer {
+    jobs: Option<mpsc::Sender<Job>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Write `text` as backup `file`, with `header` (its first line), making
+/// the folder if need be.
+fn write_backup(file: &Path, header: String, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut bytes = header.into_bytes();
+    bytes.extend_from_slice(text.as_bytes());
+    write_atomically(file, &bytes)
+}
+
+/// Write `text` as backup `file`, with `header`, now: for what must be
+/// written before lighted goes on (see `Writer::write` for the rest).
+pub(crate) fn write_now(file: &Path, header: &Header, text: &str) -> std::io::Result<()> {
+    write_backup(file, header.to_line(), text)
+}
+
+impl Writer {
+    pub(crate) fn start() -> Writer {
+        let (jobs, received) = mpsc::channel::<Job>();
+        let thread = std::thread::Builder::new()
+            .name("backups".into())
+            .spawn(move || {
+                for job in received {
+                    match job {
+                        Job::Write(file, header, text) => {
+                            if let Err(err) = write_backup(&file, header, &text) {
+                                eprintln!(
+                                    "lighted: could not write the backup {}: {err}",
+                                    file.display()
+                                );
+                            }
+                        }
+                        Job::Remove(file) => {
+                            let _ = std::fs::remove_file(file);
+                        }
+                    }
+                }
+            })
+            .ok();
+        Writer {
+            jobs: Some(jobs),
+            thread,
+        }
+    }
+
+    /// Write `text` as backup `file`, with `header`.
+    pub(crate) fn write(&self, file: PathBuf, header: &Header, text: String) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Write(file, header.to_line(), text));
+        }
+    }
+
+    pub(crate) fn remove(&self, file: PathBuf) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Remove(file));
+        }
+    }
+
+    /// Do what was asked, then stop.
+    pub(crate) fn finish(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lighted-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_backup_is_written_listed_and_read_back() {
+        let dir = temp_dir("backup-list");
+        let pid = std::process::id();
+        let header = Header {
+            path: Some(PathBuf::from("/some/where/a.rs")),
+            disk_hash: Some(u64::MAX - 3),
+            kept: false,
+            folder: None,
+        };
+        let mut writer = Writer::start();
+        writer.write(
+            dir.join(file_name(pid, 7)),
+            &header,
+            "fn a() {}\nä\n".into(),
+        );
+        let untitled = Header {
+            path: None,
+            disk_hash: None,
+            kept: false,
+            folder: None,
+        };
+        writer.write(dir.join(file_name(pid, 8)), &untitled, String::new());
+        std::fs::write(dir.join("other.txt"), "not a backup").unwrap();
+        writer.finish();
+
+        let mut found = list(&dir);
+        found.sort_by_key(|f| f.file.clone());
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].header, header);
+        assert_eq!(found[0].owner, Some(pid));
+        assert_eq!(found[0].text().unwrap(), "fn a() {}\nä\n");
+        assert_eq!(found[1].header, untitled);
+        assert_eq!(found[1].text().unwrap(), "");
+        // Ours, and we are running: nobody else's to take.
+        assert!(orphans(&dir).is_empty());
+
+        // Removed, it is gone.
+        let mut writer = Writer::start();
+        writer.remove(found[0].file.clone());
+        writer.finish();
+        assert_eq!(list(&dir).len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_stopped_lighteds_backups_are_orphans() {
+        let dir = temp_dir("backup-orphans");
+        // A process number nothing runs as (above Linux's highest).
+        let gone = 4_194_304 + 17;
+        let header = Header {
+            path: None,
+            disk_hash: None,
+            kept: false,
+            folder: None,
+        };
+        write_atomically(&dir.join(file_name(gone, 1)), header.to_line().as_bytes()).unwrap();
+        assert!(!lighted_running(gone));
+        assert!(lighted_running(std::process::id()));
+        assert_eq!(orphans(&dir).len(), 1);
+        // Taken over (renamed to a running lighted's number), it is not
+        // anyone else's to take.
+        std::fs::rename(
+            dir.join(file_name(gone, 1)),
+            dir.join(file_name(std::process::id(), 9)),
+        )
+        .unwrap();
+        assert!(orphans(&dir).is_empty());
+
+        // Kept on purpose, it is no one's: anyone's to take, even while
+        // the lighted that kept it runs.
+        let kept = Header {
+            path: Some(PathBuf::from("/p/a.rs")),
+            disk_hash: Some(5),
+            kept: true,
+            folder: Some(PathBuf::from("/p")),
+        };
+        write_atomically(&dir.join(kept_file_name(3)), kept.to_line().as_bytes()).unwrap();
+        let found = orphans(&dir);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].owner, None);
+        assert_eq!(found[0].header, kept);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_replaces_the_file_whole_and_keeps_what_it_was() {
+        let dir = temp_dir("backup-save");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        write_file(&file, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o750);
+        }
+        // No temporary file is left.
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1);
+        // A new file is made.
+        write_file(&dir.join("b.txt"), b"b").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_or_to_a_linked_file_keeps_the_links() {
+        let dir = temp_dir("backup-links");
+        let file = dir.join("real.txt");
+        std::fs::write(&file, "old").unwrap();
+        // A symbolic link stays a link; the file it names is written.
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        write_file(&link, b"through the link").unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "through the link");
+        // A file with a second name is written in place: both names see it.
+        let second = dir.join("second.txt");
+        std::fs::hard_link(&file, &second).unwrap();
+        write_file(&file, b"both").unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "both");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

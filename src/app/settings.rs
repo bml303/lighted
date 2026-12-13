@@ -49,6 +49,9 @@ pub(crate) struct Settings {
     pub(crate) terminal_copy_on_select: bool,
     /// Have the language server lay the document out before it is saved.
     pub(crate) format_on_save: bool,
+    /// Quit or leave a folder without being asked about unsaved changes:
+    /// they are kept, and back when the folder is opened again.
+    pub(crate) hot_exit: bool,
     /// Show what the language server adds to the text for the reader:
     /// the types of variables, the names of parameters.
     pub(crate) inlay_hints: bool,
@@ -79,6 +82,7 @@ impl Default for Settings {
             terminal_font_size: 100.0,
             terminal_copy_on_select: true,
             format_on_save: false,
+            hot_exit: true,
             inlay_hints: true,
             sticky_scroll: true,
             indent_guides: true,
@@ -188,6 +192,13 @@ const ABOUT: &[About] = &[
         expects: "true or false",
     },
     About {
+        key: "hot_exit",
+        what: "Quit or open another folder without being asked about unsaved changes: \
+               they are kept, and back when the folder is opened again.",
+        example: None,
+        expects: "true or false",
+    },
+    About {
         key: "hover_delay_ms",
         what: "How long the mouse rests on a name before the hover popup appears, \
                in milliseconds, 0 to 10000.",
@@ -261,6 +272,7 @@ impl Settings {
             "terminal_font_size" => (self.terminal_font_size.round() as i64).into(),
             "terminal_copy_on_select" => self.terminal_copy_on_select.into(),
             "format_on_save" => self.format_on_save.into(),
+            "hot_exit" => self.hot_exit.into(),
             "inlay_hints" => self.inlay_hints.into(),
             "sticky_scroll" => self.sticky_scroll.into(),
             "indent_guides" => self.indent_guides.into(),
@@ -397,6 +409,7 @@ pub(crate) fn check(text: &str) -> Checked {
                 .map(|delay| settings.hover_delay_ms = delay as u64),
             "word_wrap" => value.as_bool().map(|on| settings.word_wrap = on),
             "format_on_save" => value.as_bool().map(|on| settings.format_on_save = on),
+            "hot_exit" => value.as_bool().map(|on| settings.hot_exit = on),
             "inlay_hints" => value.as_bool().map(|on| settings.inlay_hints = on),
             "sticky_scroll" => value.as_bool().map(|on| settings.sticky_scroll = on),
             "indent_guides" => value.as_bool().map(|on| settings.indent_guides = on),
@@ -776,7 +789,7 @@ impl Application {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&path, after);
+        let _ = crate::backup::write_file(&path, after.as_bytes());
     }
 
     /// Open the settings file in a tab. Settings it does not mention yet
@@ -793,7 +806,7 @@ impl Application {
             let written = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, after));
+                .and_then(|()| crate::backup::write_file(&path, after.as_bytes()));
             if let Err(err) = written {
                 self.notify(format!("Could not write {}: {err}", path.display()));
                 return;
@@ -952,6 +965,7 @@ mod tests {
                 terminal_font_size: 80.0,
                 terminal_copy_on_select: true,
                 format_on_save: true,
+                hot_exit: true,
                 inlay_hints: false,
                 sticky_scroll: true,
                 indent_guides: true,
@@ -1119,6 +1133,7 @@ mod tests {
             terminal_font_size: 80.0,
             terminal_copy_on_select: false,
             format_on_save: true,
+            hot_exit: false,
             inlay_hints: false,
             sticky_scroll: false,
             indent_guides: false,

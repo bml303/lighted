@@ -3,6 +3,7 @@
 //! concern; this file holds the struct and the winit event-loop glue.
 
 mod ask;
+mod backups;
 mod changes;
 mod channel;
 mod completion;
@@ -79,7 +80,7 @@ pub(crate) enum PendingAction {
     CloseTab(u64),
     Quit,
     /// Switch the file tree to another folder (`Application::next_folder`),
-    /// which closes every tab.
+    /// which closes its tabs (see `Application::open_folder`).
     OpenFolder,
 }
 
@@ -221,8 +222,10 @@ pub(crate) struct Application {
     initial_files: Vec<crate::cli::FileArg>,
     /// The window could not be made (see `failed`).
     failed: bool,
-    /// Open what was open last time, once the window is up; and remember
-    /// on quit what is open then (see `app::session`).
+    /// Open what the window had last time (documents without a file),
+    /// once the window is up, and offer the recent folders to open one
+    /// with its tabs; and remember on quit what is open then (see
+    /// `app::session`).
     restore_session: bool,
     keep_session: bool,
     /// The last session was opened in this run (or there was none to).
@@ -240,6 +243,13 @@ pub(crate) struct Application {
     /// The documents without a file that an earlier session holds and
     /// this run did not open (see `save_session`), once looked up.
     session_carried: Option<Vec<session::Tab>>,
+    /// The folder whose session this window keeps (absolute): the one
+    /// last opened, by the list of recent folders, Open Folder or the
+    /// command line. `None` until one is: the project of a file opened
+    /// alone has no session written.
+    session_folder: Option<std::path::PathBuf>,
+    /// Unsaved changes kept safe (see `app::backups`).
+    backups: backups::Backups,
 
     /// Unsaved-changes guard (Phase 5e): the action waiting for the user's
     /// answer to the prompt shown in the status bar.
@@ -268,8 +278,8 @@ impl Application {
     /// Create the app with its first document. `wakeup` lets background
     /// threads (the LSP reader, file dialogs) wake the event loop;
     /// `initial_root` is a folder given on the command line;
-    /// `restore_session` says to open what was open last time (nothing
-    /// was given on the command line).
+    /// `restore_session` says to open what the window had last time and
+    /// offer the recent folders (nothing was given on the command line).
     pub(crate) fn new(
         editor: Editor,
         theme: Theme,
@@ -364,6 +374,8 @@ impl Application {
             session_window: None,
             window_shown: false,
             session_carried: None,
+            session_folder: None,
+            backups: backups::Backups::new(),
             restore_session,
             initial_root,
             initial_place: None,
@@ -564,6 +576,8 @@ impl winit::application::ApplicationHandler for Application {
         // of the settings would otherwise lay it out a second time, which
         // in a large file takes a second and twice the memory.
         self.load_settings(false);
+        // (With what a lighted that stopped left unsaved in it.)
+        self.restore_backup(0);
         if let Some(state) = self.window_state.as_mut() {
             state.first_view_pending = false;
             state.reset_view(0, &self.editors[0]);
@@ -572,13 +586,16 @@ impl winit::application::ApplicationHandler for Application {
         if let Some(migrated) = migrated {
             self.notify(migrated);
         }
+        // (The one session of before 0.11.2 becomes its folder's.)
+        session::migrate_single_session();
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }
         // Apply the user's keymap file (and report anything wrong with it).
         self.reload_keymap(false);
         self.reload_snippets(false);
-        if std::mem::take(&mut self.restore_session) {
+        let offer_folders = std::mem::take(&mut self.restore_session);
+        if offer_folders {
             self.restore_session();
         }
         // What the command line named: the place in the first file, then
@@ -595,9 +612,19 @@ impl winit::application::ApplicationHandler for Application {
                 self.go_to_place(line, file.column.unwrap_or(1));
             }
         }
+        // What lighteds that stopped without quitting left unsaved, and
+        // what quitting kept for a window without a folder.
+        let orphans_before = self.editors.len();
+        self.restore_left(true);
+        let more = more || self.editors.len() != orphans_before;
         if more && let Some(doc) = self.editors.iter().position(|e| Some(e.id) == first) {
             self.activate_doc(doc);
         }
+        // Started with neither a folder nor a file: which folder?
+        if offer_folders {
+            self.offer_recent_folders();
+        }
+        self.stop_holding_restored();
 
         // Open the LSP for the initial document (if it's a supported file).
         self.ensure_lsp();
@@ -633,6 +660,7 @@ impl winit::application::ApplicationHandler for Application {
     /// the loop exits, and the GPU resources drop with `WindowState`.)
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.should_quit {
+            self.finish_backups();
             event_loop.exit();
         }
         // Tabs or the file tree's folder may have changed.
@@ -640,6 +668,8 @@ impl winit::application::ApplicationHandler for Application {
         // (The event loop sleeps until something happens — or it is
         // time to write the session again.)
         let next_save = self.save_session_now_and_then();
+        // Unsaved changes, kept safe a moment after they are made.
+        let next_backup = self.back_up_now_and_then();
         // A document edited in one tab may be showing in another.
         if let Some(state) = self.window_state.as_mut() {
             state.sync_background_views(&self.editors);
@@ -676,10 +706,16 @@ impl winit::application::ApplicationHandler for Application {
         let next_listener = self.sync_channel();
         // A terminal's output is shown a frame at a time.
         let next_frame = self.terminal_frame();
-        let wake = [next_answer, next_listener, next_run, next_frame]
-            .into_iter()
-            .flatten()
-            .fold(next_save, std::time::Instant::min);
+        let wake = [
+            Some(next_backup),
+            next_answer,
+            next_listener,
+            next_run,
+            next_frame,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(next_save, std::time::Instant::min);
         self.hover_timer(event_loop, wake);
     }
 

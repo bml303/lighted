@@ -710,11 +710,18 @@ impl Editor {
                 self.format.encoding.name()
             ))
         })?;
-        fs::write(path, &bytes)?;
+        // (Whole or not at all, where that can be: see `backup`.)
+        crate::backup::write_file(path, &bytes)?;
         self.disk_hash = Some(content_hash(&bytes));
         self.source = Some(path.display().to_string());
         self.dirty = false;
         Ok(())
+    }
+
+    /// The hash of the file's content as last read or written here (see
+    /// `disk_changed`), for telling whether something else changed it.
+    pub fn disk_hash(&self) -> Option<u64> {
+        self.disk_hash
     }
 
     /// `text` was just read from the document's file: is it different from
