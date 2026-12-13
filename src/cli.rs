@@ -38,10 +38,10 @@ A native, GPU-rendered code editor.
 
 Usage: lighted [OPTIONS] [PATH]...
 
-  lighted                  open what was open when it was last quit
+  lighted                  pick a folder opened before, with its tabs
   lighted FILE...          open the files
   lighted FILE:LINE[:COL]  open a file at a line (and column)
-  lighted FOLDER           open the folder in the file tree
+  lighted FOLDER           open the folder in the file tree, with its tabs
 
 Options:
   -h, --help       show this and exit

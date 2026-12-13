@@ -1,15 +1,23 @@
-//! The session: which folder, files and panes were open when the app was
-//! last quit, so that starting it without arguments picks up there.
+//! Sessions: what was open, so that it comes back.
 //!
-//! It is kept in `lighted/session.json` in the user's config directory
-//! (or the file `$LIGHTED_SESSION` names), written on quit — and every
-//! half minute in which something about it changed, should there be no
+//! Each folder has a session of its own: the files open in it, in their
+//! panes, and whether the terminal was open. Opening the folder again
+//! (from the list of recent folders that starting without arguments
+//! shows, Open Recent Folder, Open Folder or `lighted DIR`) opens them
+//! again. It is kept in `lighted/sessions/` in the user's config folder,
+//! in a file named by the folder's path.
+//!
+//! The window's session holds the rest: the window's size, the terminal's
+//! height, and the documents that were never saved to a file, kept whole,
+//! so that quitting does not ask about them: they are back at the next
+//! start. It is `lighted/session.json` (or the file `$LIGHTED_SESSION`
+//! names; the folders' sessions are then in `sessions/` beside it).
+//!
+//! Both are written on quit, when another folder is opened, and every
+//! half minute in which something about them changed, should there be no
 //! quit.
-//!
-//! Documents that were never saved to a file are kept in it whole, so
-//! quitting does not ask about them: they are back at the next start.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -135,6 +143,98 @@ impl Session {
         let tabs = self.panes.iter().flat_map(|(tabs, _)| tabs);
         tabs.filter(|tab| tab.text.is_some()).cloned().collect()
     }
+
+    /// What the window keeps, whatever folder it shows: its size, the
+    /// terminal's height, and the documents without a file, in one pane.
+    fn of_window(&self) -> Session {
+        let untitled = self.untitled();
+        Session {
+            panes: if untitled.is_empty() {
+                Vec::new()
+            } else {
+                vec![(untitled, 0)]
+            },
+            window: self.window,
+            maximized: self.maximized,
+            terminal_height: self.terminal_height,
+            ..Session::default()
+        }
+    }
+
+    /// What `folder` keeps: the files open, in their panes, and whether
+    /// the tree and the terminal were showing.
+    fn of_folder(&self, folder: &Path) -> Session {
+        let mut panes = Vec::new();
+        let mut focused = 0;
+        for (p, (tabs, current)) in self.panes.iter().enumerate() {
+            let files: Vec<Tab> = tabs.iter().filter(|t| t.text.is_none()).cloned().collect();
+            if files.is_empty() {
+                continue;
+            }
+            let current = tabs
+                .get(*current)
+                .and_then(|shown| files.iter().position(|t| t == shown))
+                .unwrap_or(0);
+            if p == self.focused {
+                focused = panes.len();
+            }
+            panes.push((files, current));
+        }
+        Session {
+            folder: Some(folder.to_path_buf()),
+            sidebar: self.sidebar,
+            panes,
+            focused,
+            terminal: self.terminal,
+            terminal_height: self.terminal_height,
+            ..Session::default()
+        }
+    }
+}
+
+/// A hash of `bytes` that stays the same from one build to the next
+/// (FNV-1a), for naming a folder's session.
+fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Where the session of `folder` (an absolute path) is kept.
+fn folder_session_path(folder: &Path) -> Option<PathBuf> {
+    let dir = session_path()?.parent()?.join("sessions");
+    let hash = stable_hash(folder.as_os_str().as_encoded_bytes());
+    Some(dir.join(format!("{hash:016x}.json")))
+}
+
+/// The session of `folder` on file, if there is one.
+fn stored_folder(folder: &Path) -> Option<Session> {
+    let json = std::fs::read_to_string(folder_session_path(folder)?).ok()?;
+    let session = Session::parse(&json);
+    (session.folder.as_deref() == Some(folder)).then_some(session)
+}
+
+/// Until 0.11.2 there was one session, of the window and its folder: its
+/// folder's part becomes that folder's session (once; the window's
+/// session written afterwards names no folder).
+pub(crate) fn migrate_single_session() {
+    let Some(session) = stored() else {
+        return;
+    };
+    let Some(folder) = session.folder.clone() else {
+        return;
+    };
+    let Some(path) = folder_session_path(&folder) else {
+        return;
+    };
+    let part = session.of_folder(&folder);
+    if path.exists() || part.panes.is_empty() {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = crate::backup::write_atomically(&path, part.to_json().as_bytes());
 }
 
 /// The session on file, if there is one.
@@ -263,18 +363,29 @@ impl Application {
         if !session.maximized {
             self.session_window = session.window;
         }
-        let json = session.to_json();
+        // The window's part, and the part of the folder it is in (if a
+        // folder was opened: not the project of a file opened alone).
+        let mut files = vec![(path, session.of_window().to_json())];
+        if let Some(folder) = &self.session_folder
+            && let Some(path) = folder_session_path(folder)
+        {
+            files.push((path, session.of_folder(folder).to_json()));
+        }
+        let written: String = files.iter().map(|(_, json)| json.as_str()).collect();
         self.session_saved_at = std::time::Instant::now();
-        if json == self.session_written {
+        if written == self.session_written {
             return;
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        for (path, json) in &files {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(err) = crate::backup::write_atomically(path, json.as_bytes()) {
+                eprintln!("lighted: could not write {}: {err}", path.display());
+                return;
+            }
         }
-        match std::fs::write(&path, &json) {
-            Ok(()) => self.session_written = json,
-            Err(err) => eprintln!("lighted: could not write {}: {err}", path.display()),
-        }
+        self.session_written = written;
     }
 
     /// Will this run's session be there at the next start? (See
@@ -306,9 +417,9 @@ impl Application {
         self.session_saved_at + SAVE_EVERY
     }
 
-    /// Open what was open when the app was last quit: the folder, and the
-    /// files that still exist, in their panes and at their places. A file
-    /// that was open in two panes comes back in the first.
+    /// Open what the window kept when the app was last quit: the
+    /// documents without a file, and the terminal's height. (The folder
+    /// is chosen from the recent ones: see `offer_recent_folders`.)
     pub(crate) fn restore_session(&mut self) {
         self.session_restored = true;
         let Some(session) = stored() else {
@@ -319,13 +430,28 @@ impl Application {
         {
             state.terminal.height = height.clamp(60.0, 2000.0);
         }
-        if let Some(folder) = session.folder.filter(|folder| folder.is_dir()) {
-            if session.sidebar {
-                self.show_folder(folder);
-            } else if let Some(state) = self.window_state.as_mut() {
-                state.sidebar_root = Some(folder);
-            }
+        let untitled = session.untitled();
+        if !untitled.is_empty() {
+            self.open_tabs(&Session {
+                panes: vec![(untitled, 0)],
+                ..Session::default()
+            });
         }
+    }
+
+    /// Open what was open in `folder` (an absolute path) when it was last
+    /// left: its files, in their panes and at their places, and the
+    /// terminal if it was open.
+    pub(crate) fn restore_folder_session(&mut self, folder: &Path) {
+        if let Some(session) = stored_folder(folder) {
+            self.open_tabs(&session);
+        }
+    }
+
+    /// Open the tabs of `session`: the files that still exist, in their
+    /// panes and at their places, and the documents without a file. A
+    /// file that was in two panes comes back in the first.
+    fn open_tabs(&mut self, session: &Session) {
         // The document the app started with goes once there are others.
         let placeholder = self.editors.first().map(|editor| editor.id);
         let mut seen: Vec<PathBuf> = Vec::new();
@@ -400,6 +526,8 @@ impl Application {
         if let Some(state) = self.window_state.as_ref()
             && let Some(doc) = self.editors.iter().position(|e| Some(e.id) == placeholder)
             && !self.editors[doc].dirty
+            && self.editors[doc].source.is_none()
+            && self.editors[doc].lines() == [""]
             && let Some(view) = state.views_of(doc).first().copied()
         {
             self.force_close_tab_at(view);
@@ -457,6 +585,55 @@ mod tests {
             Session::parse(&Session::default().to_json()),
             Session::default()
         );
+    }
+
+    #[test]
+    fn a_session_splits_into_the_windows_and_the_folders() {
+        let file = |path: &str| Tab {
+            path: PathBuf::from(path),
+            text: None,
+            line: 1,
+            index: 0,
+            scroll: 0,
+        };
+        let note = Tab {
+            text: Some("notes".to_string()),
+            ..file("")
+        };
+        let session = Session {
+            folder: Some(PathBuf::from("/p")),
+            sidebar: true,
+            // The second pane shows a note; then its file is the current
+            // one in the folder's part. The third holds notes alone.
+            panes: vec![
+                (vec![file("/p/a.rs"), file("/p/b.rs")], 1),
+                (vec![file("/p/c.rs"), note.clone()], 1),
+                (vec![note.clone()], 0),
+            ],
+            focused: 1,
+            window: Some((900, 600)),
+            maximized: false,
+            terminal: true,
+            terminal_height: Some(200.0),
+        };
+        let window = session.of_window();
+        assert_eq!(window.folder, None);
+        assert_eq!(window.panes, vec![(vec![note.clone(), note], 0)]);
+        assert_eq!(window.window, Some((900, 600)));
+        let folder = session.of_folder(Path::new("/p"));
+        assert_eq!(folder.folder.as_deref(), Some(Path::new("/p")));
+        assert_eq!(
+            folder.panes,
+            vec![
+                (vec![file("/p/a.rs"), file("/p/b.rs")], 1),
+                (vec![file("/p/c.rs")], 0),
+            ]
+        );
+        assert_eq!(folder.focused, 1);
+        assert!(folder.terminal && folder.sidebar);
+        // Folders' files are named the same in every build.
+        assert_eq!(stable_hash(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(stable_hash(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]

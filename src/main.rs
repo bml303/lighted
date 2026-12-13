@@ -40,6 +40,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod backup;
 mod cli;
 mod command;
 mod editor;
@@ -71,8 +72,8 @@ use winit::event_loop::EventLoop;
 fn main() {
     platform::attach_console();
     // `lighted FILE...` opens the files; `lighted FOLDER` opens the folder
-    // in the file tree; `lighted` alone opens what was open when it was
-    // last quit.
+    // in the file tree, with its tabs as they were; `lighted` alone
+    // offers the folders opened before.
     let (folder, mut files) = match cli::invocation() {
         cli::Invocation::Run { folder, files } => (folder, files),
         cli::Invocation::Help => {

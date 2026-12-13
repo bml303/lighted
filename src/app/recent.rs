@@ -56,7 +56,7 @@ fn remember(folder: &Path) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(err) = std::fs::write(&path, json) {
+    if let Err(err) = crate::backup::write_atomically(&path, json.as_bytes()) {
         eprintln!("lighted: could not write {}: {err}", path.display());
     }
 }
@@ -76,22 +76,33 @@ impl Application {
     }
 
     /// Open Recent Folder…: list the folders opened before that are still
-    /// there, but the one open now.
-    pub(crate) fn open_recent_folder(&mut self) {
+    /// there, but the one open now. Returns whether there were any.
+    pub(crate) fn open_recent_folder(&mut self) -> bool {
         let Some(state) = self.window_state.as_mut() else {
-            return;
+            return false;
         };
-        let current = state
-            .sidebar_root
-            .as_deref()
-            .and_then(|f| std::path::absolute(f).ok());
+        let current = self.session_folder.as_ref();
         let folders: Vec<PathBuf> = stored()
             .into_iter()
-            .filter(|f| Some(f) != current.as_ref() && f.is_dir())
+            .filter(|f| Some(f) != current && f.is_dir())
             .collect();
+        let any = !folders.is_empty();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let shown = folders.iter().map(|f| shown(f, home.as_deref())).collect();
         state.open_palette(PaletteMode::RecentFolders { folders, shown }, String::new());
+        any
+    }
+
+    /// Starting without a folder or file: the folders opened before, to
+    /// pick one (with its tabs) or none (Escape).
+    pub(crate) fn offer_recent_folders(&mut self) {
+        if self.open_recent_folder() {
+            self.notify(
+                "Open a recent folder with its tabs (Enter), or start without one (Esc)".into(),
+            );
+        } else if let Some(state) = self.window_state.as_mut() {
+            state.close_palette();
+        }
     }
 
     /// The folder picked from the recent ones.

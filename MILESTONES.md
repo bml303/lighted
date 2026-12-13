@@ -261,7 +261,7 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
   - *Colors* were the cost: tree-sitter takes about 0.2 s and 100 MB of memory for each megabyte of code (a 42 MB Rust file: 23 s and 7 GB). Since 0.11.1 a file over 4 MB opens without colors or a language server, and the status bar says so.
   - *Plain text* copes: a 200 MB log opens in under a second, but takes 1.7 GB, about eight bytes for every byte of the file. Most of that is the layout library's line for every line of the file, built at once whether it is shown or not. Building them only for what is shown is the next step, if memory turns out to matter.
   - *A very long line* does not cope: 20 MB of JSON on one line takes 5 s and 5 GB to show, even without colors, since the layout library lays out a line whole. 1 MB lines were made quick in 0.10.4 and 0.10.8; longer ones need lines cut for display, or a limit that says so.
-- **A crash with unsaved changes.** The session keeps documents without a file; whether unsaved edits to *files* survive a crash or a power cut is to be checked. If they do not, backup copies of edited documents, every few seconds, are a 1.0 item.
+- **A crash with unsaved changes.** Checked: unsaved changes to files were lost, documents without a file were kept only by the session (every 30 s, and only with a folder open), and saving wrote files in place, so a power cut in the middle could leave one cut off. Since 0.11.2 unsaved changes are backed up a few seconds after they are made and come back at the next start, and files are saved whole or not at all.
 - **Line breaks and encodings**: done in 0.10.0 (`\r\n` and byte-order marks kept, UTF-16 and Windows-1252 read and saved in them).
 
 ### Platforms
