@@ -268,7 +268,7 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
 
 - **Windows**: signing (the SignPath Foundation declined the application in December 2026; Certum's open-source certificate next), winget, and monitors of different scales (which need a second screen to test).
 - **Linux**: only the tarball so far. A Flatpak or an AppImage would install lighted as other apps are; not for 1.0, soon after.
-- **The oldest systems supported**, written down: Ubuntu 22.04 (glibc 2.35), macOS 11, Windows 10 1803.
+- **The oldest systems supported**, written down in 0.12.1: Ubuntu 22.04 (glibc 2.35: the aarch64 release ran there, window included, with 22.04's own libraries), macOS 11 (the program's minimum is 11.0, and nothing in it is newer) and Windows 10 1809, not 1803 as said before: the terminal needs the pseudo-console (ConPTY), which came with 1809.
 
 ### Gaps 1.0 may leave open, if it says so
 

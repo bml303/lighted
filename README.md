@@ -46,6 +46,12 @@ lighted --help             # the options, the config files, the environment
 lighted --version
 ```
 
+**Systems supported**, the oldest of each (checked for 0.12.1; kept through 1.x unless a release says otherwise):
+
+- **Linux**: glibc 2.35, as Ubuntu 22.04 has it (the releases are built there), on x86_64 or aarch64, under Wayland or X11, with a Vulkan or OpenGL driver. The program needs only the C library at start; the display and the graphics driver are loaded when the window opens. Checked by running the aarch64 release on Ubuntu 22.04 with its own libraries.
+- **macOS 11** (Big Sur), on Apple Silicon: the app says so (`LSMinimumSystemVersion`), the program is built for it (its minimum is 11.0, and nothing in it was built for a newer one), and the newest system framework it uses is from macOS 11.
+- **Windows 10 version 1809** (October 2018 Update) or 11, x64 or ARM64: the terminal needs the pseudo-console Windows has had since 1809, the agent bridge the sockets it has had since 1803.
+
 **From a release.** The [releases page](https://github.com/bml303/lighted/releases) has an archive for x86_64 and one for aarch64, each with a `.sha256` beside it. It is laid out like an install prefix, so copying its contents installs the program, its launcher and its icon:
 
 ```sh
@@ -73,7 +79,7 @@ ln -s /Applications/lighted.app/Contents/MacOS/lighted /opt/homebrew/bin/lighted
 
 To build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
 
-**On Windows** (10 version 1803 or later, or 11; x64 or ARM64; from 0.10.0), the releases page has an installer, `lighted-*-x86_64-windows.msi` or `lighted-*-aarch64-windows.msi` (for ARM64, such as a Snapdragon laptop). It installs lighted for you alone, without administrator rights, in `%LOCALAPPDATA%\Programs\lighted`. lighted is then in the Start menu and on your PATH (`lighted .` in a terminal opened afterwards), in Explorer's "Open with" for text files, and in a folder's menu as "Open in lighted" (on Windows 11 under "Show more options"). It does not make itself the program for any kind of file. Settings → Apps uninstalls it; a newer installer replaces an older version. To check the download first, in PowerShell:
+**On Windows** (10 version 1809 or later, or 11; x64 or ARM64; from 0.10.0), the releases page has an installer, `lighted-*-x86_64-windows.msi` or `lighted-*-aarch64-windows.msi` (for ARM64, such as a Snapdragon laptop). It installs lighted for you alone, without administrator rights, in `%LOCALAPPDATA%\Programs\lighted`. lighted is then in the Start menu and on your PATH (`lighted .` in a terminal opened afterwards), in Explorer's "Open with" for text files, and in a folder's menu as "Open in lighted" (on Windows 11 under "Show more options"). It does not make itself the program for any kind of file. Settings → Apps uninstalls it; a newer installer replaces an older version. To check the download first, in PowerShell:
 
 ```powershell
 (Get-FileHash lighted-0.10.0-x86_64-windows.msi).Hash   # the same as in the .sha256 beside it
