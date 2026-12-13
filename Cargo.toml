@@ -27,10 +27,14 @@ libc = "0.2.191"
 notify = "9.0.0"
 pollster = "1.0.3"
 portable-pty = "0.9.0"
+# YAML formatted by lighted itself (app::format).
+pretty_yaml = "0.6"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 rfd = "0.18.0"
 serde_json = { version = "1", features = ["preserve_order"] }
+# TOML formatted by lighted itself, as `taplo fmt` does (app::format).
+taplo = { version = "0.14", default-features = false }
 toml_edit = "0.25"
 trash = "5.4.0"
 tree-sitter = "0.27.2"

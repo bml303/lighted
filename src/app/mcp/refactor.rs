@@ -214,7 +214,10 @@ impl Application {
             Ok((old, _)) => old,
             Err(why) => return Some(Err(why)),
         };
-        let mut new = crate::app::format::built_in(path.to_str(), &old, &indent, "")?;
+        let mut new = match crate::app::format::built_in(path.to_str(), &old, &indent, "")? {
+            Ok(new) => new,
+            Err(why) => return Some(Err(format!("Not formatted: {why}"))),
+        };
         if old.ends_with('\n') {
             new.push('\n');
         }
