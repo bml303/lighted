@@ -21,6 +21,7 @@ install -Dm644 assets/desktop/$id.metainfo.xml -t "$stage/share/metainfo"
 install -Dm644 LICENSE "$stage/share/licenses/lighted/LICENSE"
 install -Dm644 assets/fonts/LICENSE-FiraCode.txt assets/fonts/LICENSE-SymbolsNerdFont.txt -t "$stage/share/licenses/lighted"
 install -Dm644 README.md CHANGELOG.md -t "$stage/share/doc/lighted"
+install -Dm644 docs/GUIDE.md -t "$stage/share/doc/lighted/docs"
 
 # (The same bytes whoever packs it, and whenever.)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \

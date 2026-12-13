@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.7
+
+- **A front page for users**: the README now says what lighted is, how to install it on each system, the first steps, the main keys and how to connect a coding agent. Everything lighted does, every key and setting, is in a guide of its own, [docs/GUIDE.md](docs/GUIDE.md), with a heading per part so it can be linked to; the languages and their servers, and where themes come from, are in it too. Building, releasing and the design notes are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). The packages (the Linux archive, the Mac app, the Windows zip) bring the guide along.
+
 ## 0.12.6
 
 - **Monitors of different scales on Windows** (tried with 125% and 150%): moving the window to a monitor of another scale lays it out anew as a zoom does, now also the sidebar's width (which may no longer fit) and the command palette. Text, menus, the file tree, the terminal and the mouse are right on either monitor; the window's size is kept in logical pixels, so it comes back the same size on either.

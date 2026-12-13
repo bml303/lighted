@@ -1,6 +1,6 @@
 //! Theme loading — Phase 4a (Zed asset compatibility).
 //!
-//! Per the plugin-strategy decision in the README: Zed *themes* are plain
+//! Per the plugin-strategy decision in docs/DEVELOPMENT.md: Zed *themes* are plain
 //! JSON and fully portable, so lighted reads them straight from its own
 //! themes folder (`~/.config/lighted/themes`), where any Zed theme file
 //! can be put, and from Zed's extensions directory

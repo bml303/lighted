@@ -17,7 +17,7 @@
 #                        stored with `xcrun notarytool store-credentials`,
 #                        so the password stays in the keychain.
 # Without them the app is signed ad hoc: it runs, but a downloaded copy
-# has to be let through Gatekeeper once (see the README).
+# has to be let through Gatekeeper once (see docs/GUIDE.md, Installing).
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -36,6 +36,8 @@ install -m755 target/release/lighted "$app/Contents/MacOS/lighted"
 install -m644 assets/macos/lighted.icns "$app/Contents/Resources/lighted.icns"
 install -m644 LICENSE assets/fonts/LICENSE-FiraCode.txt assets/fonts/LICENSE-SymbolsNerdFont.txt README.md CHANGELOG.md \
     "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/docs"
+install -m644 docs/GUIDE.md "$app/Contents/Resources/docs/"
 
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
     codesign --force --options runtime --timestamp \

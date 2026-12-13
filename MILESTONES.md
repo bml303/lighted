@@ -279,7 +279,7 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
 
 ### How it presents itself
 
-The README is a developer's record ("a spike, not a framework", the phases of its building). 1.0 needs a front page for users: what lighted is, how to install it, the first steps and the keys; the design notes further down, or in a file of their own. Done last, just before 1.0.
+The README is a developer's record ("a spike, not a framework", the phases of its building). 1.0 needs a front page for users: what lighted is, how to install it, the first steps and the keys; the design notes further down, or in a file of their own. *Done in 0.12.7*: the README is the front page (what lighted is, installing, first steps, the main keys, agents in brief); the full reference is `docs/GUIDE.md`, and building, releasing and the design notes are `docs/DEVELOPMENT.md`.
 
 ### The way there
 
