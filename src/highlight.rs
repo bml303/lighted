@@ -48,6 +48,11 @@ use crate::editor::{Change, Pos, line_change, map_pos};
 use crate::language;
 use crate::theme::{Rgb, Theme};
 
+/// How long a row is (in bytes) for an edit in it to re-color only the
+/// part around the edit, not the whole row: the length of a line that
+/// takes noticeably long to query (see `requery_part`).
+const LONG_ROW: usize = 2000;
+
 /// A colored stretch of one line, in byte offsets of that line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineSpan {
@@ -361,7 +366,8 @@ impl Highlighter {
         // changed shape (possibly far from the edit: a new `/*` turns
         // everything up to the next `*/` into a comment).
         let mut rows = vec![edited_rows];
-        for range in old_tree.changed_ranges(&tree) {
+        let changed: Vec<tree_sitter::Range> = old_tree.changed_ranges(&tree).collect();
+        for range in &changed {
             let end = (range.end_point.row + 1).min(lines.len());
             rows.push(range.start_point.row.min(end)..end);
         }
@@ -373,6 +379,20 @@ impl Highlighter {
         let in_layers = self.update_layers(lines, Some((changes, &rows)));
         rows.extend(in_layers);
         let rows = merge_ranges(rows);
+
+        // One edit within one long row, and nothing beyond it to re-color
+        // (a keystroke in a file that is a single line): only the part of
+        // the row around the edit is queried again.
+        if let [change] = changes
+            && change.start.line == change.old_end.line
+            && change.start.line == change.new_end.line
+            && matches!(rows.as_slice(), [only] if *only == (change.start.line..change.start.line + 1))
+            && self.layers.is_empty()
+            && lines[change.start.line].len() >= LONG_ROW
+        {
+            self.requery_part(lines, change, &changed);
+            return rows;
+        }
 
         // Keep the spans of the untouched lines, shifted to their new rows.
         self.spans.splice(
@@ -540,6 +560,101 @@ impl Highlighter {
         affected
     }
 
+    /// Recompute the spans of the row `change` edited (within it, with
+    /// nothing else to re-color), from the edit outwards. The window queried
+    /// starts as the new text with a byte either side (so that a node the
+    /// edit is in or next to is found again) and wherever the tree changed,
+    /// and grows until no capture reaches past it. The spans before the
+    /// window stay, those after it move with the text.
+    fn requery_part(&mut self, lines: &[String], change: &Change, changed: &[tree_sitter::Range]) {
+        let (Some(query), Some(tree)) = (self.query.as_ref(), self.tree.as_ref()) else {
+            return;
+        };
+        let row = change.start.line;
+        let len = lines[row].len();
+        let mut from = change.start.index.saturating_sub(1);
+        let mut to = (change.new_end.index + 1).min(len);
+        for range in changed {
+            let start = if range.start_point.row < row {
+                0
+            } else {
+                range.start_point.column
+            };
+            let end = if range.end_point.row > row {
+                len
+            } else {
+                range.end_point.column
+            };
+            from = from.min(start);
+            to = to.max(end.min(len));
+        }
+        let old = std::mem::take(&mut self.spans[row]);
+        let (at, edit_end, new_end) = (
+            change.start.index,
+            change.old_end.index,
+            change.new_end.index,
+        );
+        // Where an old span is in the new text (cut back to the edit if it
+        // reached into it), and whether it stays: before the window, or
+        // after the edit and the window.
+        let moved = |range: &Range<usize>| {
+            let start = if range.start <= at {
+                range.start
+            } else if range.start >= edit_end {
+                range.start - edit_end + new_end
+            } else {
+                at
+            };
+            let end = if range.end <= at {
+                range.end
+            } else if range.end >= edit_end {
+                range.end - edit_end + new_end
+            } else {
+                new_end
+            };
+            start..end
+        };
+        let stays = |range: &Range<usize>, from: usize, to: usize| {
+            range.end <= from || (range.start >= edit_end && moved(range).start >= to)
+        };
+        let fresh = loop {
+            let points = Point::new(row, from)..Point::new(row, to);
+            let captures = captures_in(query, tree, lines, &points, &self.syntax);
+            let fresh = line_spans(captures, lines, &(row..row + 1))
+                .pop()
+                .unwrap_or_default();
+            // The window takes in every capture found, and every old span
+            // that goes (what was colored there is to be colored anew).
+            let (mut lo, mut hi) = (from, to);
+            if let (Some(first), Some(last)) = (fresh.first(), fresh.last()) {
+                (lo, hi) = (lo.min(first.range.start), hi.max(last.range.end));
+            }
+            for span in old.iter().filter(|s| !stays(&s.range, from, to)) {
+                let range = moved(&span.range);
+                (lo, hi) = (lo.min(range.start), hi.max(range.end));
+            }
+            if (lo, hi) == (from, to) {
+                break fresh;
+            }
+            (from, to) = (lo, hi);
+        };
+        let mut spans: Vec<LineSpan> = old
+            .iter()
+            .filter(|s| s.range.end <= from)
+            .cloned()
+            .collect();
+        spans.extend(fresh);
+        spans.extend(
+            old.iter()
+                .filter(|s| s.range.start >= edit_end && moved(&s.range).start >= to)
+                .map(|s| LineSpan {
+                    range: moved(&s.range),
+                    color: s.color,
+                }),
+        );
+        self.spans[row] = spans;
+    }
+
     /// Recompute the spans of `rows` from the current trees.
     fn requery(&mut self, lines: &[String], rows: Range<usize>) {
         let (Some(query), Some(tree)) = (self.query.as_ref(), self.tree.as_ref()) else {
@@ -548,7 +663,7 @@ impl Highlighter {
         if rows.is_empty() {
             return;
         }
-        let captures = captures_in(query, tree, lines, &rows, &self.syntax);
+        let captures = captures_in(query, tree, lines, &whole_rows(&rows), &self.syntax);
         let mut spans = line_spans(captures, lines, &rows);
 
         // Embedded parts are colored by their own language.
@@ -568,7 +683,7 @@ impl Highlighter {
                 &layer.grammar.query,
                 &layer.tree,
                 lines,
-                &rows,
+                &whole_rows(&rows),
                 &self.syntax,
             );
             let own = line_spans(captures, lines, &rows);
@@ -602,17 +717,22 @@ impl Highlighter {
     }
 }
 
-/// Every capture of `query` in `tree` that touches `rows` and has a color
-/// in `syntax`, as (start, end, color).
+/// The text of `rows`, as points.
+fn whole_rows(rows: &Range<usize>) -> Range<Point> {
+    Point::new(rows.start, 0)..Point::new(rows.end, 0)
+}
+
+/// Every capture of `query` in `tree` that touches `points` and has a
+/// color in `syntax`, as (start, end, color).
 fn captures_in(
     query: &Query,
     tree: &Tree,
     lines: &[String],
-    rows: &Range<usize>,
+    points: &Range<Point>,
     syntax: &HashMap<String, Rgb>,
 ) -> Vec<(Point, Point, Rgb)> {
     let mut cursor = QueryCursor::new();
-    cursor.set_point_range(Point::new(rows.start, 0)..Point::new(rows.end, 0));
+    cursor.set_point_range(points.clone());
     let mut matches = cursor.matches(query, tree.root_node(), |node: Node| {
         NodeText::new(lines, node)
     });
@@ -1342,6 +1462,25 @@ mod tests {
             "#[test]\n",
         ];
         edits_match_a_fresh_highlight("find.rs", include_str!("find.rs"), &snippets, 12);
+    }
+
+    /// The same for files of one long line, where an edit re-colors only
+    /// the part of the line around it (`requery_part`).
+    #[test]
+    fn incremental_updates_match_a_fresh_highlight_in_long_lines() {
+        let item = r#"{"name":"lib","version":"1.2","ok":true,"n":[1,2.5e3,null],"s":"a\"b"},"#;
+        let json = format!("[{}{{}}]", item.repeat(80));
+        assert!(json.len() > 2000);
+        let snippets = [
+            "x", " ", "\"", "\\", "{", "}", "[", "]", ",", ":", "1", "true", "é", "\"k\":",
+        ];
+        edits_match_a_fresh_highlight("a.json", &json, &snippets, 12);
+        let js =
+            "function f(a){return a+1/*c*/}var s='x\\'y',t=`a${b}c`;if(s){g(/re+/g)}".repeat(60);
+        let snippets = [
+            "x", "'", "`", "/*", "*/", "//", "(", ")", "{", "}", "${", "1", "é", "\n",
+        ];
+        edits_match_a_fresh_highlight("a.js", &js, &snippets, 12);
     }
 
     const MARKDOWN: &str = "---\ntitle: x\n---\n\n# A *title* here\n\nSome `code` and **bold** text,\n\

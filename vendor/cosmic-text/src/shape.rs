@@ -896,6 +896,73 @@ pub struct ShapeSpan {
     pub decoration_spans: Vec<(Range<usize>, GlyphDecorationData)>,
 }
 
+
+/// Whether a break between `c1` and `c2` (both punctuation) would split what
+/// the font draws as one: a ligature such as `->`, or contextual alternates
+/// such as `|>`.
+fn keeps_together(
+    font_system: &mut FontSystem,
+    attrs_list: &AttrsList,
+    attrs: &Attrs,
+    c1: char,
+    c2: char,
+) -> bool {
+    let probe_text = format!("{}{}", c1, c2);
+    let fonts = font_system.get_font_matches(attrs);
+    let default_families = [&attrs.family];
+
+    let mut font_iter = FontFallbackIter::new(
+        font_system,
+        &fonts,
+        &default_families,
+        &[],
+        &probe_text,
+        attrs.weight,
+    );
+
+    if let Some(font) = font_iter.next() {
+        let mut glyphs = Vec::new();
+        let scratch = font_iter.shape_caches();
+        shape_fallback(
+            scratch,
+            &mut glyphs,
+            &font,
+            &probe_text,
+            attrs_list,
+            0,
+            probe_text.len(),
+            false,
+        );
+
+        // 1. If we have fewer glyphs than chars, it's definitely a ligature (e.g. -> becoming 1 arrow).
+        if glyphs.len() < probe_text.chars().count() {
+            return true;
+        }
+
+        // 2. If we have the same number of glyphs, they might be contextual alternates (e.g. |> becoming 2 special glyphs).
+        // Check if the glyphs match the standard "cmap" (character to glyph) mapping.
+        // If they differ, the shaper substituted them, so we should keep them together.
+        #[cfg(feature = "swash")]
+        if glyphs.len() == probe_text.chars().count() {
+            let charmap = font.as_swash().charmap();
+            let mut is_modified = false;
+            for (i, c) in probe_text.chars().enumerate() {
+                let std_id = charmap.map(c);
+                if glyphs[i].glyph_id != std_id {
+                    is_modified = true;
+                    break;
+                }
+            }
+
+            if is_modified {
+                // Ligature/Contextual Alternate detected!
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl ShapeSpan {
     /// Creates an empty span.
     ///
@@ -964,6 +1031,8 @@ impl ShapeSpan {
             cached_words.extend(words.drain(..).rev());
         }
 
+        let mut together: crate::HashMap<(char, char, crate::AttrsOwned), bool> =
+            crate::HashMap::default();
         let mut start_word = 0;
         for (end_lb, _) in unicode_linebreak::linebreaks(span) {
             // Check if this break opportunity splits a likely ligature (e.g. "|>" or "!=")
@@ -975,59 +1044,19 @@ impl ShapeSpan {
                 if let (Some(c1), Some(c2)) = (pre_char, post_char) {
                     // Only probe if both are punctuation (optimization for coding ligatures)
                     if c1.is_ascii_punctuation() && c2.is_ascii_punctuation() {
-                        let probe_text = format!("{}{}", c1, c2);
+                        // (The answer depends only on the two characters and
+                        // their attributes: asked once for each in a line.)
                         let attrs = attrs_list.get_span(start_idx + end_lb);
-                        let fonts = font_system.get_font_matches(&attrs);
-                        let default_families = [&attrs.family];
-
-                        let mut font_iter = FontFallbackIter::new(
-                            font_system,
-                            &fonts,
-                            &default_families,
-                            &[],
-                            &probe_text,
-                            attrs.weight,
-                        );
-
-                        if let Some(font) = font_iter.next() {
-                            let mut glyphs = Vec::new();
-                            let scratch = font_iter.shape_caches();
-                            shape_fallback(
-                                scratch,
-                                &mut glyphs,
-                                &font,
-                                &probe_text,
-                                attrs_list,
-                                0,
-                                probe_text.len(),
-                                false,
-                            );
-
-                            // 1. If we have fewer glyphs than chars, it's definitely a ligature (e.g. -> becoming 1 arrow).
-                            if glyphs.len() < probe_text.chars().count() {
-                                continue;
-                            }
-
-                            // 2. If we have the same number of glyphs, they might be contextual alternates (e.g. |> becoming 2 special glyphs).
-                            // Check if the glyphs match the standard "cmap" (character to glyph) mapping.
-                            // If they differ, the shaper substituted them, so we should keep them together.
-                            #[cfg(feature = "swash")]
-                            if glyphs.len() == probe_text.chars().count() {
-                                let charmap = font.as_swash().charmap();
-                                let mut is_modified = false;
-                                for (i, c) in probe_text.chars().enumerate() {
-                                    let std_id = charmap.map(c);
-                                    if glyphs[i].glyph_id != std_id {
-                                        is_modified = true;
-                                        break;
-                                    }
-                                }
-
-                                if is_modified {
-                                    // Ligature/Contextual Alternate detected!
-                                    continue;
-                                }
-                            }
+                        let key = (c1, c2, crate::AttrsOwned::new(&attrs));
+                        let joined = if let Some(&joined) = together.get(&key) {
+                            joined
+                        } else {
+                            let joined = keeps_together(font_system, attrs_list, &attrs, c1, c2);
+                            together.insert(key, joined);
+                            joined
+                        };
+                        if joined {
+                            continue;
                         }
                     }
                 }
@@ -1341,7 +1370,24 @@ impl ShapeLine {
         cached_spans.clear();
         cached_spans.extend(spans.drain(..).rev());
 
-        let bidi = unicode_bidi::BidiInfo::new(line, None);
+        // Text with no character from the right-to-left blocks on (Hebrew,
+        // from U+0590) and no paragraph separator is one left-to-right run
+        // whatever the bidirectional algorithm says, which takes long on a
+        // long line: then it is not asked.
+        let left_to_right = !line.is_empty()
+            && line
+                .chars()
+                .all(|c| c < '\u{590}' && !matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}'));
+        let bidi = if left_to_right {
+            unicode_bidi::BidiInfo {
+                text: "",
+                original_classes: Vec::new(),
+                levels: Vec::new(),
+                paragraphs: Vec::new(),
+            }
+        } else {
+            unicode_bidi::BidiInfo::new(line, None)
+        };
         let rtl = if bidi.paragraphs.is_empty() {
             false
         } else {
@@ -1349,6 +1395,20 @@ impl ShapeLine {
         };
 
         log::trace!("Line {}: '{}'", if rtl { "RTL" } else { "LTR" }, line);
+
+        if left_to_right {
+            let mut span = cached_spans.pop().unwrap_or_else(ShapeSpan::empty);
+            span.build(
+                font_system,
+                line,
+                attrs_list,
+                0..line.len(),
+                false,
+                unicode_bidi::Level::ltr(),
+                shaping,
+            );
+            spans.push(span);
+        }
 
         for para_info in &bidi.paragraphs {
             let line_rtl = para_info.level.is_rtl();

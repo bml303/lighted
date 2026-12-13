@@ -20,6 +20,9 @@ hayro = "0.10"
 # Pictures: only the formats shown, no encoders beyond PNG's.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 glyphon = { git = "https://github.com/grovesNL/glyphon.git", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
+# glyphon's text layout, named here for one feature: shaped words are kept
+# and reused, so a line is not shaped from nothing again after each edit.
+cosmic-text = { version = "0.19", default-features = false, features = ["shape-run-cache"] }
 libc = "0.2.191"
 notify = "9.0.0"
 pollster = "1.0.3"

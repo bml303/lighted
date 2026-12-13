@@ -33,6 +33,16 @@ impl ShapeRunCache {
         self.cache.insert(key, (self.age, glyphs));
     }
 
+    /// How many runs are kept
+    pub fn len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Whether no run is kept
+    pub fn is_empty(&self) -> bool {
+        self.cache.is_empty()
+    }
+
     /// Remove anything in the cache with an age older than `keep_ages`
     pub fn trim(&mut self, keep_ages: u64) {
         self.cache

@@ -26,6 +26,9 @@ fn zoom_area(area: &mut TextArea, scale: f32) {
     bounds.bottom = (bounds.bottom as f32 * scale).ceil() as i32;
 }
 
+/// How many shaped words are kept at most, about: some tens of MB.
+const SHAPED_WORDS_KEPT: usize = 100_000;
+
 impl WindowState {
     /// Grow the vertex buffer if this frame needs more capacity.
     pub(crate) fn ensure_vertex_capacity(&mut self, vertex_count: usize) {
@@ -42,6 +45,14 @@ impl WindowState {
     }
 
     pub(crate) fn render(&mut self, editors: &[Editor]) {
+        // Shaped words are kept for the next time the same word is shaped
+        // (cosmic-text's shape-run cache): that is what makes typing in a
+        // long line quick. When there are many, those not used since the
+        // last time go; the words of a line being edited are used each time.
+        let shaped = &mut self.font_system.shape_run_cache;
+        if shaped.len() > SHAPED_WORDS_KEPT {
+            shaped.trim(0);
+        }
         // Pictures first: the status bar says how far they are zoomed.
         let pictures = self.layout_pictures(editors);
         let editor = &editors[self.active_doc()];

@@ -19,5 +19,21 @@ many spans quadratic: a 1 MB JSON line with 108,000 highlight spans took
 they skipped the other spans anyway; with the patch the line takes
 0.5 s.
 
+Typing in such a line shaped all of it again for each key, 530 ms a
+keystroke in that 1 MB line. lighted turns on the `shape-run-cache`
+feature, so that words shaped before are reused, and these changes made
+the rest of shaping a line quicker (48 ms then):
+
+- `ShapeLine::build` (`shape.rs`): a line with no character from U+0590 on
+  (where the right-to-left scripts start) and no paragraph separator is
+  one left-to-right run, so the bidirectional algorithm, 27 ms on that
+  line, is not run for it.
+- `ShapeSpan::build` (`shape.rs`): whether a break between two punctuation
+  characters would split a ligature (`keeps_together`, which shapes the
+  pair) is asked once for each pair and attributes in a line, rather than
+  at every such break: in JSON that is nearly every word.
+- `ShapeRunCache::len` and `is_empty` (`shape_run_cache.rs`), so lighted
+  can tell when to trim the cache.
+
 Drop this folder, and the `[patch.crates-io]` entry, once a release of
-cosmic-text has the change.
+cosmic-text has these changes.
