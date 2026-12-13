@@ -19,7 +19,7 @@ install -Dm644 assets/desktop/$id.desktop -t "$stage/share/applications"
 install -Dm644 assets/desktop/$id.svg -t "$stage/share/icons/hicolor/scalable/apps"
 install -Dm644 assets/desktop/$id.metainfo.xml -t "$stage/share/metainfo"
 install -Dm644 LICENSE "$stage/share/licenses/lighted/LICENSE"
-install -Dm644 assets/fonts/LICENSE-FiraCode.txt -t "$stage/share/licenses/lighted"
+install -Dm644 assets/fonts/LICENSE-FiraCode.txt assets/fonts/LICENSE-SymbolsNerdFont.txt -t "$stage/share/licenses/lighted"
 install -Dm644 README.md CHANGELOG.md -t "$stage/share/doc/lighted"
 
 # (The same bytes whoever packs it, and whenever.)

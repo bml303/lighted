@@ -326,10 +326,9 @@ impl WindowState {
         surface.configure(&device, &surface_config);
 
         // --- glyphon text pipeline -------------------------------------------
-        let mut font_system = FontSystem::new();
-        // (With a font of our own, it does not matter whether the system
+        // (With fonts of our own, it does not matter whether the system
         // has any.)
-        crate::view::style::load_bundled_font(&mut font_system);
+        let mut font_system = crate::view::style::font_system();
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);

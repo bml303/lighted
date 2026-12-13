@@ -34,7 +34,7 @@ plutil -lint "$app/Contents/Info.plist" > /dev/null
 printf 'APPL????' > "$app/Contents/PkgInfo"
 install -m755 target/release/lighted "$app/Contents/MacOS/lighted"
 install -m644 assets/macos/lighted.icns "$app/Contents/Resources/lighted.icns"
-install -m644 LICENSE assets/fonts/LICENSE-FiraCode.txt README.md CHANGELOG.md \
+install -m644 LICENSE assets/fonts/LICENSE-FiraCode.txt assets/fonts/LICENSE-SymbolsNerdFont.txt README.md CHANGELOG.md \
     "$app/Contents/Resources/"
 
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then

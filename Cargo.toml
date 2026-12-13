@@ -48,6 +48,9 @@ tree-sitter-rust = "0.24.2"
 tree-sitter-toml-ng = "0.7.0"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-yaml = "0.7.2"
+# The script of a character: in the signature of cosmic-text's font
+# fallback, which lighted sets (`view::style::font_system`).
+unicode-script = "0.5.9"
 vt100 = "0.18.1"
 wgpu = "31.0.1"
 winit = "0.30.13"

@@ -202,9 +202,9 @@ const ABOUT: &[About] = &[
     },
     About {
         key: "terminal_font_family",
-        what: "The terminal's font, by name: a Nerd Font, say, for a prompt's symbols. \
-               Default: the documents' font.",
-        example: Some("\"FiraCode Nerd Font Mono\""),
+        what: "The terminal's font, by name. Default: the documents' font. \
+               (A prompt's Nerd Font icons come with the app, whatever the font.)",
+        example: Some("\"JetBrains Mono\""),
         expects: "a font's name in quotes",
     },
     About {

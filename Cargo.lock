@@ -1430,6 +1430,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-yaml",
  "uds_windows",
+ "unicode-script",
  "vt100",
  "wgpu",
  "windows-sys 0.61.2",

@@ -1,8 +1,9 @@
 //! Small conversions between theme colors, wgpu colors and cosmic-text
 //! attributes, shared by everything that draws.
 
-use glyphon::cosmic_text::AttrsList;
+use glyphon::cosmic_text::{AttrsList, Fallback, PlatformFallback};
 use glyphon::{Attrs, Color, Family};
+use unicode_script::Script;
 
 use crate::highlight::LineSpan;
 use crate::theme::{Rgb, Theme};
@@ -67,18 +68,70 @@ static DOCUMENT_FONT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLoc
 /// set in unless the settings name another.
 pub(crate) const BUNDLED_FONT: &str = "Fira Code";
 
-/// Make the font that comes with the app known to `font_system`, and
-/// the one "monospace" means — so that the look does not depend on
-/// which fonts a system has, or whether it has any.
-pub(crate) fn load_bundled_font(font_system: &mut glyphon::FontSystem) {
-    let db = font_system.db_mut();
+/// The icons font that comes with the app (Nerd Fonts' symbols, see
+/// `assets/fonts`): what the icons prompts and other terminal programs draw
+/// with are taken from when the font in use does not have them.
+pub(crate) const ICON_FONT: &str = "Symbols Nerd Font Mono";
+
+/// The fonts text is set in: the system's, and those that come with the
+/// app, the bundled font being what "monospace" means, so that the look
+/// does not depend on which fonts a system has, or whether it has any.
+///
+/// The app's fonts are added before the font system is made from them:
+/// it notes which fonts are monospaced when it is made, and a monospaced
+/// font is where a character missing from a monospaced font is looked
+/// for first.
+pub(crate) fn font_system() -> glyphon::FontSystem {
+    let (locale, db) = glyphon::FontSystem::new().into_locale_and_db();
+    with_bundled_fonts(locale, db)
+}
+
+/// The font system of `db`'s fonts and the app's.
+fn with_bundled_fonts(
+    locale: String,
+    mut db: glyphon::cosmic_text::fontdb::Database,
+) -> glyphon::FontSystem {
     for face in [
         &include_bytes!("../../assets/fonts/FiraCode-Regular.ttf")[..],
         &include_bytes!("../../assets/fonts/FiraCode-Bold.ttf")[..],
+        &include_bytes!("../../assets/fonts/SymbolsNerdFontMono-Regular.ttf")[..],
     ] {
         db.load_font_data(face.to_vec());
     }
     db.set_monospace_family(BUNDLED_FONT);
+    glyphon::FontSystem::new_with_locale_and_db_and_fallback(locale, db, IconsFirst::new())
+}
+
+/// Where a character a font does not have is looked for: as on the
+/// platform, with the icons font first among the fonts tried for any
+/// script (for a font named in the settings, which need not be
+/// monospaced).
+struct IconsFirst {
+    platform: PlatformFallback,
+    common: Vec<&'static str>,
+}
+
+impl IconsFirst {
+    fn new() -> IconsFirst {
+        let platform = PlatformFallback;
+        let mut common = vec![ICON_FONT];
+        common.extend_from_slice(platform.common_fallback());
+        IconsFirst { platform, common }
+    }
+}
+
+impl Fallback for IconsFirst {
+    fn common_fallback(&self) -> &[&'static str] {
+        &self.common
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        self.platform.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+        self.platform.script_fallback(script, locale)
+    }
 }
 
 /// Whether text is set with the font's ligatures (`->` as an arrow).
@@ -192,8 +245,7 @@ mod font_tests {
 
     #[test]
     fn the_bundled_font_is_what_monospace_means() {
-        let mut font_system = FontSystem::new();
-        load_bundled_font(&mut font_system);
+        let mut font_system = font_system();
         let monospace = Attrs::new().family(Family::Monospace);
         for attrs in [monospace.clone(), monospace.clone().weight(Weight::BOLD)] {
             let set = glyphs(&mut font_system, "fn main", &attrs);
@@ -216,10 +268,59 @@ mod font_tests {
         );
     }
 
+    /// The icons terminal programs draw with Nerd Fonts' characters
+    /// (a half circle of Powerline Extra, a folder, Rust's logo, one of Material Design's
+    /// beyond the first 65 536 characters) are found, whether the font in
+    /// use is "monospace" or one named. (On a system with a Nerd Font of
+    /// its own that one may be taken; both have the icons.)
+    #[test]
+    fn icons_are_found_whatever_the_font() {
+        let mut font_system = font_system();
+        let icons = "\u{e0b4}\u{f07b}\u{e7a8}\u{f0219}";
+        for attrs in [
+            Attrs::new().family(Family::Monospace),
+            Attrs::new().family(Family::Monospace).weight(Weight::BOLD),
+            Attrs::new().family(Family::Name(BUNDLED_FONT)),
+        ] {
+            let set = glyphs(&mut font_system, icons, &attrs);
+            assert_eq!(set.len(), 4, "{set:?}");
+            assert!(
+                set.iter()
+                    .all(|(id, family)| *id != 0 && family.contains("Nerd Font")),
+                "{set:?}"
+            );
+        }
+        // Without fonts of the system's, the icons are the app's.
+        let mut alone = with_bundled_fonts(
+            "en-US".to_string(),
+            glyphon::cosmic_text::fontdb::Database::new(),
+        );
+        for attrs in [
+            Attrs::new().family(Family::Monospace),
+            Attrs::new().family(Family::Name(BUNDLED_FONT)),
+        ] {
+            let set = glyphs(&mut alone, icons, &attrs);
+            assert!(
+                set.iter()
+                    .all(|(id, family)| *id != 0 && family == ICON_FONT),
+                "{set:?}"
+            );
+        }
+        // The app's fonts count as monospaced (they were known when the font
+        // system was made).
+        for family in [BUNDLED_FONT, ICON_FONT] {
+            let face = font_system
+                .db()
+                .faces()
+                .find(|face| face.families.iter().any(|(name, _)| name == family))
+                .expect("the font is loaded");
+            assert!(font_system.is_monospace(face.id), "{family}");
+        }
+    }
+
     #[test]
     fn ligatures_are_off_unless_asked_for() {
-        let mut font_system = FontSystem::new();
-        load_bundled_font(&mut font_system);
+        let mut font_system = font_system();
         let with = Attrs::new().family(Family::Monospace);
         let without = document_attrs();
         // `->` is an arrow with ligatures, a hyphen and a greater-than

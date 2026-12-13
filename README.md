@@ -189,7 +189,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
   - `zoom` — in percent, 50 to 300, default 100 (zooming in the app writes it).
   - `hover_delay_ms` — how long the mouse rests on a name before the hover popup appears, default 500.
   - `terminal_shell` — the program the terminal runs. Default: your login shell.
-  - `terminal_font_family` — the terminal's font, by name (`"FiraCode Nerd Font Mono"`, for a prompt's symbols). Default: the documents' font.
+  - `terminal_font_family` — the terminal's font, by name (`"JetBrains Mono"`). Default: the documents' font. A Nerd Font is not needed for a prompt's icons: they come with the app.
   - `terminal_font_size` — the terminal's font size in percent of the documents' (at the same zoom), 50 to 200, default 100: `80` is smaller, `120` larger.
   - `terminal_copy_on_select` — text selected in the terminal goes to the clipboard as soon as the mouse button is released, without Ctrl+Shift+C, default `true`.
   - `format_on_save` — `true` has the language server (for JSON, lighted itself) format a document before it is saved, default `false`.
@@ -395,7 +395,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 ## Layout
 
 - `assets/desktop/` — the launcher (`.desktop`), the icon (SVG) and the AppStream description, all named by the app id.
-- `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face.
+- `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face. With it Nerd Fonts' Symbols Nerd Font Mono (MIT, its icons under the licences `LICENSE-SymbolsNerdFont.txt` lists): the icons prompts, `eza` and status lines draw with, found whatever the font, so the terminal shows them with no Nerd Font installed.
 - `src/cli.rs` — the command line: options, files, `file:line:column`.
 - `src/json_format.rs` — lighted's own formatting of JSON: re-indents it, copying strings, numbers and comments as they are.
 - `src/linediff.rs` — a line diff (Myers'), for showing a proposed change against a document that may not be saved.
