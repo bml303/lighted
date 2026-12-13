@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.5
+
+- **JSON is formatted** (Ctrl+Shift+I, or on save with `format_on_save`) by lighted itself, since it has no language server: one member or element to a line, indented with the document's indentation. Only the space between values changes: numbers, strings, the order of keys, comments and trailing commas (`.jsonc`) stay as they are, and JSON that is not valid is laid out as far as its brackets go. A 1 MB file on one line becomes 55,000 lines in a blink. An agent's `format_document` gets the same for JSON files.
+- **Format Selection** (Edit menu and palette; `format-selection` for the keymap) formats only the selected text: JSON by lighted, with the lines after the first indented like the line the selection starts on; other languages by the language server, if it formats parts of files.
+
 ## 0.10.4
 
 - A file with a very long line opens quickly: a 1 MB JSON file on one line (a CycloneDX SBOM) took 6–7 s before its window answered, and now takes under a second. Laying out a line looked at all of its colors for each word in it, so the time grew with the square of the line's length. The fix is in the text layout library, cosmic-text, which lighted carries a patched copy of (`vendor/cosmic-text`) until a release of it has the fix.
