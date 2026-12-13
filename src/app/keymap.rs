@@ -7,7 +7,7 @@ use crate::app::Application;
 use crate::command::Keymap;
 
 /// What a new keymap file starts with: an empty JSON object. (JSON has no
-/// comments, so the how-to goes in the status bar and the README instead.)
+/// comments, so the how-to goes in the status bar and the guide (docs/GUIDE.md) instead.)
 const KEYMAP_TEMPLATE: &str = "{\n}\n";
 
 /// The keymap file's location: `$LIGHTED_KEYMAP` if set, otherwise

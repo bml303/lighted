@@ -37,6 +37,8 @@ New-Item -ItemType Directory $stage | Out-Null
 Copy-Item $exe $stage
 Copy-Item LICENSE (Join-Path $stage "LICENSE.txt")
 Copy-Item assets\fonts\LICENSE-FiraCode.txt, assets\fonts\LICENSE-SymbolsNerdFont.txt, README.md, CHANGELOG.md $stage
+New-Item -ItemType Directory -Force (Join-Path $stage "docs") | Out-Null
+Copy-Item docs\GUIDE.md (Join-Path $stage "docs")
 $zip = Join-Path $Out "$name.zip"
 Remove-Item -Force $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $stage -DestinationPath $zip

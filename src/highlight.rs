@@ -1038,7 +1038,7 @@ impl<'a> Iterator for NodeText<'a> {
 
 /// The highlighting query a Zed extension ships for `lang_name`
 /// (`languages/<lang>/highlights.scm`), if one is installed. We reuse Zed's
-/// query assets verbatim — see README "Plugin strategy".
+/// query assets verbatim — see "Plugin strategy" in docs/DEVELOPMENT.md.
 fn zed_query_source(lang_name: &str) -> Option<String> {
     for dir in crate::theme::zed_extension_dirs() {
         for sub in ["installed", "work"] {
