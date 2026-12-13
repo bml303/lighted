@@ -247,7 +247,7 @@ None of it runs code of the pack's own, so a language pack is a folder, not a pl
 
 ### What 1.0 promises to keep
 
-Written down in the README (a short *Compatibility* section) before 1.0, and kept through 1.x:
+Written down in the README (a short *Compatibility* section) before 1.0, and kept through 1.x. *Written in 0.11.4*: the MCP tools keep their names and parameters, their answers may say more or say it differently; the environment variables, `--context` and `snippets.json` are kept too; the session and the backups, the default key bindings and the Alt+S channel are not promised.
 
 - **`settings.toml`**: keys keep their names and meaning. New keys may come; a renamed key keeps working, with a notice, as `settings.json` became `settings.toml` in 0.7.6.
 - **The keymap file and the command names** (`goto-bracket`, `expand-selection` …), which keymaps name.

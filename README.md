@@ -397,6 +397,26 @@ claude mcp add --scope user lighted -- lighted --mcp
 
 A window opens with the text rendered in a monospace font, colored by whichever theme is active — a Zed theme JSON is picked up automatically if Zed is installed (see *Theming* below). The cursor is a bar in the theme's foreground color; selections are highlighted in translucent blue. Open a `.rs` file to see tree-sitter syntax highlighting driven by a real `.scm` query. The tab bar at the top shows open documents; a `●` marks unsaved changes. When `rust-analyzer` is installed, opening a `.rs` file also starts a language server: errors/warnings appear as colored underlines, and the message under the cursor shows in the status bar at the bottom.
 
+## Compatibility
+
+From 1.0 on, an update within 1.x does not break what you have set up, or what an agent's setup relies on. Until then (0.x) any of it may still change, and [CHANGELOG.md](CHANGELOG.md) says when it does.
+
+**Kept through 1.x:**
+
+- **Settings** (`settings.toml`): every key keeps its name, its meaning and the values it takes. New keys may come. A key that is renamed keeps working under its old name, with a notice, as `settings.json` became `settings.toml` in 0.7.6; a key no longer needed is still accepted.
+- **The keymap** (`keymap.json`): its format, and the command names listed under *Key bindings* (`goto-bracket`, `expand-selection` …). New commands may come, and a renamed one keeps its old name too. The default bindings may change; a binding in your keymap file always wins.
+- **Snippets** (`snippets.json`): VS Code's format, as far as lighted reads it now.
+- **Where these files are**: the config folder (`$XDG_CONFIG_HOME/lighted` or `~/.config/lighted`; on Windows `%APPDATA%\lighted`), and the environment variables that point elsewhere: `LIGHTED_SETTINGS`, `LIGHTED_KEYMAP`, `LIGHTED_SNIPPETS`, `LIGHTED_SESSION`, `LIGHTED_BACKUP`, `LIGHTED_THEME`.
+- **The command line**: `lighted`, `lighted FILE…`, `lighted FILE:LINE[:COL]`, `lighted FOLDER`, `--`, `--help`, `--version`, `--mcp` and `--context`. What `--help` and `--context` print may be worded differently: people and agents read it, not programs.
+- **The MCP tools**: `editor_state`, `read_buffer`, `diagnostics`, `hover`, `definition`, `references`, `document_symbols`, `workspace_symbols`, `signature_help`, `terminal_output`, `show_in_editor`, `propose_change`, `proposal_status`, `rename_symbol`, `format_document`, `code_actions`, `apply_code_action`, `ask_user`, `user_answer`, `run_in_terminal` and `command_status` keep their names and their parameters. New tools and new optional parameters may come. An answer keeps saying what it says, and may say more, or say it in other words: answers are written for an agent to read, not for a program to parse. A tool that has to change otherwise comes as a new tool, beside the old one.
+- **Zed's themes and `highlights.scm` queries**: what lighted reads of them now it keeps reading. Nothing is promised about what Zed adds to its formats.
+
+**Not promised:**
+
+- The session (`session.json`, `sessions/`) and the backups (`backup/`): they are lighted's own. When their format changes, lighted moves over what is there, as 0.11.2 did with the session.
+- The look of the window, the default key bindings, and the wording of what lighted says.
+- **Alt+S**, sending a selection to the agent through a Claude Code channel: an experiment, as channels are in Claude Code. `LIGHTED_LSP_LOG`, which is for debugging.
+
 ## Layout
 
 - `assets/desktop/` — the launcher (`.desktop`), the icon (SVG) and the AppStream description, all named by the app id.
