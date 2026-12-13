@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.9
+
+- **Nerd Font icons in the terminal** without installing a Nerd Font: the icons that prompts, `eza` and status lines draw with now come with the app (Nerd Fonts' Symbols Nerd Font Mono) and show whatever the terminal's font is. Setting `terminal_font_family` to a Nerd Font is no longer needed for them.
+
 ## 0.10.8
 
 - **Typing in a very long line** is quick: in a 1 MB JSON file on one line a keystroke took about 0.6 s, now about 0.1 s. Words shaped before are reused rather than shaped again, an edit re-colors only the part of the line around it, and two slow steps of laying out a line are skipped where they change nothing (for text with no right-to-left characters, and for punctuation pairs already looked at). Opening such files is quicker too.
