@@ -4,11 +4,13 @@
 //! with an app menu (About, Settings, Hide, Quit) and a Window menu in
 //! front and behind, as every Mac app has.
 //!
-//! A shortcut shown in the menu is one the menu takes: macOS gives a Cmd
-//! key to the menu bar before the window sees it. So only the keys with
-//! Cmd are shown there (Ctrl and Option keys stay the window's, for the
-//! terminal and for typing), and `menu_command` does what the key would
-//! have done in the window.
+//! A shortcut shown in the menu is one the menu takes: macOS gives it to
+//! the menu bar before the window sees it. So the keys shown there are
+//! those with Cmd, and the function keys (F9, ⌥F9, F12 …) of commands
+//! that have no Cmd key; other Ctrl and Option keys stay the window's, for
+//! the terminal and for typing. `menu_command` does what the key would
+//! have done in the window: a function key goes on to the terminal when
+//! that has the keyboard, as it would have.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -27,14 +29,27 @@ const IN_APP_MENU: &[Command] = &[Command::OpenSettings, Command::OpenKeymap, Co
 
 /// Have the menu bar's clicks (and shortcuts) come to the event loop:
 /// what was chosen goes into the returned channel, and the loop is woken.
-pub(crate) fn listen(wakeup: EventLoopProxy<()>) -> Receiver<MenuId> {
+/// With each, whether a key chose it (not a click).
+pub(crate) fn listen(wakeup: EventLoopProxy<()>) -> Receiver<(MenuId, bool)> {
     let (tx, rx) = channel();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        if tx.send(event.id).is_ok() {
+        if tx.send((event.id, by_key())).is_ok() {
             let _ = wakeup.send_event(());
         }
     })));
     rx
+}
+
+/// Is the event AppKit is handling now a key press? (Asked while a menu
+/// item's action runs: then it is what chose the item.)
+fn by_key() -> bool {
+    use objc2_app_kit::{NSApplication, NSEventType};
+    let Some(main_thread) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    NSApplication::sharedApplication(main_thread)
+        .currentEvent()
+        .is_some_and(|event| event.r#type() == NSEventType::KeyDown)
 }
 
 /// Build the menu bar from the menus and the keymap's shortcuts, and make
@@ -94,21 +109,36 @@ fn app_menu(keymap: &Keymap) -> Submenu {
     app
 }
 
-/// A menu item running `command`, with its shortcut if it has one with
-/// Cmd. (Its id is the command's name.)
+/// A menu item running `command`, with its shortcut if it has one the
+/// menu takes (see `menu_chord`). (Its id is the command's name.)
 fn item(command: Command, keymap: &Keymap) -> MenuItem {
     let title = match command {
         Command::Quit => "Quit lighted",
         Command::OpenSettings => "Settings…",
         _ => command.title(),
     };
-    let shortcut = keymap
-        .chords_for(command)
-        .find(|chord| chord.cmd)
-        .and_then(accelerator);
+    let shortcut = menu_chord(command, keymap).and_then(accelerator);
     let item = MenuItem::with_id(command.name(), title, true, None);
     let _ = item.set_key_accelerator(shortcut);
     item
+}
+
+/// The shortcut of `command` that the menu shows and takes: its first
+/// one with Cmd, else its first function key (with any modifiers).
+fn menu_chord(command: Command, keymap: &Keymap) -> Option<Chord> {
+    keymap
+        .chords_for(command)
+        .find(|chord| chord.cmd)
+        .or_else(|| keymap.chords_for(command).find(is_function_key))
+}
+
+/// Is `chord` a function key, F1 to F12, with or without modifiers?
+fn is_function_key(chord: &Chord) -> bool {
+    use KeyCode::*;
+    matches!(
+        chord.key,
+        ChordKey::Code(F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12)
+    )
 }
 
 /// A chord as the menu bar's shortcut, if the menu can show its key.
@@ -168,13 +198,13 @@ fn named_key(code: KeyCode) -> Option<Key> {
 impl Application {
     /// Run what was chosen in the menu bar since the last time.
     pub(crate) fn drain_menu(&mut self) {
-        let chosen: Vec<MenuId> = match &self.menu_events {
+        let chosen: Vec<(MenuId, bool)> = match &self.menu_events {
             Some(events) => events.try_iter().collect(),
             None => return,
         };
-        for id in chosen {
+        for (id, by_key) in chosen {
             if let Some(command) = Command::from_name(id.as_ref()) {
-                self.menu_command(command);
+                self.menu_command(command, by_key);
             }
         }
     }
@@ -184,8 +214,10 @@ impl Application {
     /// the key would do in the window: nothing while lighted asks about
     /// unsaved changes, only the palette's own shortcuts while the palette
     /// is open, and in the terminal copying and pasting are the
-    /// terminal's.
-    fn menu_command(&mut self, command: Command) {
+    /// terminal's. A function key (`by_key`, not a click) is the
+    /// terminal's there, unless the terminal lets the command through; and
+    /// in the file tree F2 renames the entry, as in the window.
+    fn menu_command(&mut self, command: Command, by_key: bool) {
         if self.prompt.is_some() {
             return;
         }
@@ -200,6 +232,24 @@ impl Application {
         if palette {
             self.palette_command(command);
             return;
+        }
+        let in_tree = state.sidebar_open && state.sidebar_focused && !state.sidebar_changes;
+        let function_key = by_key
+            .then(|| menu_chord(command, &self.keymap))
+            .flatten()
+            .filter(|chord| !chord.cmd);
+        if let Some(chord) = function_key {
+            if terminal && !super::terminal::PASS_THROUGH.contains(&command) {
+                if let ChordKey::Code(code) = chord.key {
+                    self.terminal_function_key(code, (chord.ctrl, chord.alt, chord.shift));
+                }
+                return;
+            }
+            let plain = !(chord.ctrl || chord.alt || chord.shift);
+            if in_tree && plain && chord.key == ChordKey::Code(KeyCode::F2) {
+                self.rename_file();
+                return;
+            }
         }
         self.close_hover();
         match command {

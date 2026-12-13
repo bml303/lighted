@@ -253,17 +253,19 @@ impl WindowState {
         self.window.request_redraw();
     }
 
-    /// Where the branch name is in the status bar: its left edge. `None`
-    /// outside a repository.
+    /// Where the branch name is in the status bar, at its right end: its
+    /// left edge. `None` outside a repository.
     pub(crate) fn branch_left(&self) -> Option<f32> {
-        (!self.branch.is_empty()).then(|| self.status_right() - PADDING / 2.0 - self.branch_width)
+        (!self.branch.is_empty()).then(|| self.width() - PADDING / 2.0 - self.branch_width)
     }
 
-    /// Is `(x, y)` on the branch name in the status bar?
+    /// Is `(x, y)` on the branch name in the status bar? (From the
+    /// terminal's button on: the space between them is the branch's.)
     pub(crate) fn on_branch(&self, x: f32, y: f32) -> bool {
         y >= self.height() - STATUS_BAR_HEIGHT
-            && x < self.status_right()
-            && self.branch_left().is_some_and(|left| x >= left - PADDING)
+            && self
+                .branch_left()
+                .is_some_and(|left| x >= left - PADDING / 2.0)
     }
 
     /// How many rows fit in the sidebar.

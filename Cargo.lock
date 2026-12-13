@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "lighted"
-version = "0.12.7"
+version = "0.12.8"
 dependencies = [
  "arboard",
  "bytemuck",
@@ -1493,6 +1493,8 @@ dependencies = [
  "libc",
  "muda",
  "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "pollster",
  "portable-pty",
  "pretty_yaml",

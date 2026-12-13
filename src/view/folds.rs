@@ -14,9 +14,11 @@
 use glyphon::Cursor;
 use glyphon::cosmic_text::{Attrs, AttrsList, BufferLine, LineEnding, Metrics, Shaping};
 
+use crate::editor::PADDING;
 use crate::editor::{Change, Editor, LineChange};
 use crate::view::WindowState;
 use crate::view::doc::{document_line, mark_changed};
+use crate::view::layout::{LINE_NUMBER_GAP, TOP_BAR_HEIGHT};
 
 /// The folds of a view.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -54,6 +56,11 @@ impl Folds {
 
     pub(crate) fn hidden(&self, line: usize) -> bool {
         self.span(line).is_some()
+    }
+
+    /// The folds, as (header line, last hidden line), by header.
+    pub(crate) fn list(&self) -> &[(usize, usize)] {
+        &self.list
     }
 
     /// Is `line` the header of a fold?
@@ -404,6 +411,64 @@ impl WindowState {
                 (*left..left + width).contains(&x) && (*top..top + height).contains(&y)
             })
             .map(|(line, _, _)| line)
+    }
+
+    /// Where view `idx`'s line numbers show a fold: a band behind the
+    /// number of each fold's header in sight and of the line after what
+    /// it hides (a closing `}` as a rule), as `(header, (x, y, w, h))`.
+    fn fold_number_places(&self, idx: usize) -> Vec<(usize, (f32, f32, f32, f32))> {
+        let view = &self.views[idx];
+        let mut places = Vec::new();
+        if view.folds.is_empty() || view.preview_code.is_some() || view.picture.is_some() {
+            return places;
+        }
+        let text_left = self.text_left_of(idx);
+        // (From a little before the widest number to a little after it,
+        // short of the change marks.)
+        let left = text_left - view.line_number_width - self.char_width * 0.4;
+        let right = text_left - LINE_NUMBER_GAP + self.char_width * 0.4;
+        let (top, bottom) = (TOP_BAR_HEIGHT + PADDING, self.doc_bottom());
+        let lines = view.text_buffer.lines.len();
+        for &(header, last) in view.folds.list() {
+            if view.folds.hidden(header) {
+                continue; // inside a fold of its own
+            }
+            for line in [header, last + 1] {
+                if line >= lines || view.folds.hidden(line) {
+                    continue;
+                }
+                let Some((_, line_top)) = view.text_buffer.cursor_position(&Cursor::new(line, 0))
+                else {
+                    continue; // not shaped: scrolled out of view
+                };
+                let y0 = (top + line_top).max(top);
+                let y1 = (top + line_top + self.line_height).min(bottom);
+                if y1 > y0 {
+                    places.push((header, (left, y0, right - left, y1 - y0)));
+                }
+            }
+        }
+        places
+    }
+
+    /// The bands behind the line numbers that show folds in view `idx`
+    /// (see `fold_number_places`).
+    pub(crate) fn fold_number_rects(&self, idx: usize) -> Vec<(f32, f32, f32, f32)> {
+        self.fold_number_places(idx)
+            .into_iter()
+            .map(|(_, rect)| rect)
+            .collect()
+    }
+
+    /// The header of the fold whose line number (its header's, or the
+    /// line's after it) is at `(x, y)` in view `idx`, if any.
+    pub(crate) fn fold_number_at(&self, idx: usize, x: f32, y: f32) -> Option<usize> {
+        self.fold_number_places(idx)
+            .into_iter()
+            .find(|(_, (left, top, w, h))| {
+                (*left..left + w).contains(&x) && (*top..top + h).contains(&y)
+            })
+            .map(|(header, _)| header)
     }
 
     /// Open the fold under `header` in view `idx`.

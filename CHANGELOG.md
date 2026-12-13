@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.8
+
+- **Opening a folder no longer freezes the window for 3 seconds** (since 0.12.5): to find out whether another window has the folder, a window asked every running lighted, itself too, and waited for its own answer, which only it could give once done waiting. It leaves itself out now. Open Folder and the recent folders open at once again, on every system; macOS wrote hang reports of it.
+- **New Window** (Ctrl+Shift+N, Cmd+Shift+N on a Mac; in the File menu): another lighted, which lists the folders opened before to open one, as a start without arguments does. The documents without a file stay in the window that has them. From the command line: `lighted --new-window`.
+- **The terminal's button is no longer in the window's corner**: it is left of the branch name in the status bar now, and at least a little away from the corner where there is no branch. In a Mac's full screen the corner is the Dock's and the hot corner's, and the button was hard to click.
+- **Folds are easier to see and to open**: the line numbers of a folded line and of the line after what it hides are marked with a band, and a click on either opens the fold.
+- **The Mac's menu bar shows the function keys** of commands that have no Cmd key: Fold F9, Unfold ⌥F9, Go to Definition F12, Rename Symbol F2 and so on. While the terminal has the keyboard such a key still goes to the program in it, and in the file tree F2 still renames.
+
 ## 0.12.7
 
 - **A front page for users**: the README now says what lighted is, how to install it on each system, the first steps, the main keys and how to connect a coding agent. Everything lighted does, every key and setting, is in a guide of its own, [docs/GUIDE.md](docs/GUIDE.md), with a heading per part so it can be linked to; the languages and their servers, and where themes come from, are in it too. Building, releasing and the design notes are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). The packages (the Linux archive, the Mac app, the Windows zip) bring the guide along.

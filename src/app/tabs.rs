@@ -255,6 +255,36 @@ impl Application {
         }
     }
 
+    /// New Window: another lighted, in a window of its own, which offers
+    /// the folders opened before (see `cli::Invocation::NewWindow`). A
+    /// process of its own, as each window is: windows find each other
+    /// through their sockets (see `mcp::bridge`).
+    pub(crate) fn new_window(&mut self) {
+        let started = std::env::current_exe().and_then(|exe| {
+            let mut command = std::process::Command::new(exe);
+            command
+                .arg("--new-window")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null());
+            // (Not stopped along with this one by a Ctrl+C in the terminal
+            // it was started from.)
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command.spawn()
+        });
+        match started {
+            Ok(mut child) => {
+                crate::platform::allow_foreground(u64::from(child.id()));
+                // (Waited for, so that it leaves no zombie when it ends
+                // before this one.)
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(err) => self.notify(format!("Could not open a new window: {err}")),
+        }
+    }
+
     /// A folder chosen to open (Open Folder, a recent folder): if another
     /// lighted window has it open, that window comes to the front instead,
     /// since a folder is open in one window only (its session and the

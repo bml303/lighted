@@ -20,6 +20,11 @@ pub(crate) enum Invocation {
         folder: Option<PathBuf>,
         files: Vec<FileArg>,
     },
+    /// Run the editor in a window of its own, started from another one
+    /// (New Window): offer the recent folders, as a start with nothing
+    /// named does, but leave the documents without a file kept from the
+    /// last quit to the window that has them.
+    NewWindow,
     Help,
     Version,
     /// Serve MCP on standard input and output (see `mcp::bridge`).
@@ -46,6 +51,8 @@ Usage: lighted [OPTIONS] [PATH]...
 Options:
   -h, --help       show this and exit
   -V, --version    show the version and exit
+  --new-window     an empty window that offers the folders opened before,
+                   without the documents without a file (New Window)
   --mcp            serve the editor's MCP tools on standard input and output,
                    for a coding agent (it talks to the running lighted)
   --context        print what you have open in lighted, in a few lines, for
@@ -111,6 +118,7 @@ pub(crate) fn parse(
     let mut folder = None;
     let mut files = Vec::new();
     let mut options = true;
+    let mut new_window = false;
     for arg in args {
         if options && arg.starts_with('-') && arg != "-" {
             match arg.as_str() {
@@ -119,6 +127,7 @@ pub(crate) fn parse(
                 "-V" | "--version" => return Invocation::Version,
                 "--mcp" => return Invocation::Mcp,
                 "--context" => return Invocation::Context,
+                "--new-window" => new_window = true,
                 _ => return Invocation::Mistake(format!("unknown option '{arg}'")),
             }
             continue;
@@ -131,6 +140,12 @@ pub(crate) fn parse(
         } else {
             files.push(file_arg(&arg, &exists));
         }
+    }
+    if new_window {
+        if folder.is_some() || !files.is_empty() {
+            return Invocation::Mistake("--new-window opens no paths".to_string());
+        }
+        return Invocation::NewWindow;
     }
     Invocation::Run { folder, files }
 }
@@ -181,6 +196,15 @@ mod tests {
         assert_eq!(
             read(&["src", "other"]),
             Invocation::Mistake("only one folder can be opened".to_string())
+        );
+    }
+
+    #[test]
+    fn a_new_window_is_empty() {
+        assert_eq!(read(&["--new-window"]), Invocation::NewWindow);
+        assert_eq!(
+            read(&["--new-window", "a.rs"]),
+            Invocation::Mistake("--new-window opens no paths".to_string())
         );
     }
 

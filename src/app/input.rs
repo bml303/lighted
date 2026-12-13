@@ -6,7 +6,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind};
 use crate::command::{Chord, Command, Mods};
-use crate::editor::{Editor, PADDING};
+use crate::editor::Editor;
 use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::menu::MENUS;
 use crate::view::search::FindJump;
@@ -522,7 +522,6 @@ impl Application {
             && self.window_state.as_ref().is_some_and(|s| {
                 my >= s.height() - STATUS_BAR_HEIGHT
                     && mx >= s.status_text_left()
-                    && s.branch_left().is_none_or(|left| mx < left - PADDING)
                     && mx < s.status_right()
             })
         {
@@ -667,8 +666,12 @@ impl Application {
             self.select_in_active(line, 0, 0);
             return;
         }
-        // A click on the dots that stand for folded lines brings them back.
-        if let Some(header) = state.fold_mark_at(state.active, mx, my) {
+        // A click on the dots that stand for folded lines brings them back,
+        // as does one on the marked line numbers around them.
+        if let Some(header) = state
+            .fold_mark_at(state.active, mx, my)
+            .or_else(|| state.fold_number_at(state.active, mx, my))
+        {
             state.selecting = false;
             let editor = &self.editors[state.active_doc()];
             state.unfold_header(state.active, header, editor);
@@ -839,6 +842,7 @@ impl Application {
             .is_some_and(|f| f.focused);
         match command {
             Command::NewTab => self.new_tab(),
+            Command::NewWindow => self.new_window(),
             Command::CloseTab => self.close_tab(),
             Command::NextTab => self.cycle_tab(1),
             Command::PrevTab => self.cycle_tab(-1),
