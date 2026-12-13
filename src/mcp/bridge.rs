@@ -243,6 +243,43 @@ fn instances(cwd: &Path) -> Vec<Instance> {
     found
 }
 
+/// Another running lighted that has `folder` in its file tree, if one
+/// has: a folder is open in one window only (its session and its kept
+/// unsaved changes are the folder's, and an agent working in it is to find
+/// one window). Paths are compared with links resolved, as `describe`
+/// gives them.
+pub(crate) fn instance_with_folder(folder: &Path) -> Option<Instance> {
+    let folder = crate::platform::canonicalize(folder).ok()?;
+    let found = instances(&folder);
+    with_folder(&found, &folder, u64::from(std::process::id())).cloned()
+}
+
+/// Of `instances`, the one other than process `me` whose folder is
+/// `folder` (both with links resolved). Not one with a folder inside it or
+/// around it: those are other folders.
+fn with_folder<'a>(instances: &'a [Instance], folder: &Path, me: u64) -> Option<&'a Instance> {
+    instances
+        .iter()
+        .find(|instance| instance.pid != me && instance.root.as_deref() == Some(folder))
+}
+
+/// Ask `instance` to bring its window to the front (and out of the
+/// taskbar, if minimized). True if it said it did.
+pub(crate) fn bring_forward(instance: &Instance) -> bool {
+    // (Windows lets a program take the foreground only if the one in
+    // front allows it: this one, which the user just started.)
+    crate::platform::allow_foreground(instance.pid);
+    let cwd = instance.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    socket::call(
+        &instance.socket,
+        "come_forward",
+        &json!({}),
+        &cwd,
+        DESCRIBE_TIMEOUT,
+    )
+    .is_ok()
+}
+
 /// Which of `instances` is the one for an agent working in `cwd`: the
 /// one whose folder holds `cwd` (the deepest such folder, should there be
 /// several); failing that, one whose folder is inside `cwd`; failing
@@ -320,6 +357,24 @@ mod tests {
             root: root.map(PathBuf::from),
             documents: documents.iter().map(PathBuf::from).collect(),
         }
+    }
+
+    /// A folder is open in one window: the window with that very folder is
+    /// found, not one with a folder inside it or around it, nor this one.
+    #[test]
+    fn the_window_with_the_folder_is_found() {
+        let list = [
+            instance(10, Some("/home/me"), &[]),
+            instance(11, Some("/home/me/project/src"), &[]),
+            instance(12, None, &["/home/me/project/a.rs"]),
+            instance(13, Some("/home/me/project"), &[]),
+        ];
+        let folder = Path::new("/home/me/project");
+        let pid = |me| with_folder(&list, folder, me).map(|i| i.pid);
+        assert_eq!(pid(99), Some(13));
+        // (This lighted itself, with the folder: no other window.)
+        assert_eq!(pid(13), None);
+        assert_eq!(with_folder(&list, Path::new("/elsewhere"), 99), None);
     }
 
     #[test]

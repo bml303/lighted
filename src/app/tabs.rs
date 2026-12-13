@@ -255,6 +255,20 @@ impl Application {
         }
     }
 
+    /// A folder chosen to open (Open Folder, a recent folder): if another
+    /// lighted window has it open, that window comes to the front instead,
+    /// since a folder is open in one window only (its session and the
+    /// unsaved changes kept for it are the folder's).
+    pub(crate) fn open_folder_chosen(&mut self, path: std::path::PathBuf) {
+        if let Some(open) = crate::mcp::bridge::instance_with_folder(&path)
+            && crate::mcp::bridge::bring_forward(&open)
+        {
+            self.notify(format!("{} is open in another window", path.display()));
+            return;
+        }
+        self.open_folder(path);
+    }
+
     /// Open the folder `path` in the file tree, with the tabs it had (see
     /// `app::session`). Moving on from another folder closes its tabs
     /// first — they belong to the project being left, whose session keeps

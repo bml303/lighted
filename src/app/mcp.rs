@@ -269,6 +269,7 @@ impl Application {
                 _ => {
                     reply.send(match tool.as_str() {
                         "describe" => Ok(self.mcp_describe()),
+                        "come_forward" => Ok(self.come_forward()),
                         "editor_state" => Ok(self.mcp_editor_state()),
                         "read_buffer" => self.mcp_read_buffer(&arguments, cwd),
                         "diagnostics" => self.mcp_diagnostics(&arguments, cwd),
@@ -295,6 +296,18 @@ impl Application {
 
     /// For the bridge to choose an instance by: the folder in the file
     /// tree and the files open.
+    /// Another lighted was asked to open this window's folder: this window
+    /// comes to the front instead (out of the taskbar, if minimized). Not
+    /// a tool for agents: lighted asks it of itself (`bridge::bring_forward`).
+    fn come_forward(&self) -> Value {
+        if let Some(state) = self.window_state.as_ref() {
+            state.window.set_minimized(false);
+            state.window.focus_window();
+            state.window.request_redraw();
+        }
+        json!({})
+    }
+
     fn mcp_describe(&self) -> Value {
         // (With links resolved, as the bridge resolves the agent's
         // directory: a project reached through a link is still found.)

@@ -108,7 +108,7 @@ impl Application {
     /// The folder picked from the recent ones.
     pub(crate) fn recent_folder_chosen(&mut self, folder: PathBuf) {
         if folder.is_dir() {
-            self.open_folder(folder);
+            self.open_folder_chosen(folder);
         } else {
             self.notify(format!("{} no longer exists", folder.display()));
         }

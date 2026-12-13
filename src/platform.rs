@@ -433,6 +433,22 @@ pub(crate) fn attach_console() {
     }
 }
 
+/// Let the process `pid` bring its window to the front. Windows gives the
+/// foreground only to a program the one in front allows (else its button
+/// in the taskbar only flashes); elsewhere this does nothing.
+pub(crate) fn allow_foreground(pid: u64) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+        if let Ok(pid) = u32::try_from(pid) {
+            // SAFETY: it only grants a permission; failing harmlessly.
+            unsafe { AllowSetForegroundWindow(pid) };
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 /// A command that runs `program` in the background, as lighted runs git
 /// and the language servers.
 ///

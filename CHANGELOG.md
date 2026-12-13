@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.5
+
+- **A folder is open in one window**: opening a folder that another lighted window has open (`lighted DIR`, Open Folder, a recent folder) brings that window to the front instead of opening the folder a second time. Two windows on one folder wrote over each other's session and kept unsaved changes, and an agent working in the folder found only one of them. Windows are found as agents find them, through their MCP sockets, with links resolved; a window of a version before 0.12.5 does not come forward, and the folder opens as before.
+
 ## 0.12.4
 
 - **The file tree does not wait for git**: it is listed at once, and its colors (and the branch in the status bar) come when git has answered, from a thread of its own. Asking git takes three programs started, on Windows each about a tenth of a second, at the start and whenever the repository changes; the window showed that much later, and froze that long when a commit or a switch of branches was made outside lighted. Until git answers, a folder shown before keeps the colors it had.
