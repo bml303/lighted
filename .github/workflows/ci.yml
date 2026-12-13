@@ -60,3 +60,9 @@ jobs:
 
       - name: Release build
         run: cargo build --locked --release
+
+      # Unusual and large text (src/stress.rs), in release, one test at a
+      # time: they compare how long twice the work takes.
+      - name: Stress tests
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo test --locked --release stress:: -- --ignored --test-threads=1

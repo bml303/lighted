@@ -57,6 +57,8 @@ mod media;
 mod platform;
 mod project;
 mod snippet;
+#[cfg(test)]
+mod stress;
 mod terminal;
 mod theme;
 mod view;

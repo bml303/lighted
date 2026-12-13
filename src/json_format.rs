@@ -93,10 +93,14 @@ pub(crate) fn format(text: &str, indent: &str, base: &str) -> String {
             }
             b'"' => {
                 out.value_start(depth, &mut top_done);
-                let end = string_end(bytes, i);
+                let (end, closed) = string_end(bytes, i);
                 out.push(&text[i..end]);
                 top_done = depth == 0;
                 i = end;
+                if !closed {
+                    // What follows was on the next line, and stays there.
+                    out.break_line(depth);
+                }
             }
             _ => {
                 // A number, `true`, `false`, `null`, or something JSON does
@@ -187,18 +191,19 @@ impl Writer<'_> {
 }
 
 /// Just past the string starting with the quote at `start`: after its
-/// closing quote, or at the end of its line if it has none.
-fn string_end(bytes: &[u8], start: usize) -> usize {
+/// closing quote (and then true), or at the end of its line if it has none.
+fn string_end(bytes: &[u8], start: usize) -> (usize, bool) {
     let mut i = start + 1;
     while i < bytes.len() {
         match bytes[i] {
+            b'\n' | b'\r' => return (i, false),
+            b'\\' if matches!(bytes.get(i + 1), Some(b'\n' | b'\r')) => return (i + 1, false),
             b'\\' => i += 2,
-            b'"' => return i + 1,
-            b'\n' => return i,
+            b'"' => return (i + 1, true),
             _ => i += 1,
         }
     }
-    bytes.len()
+    (bytes.len(), false)
 }
 
 fn skip_space(bytes: &[u8], mut i: usize) -> usize {
@@ -299,6 +304,11 @@ mod tests {
         let out = two(text);
         let squeeze = |s: &str| s.split_whitespace().collect::<String>();
         assert_eq!(squeeze(&out), squeeze(text));
+        assert_eq!(two(&out), out, "formatting it again changes nothing");
+        // A string cut off at the end of its line, after a backslash too.
+        let text = "[\"open, 1,\r\n2, \"back\\\n3]";
+        assert_eq!(two(text), "[\n  \"open, 1,\n  2,\n  \"back\\\n  3\n]");
+        assert_eq!(two(&two(text)), two(text));
         assert_eq!(two(""), "");
         assert_eq!(two("   \n "), "");
     }

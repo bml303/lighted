@@ -118,7 +118,7 @@ A file that does not exist yet opens empty and is made by saving. One that canno
 
 For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
 
-Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build.
+Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build. On x86_64 Linux it also runs the stress tests in release (`src/stress.rs`: `cargo test --release stress:: -- --ignored --test-threads=1`): one-line JSON and JavaScript of a megabyte, 300 000 lines, a line of emoji, right-to-left and combining characters, brackets nested 5 000 deep, and bytes of every kind for decoding. They check that opening, typing, searching, formatting and undoing such text finishes, and that twice the text takes not much more than twice as long, a ratio rather than a time limit.
 
 **Keyboard controls:**
 - **Type** to insert text
@@ -457,6 +457,7 @@ A window opens with the text rendered in a monospace font, colored by whichever 
 - `src/project.rs` — the project's file list (`git ls-files`, or a directory walk), fuzzy ranking of paths for the file finder, and the project-wide text search.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
 - `src/line_input.rs` — a one-line input with a cursor and a selection: what is typed in the palette.
+- `src/stress.rs` — stress tests on unusual and large text (see CI above); generated data, no files.
 - `src/snippet.rs` — the snippet syntax (`$1`, `${1:text}`, `$0`), read into text and stops.
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing for the gutter, and whole-file diffs for the diff tabs.
 - `src/language.rs` — the language registry: for each language its file extensions, tree-sitter grammar, highlighting query and language server.
