@@ -196,7 +196,7 @@ Most of the porting for the Mac was also the porting for Windows: what asks the 
 ### Steps
 
 1. **It builds and starts** (1 session): CI on Windows (x64 and ARM64), the folders, the sockets, the paths, the terminal and `run_in_terminal` as above. *Done (0.10.0).* Tested on Windows 11 (ARM64): the window, the file tree with git, highlighting, the tests (the terminal ones against real PowerShell in ConPTY). Since then: the slow opening of files when a language server exits at once, a built-in palette of lighted's own, the title bar, and pictures, PDFs and hex dumps (on every platform).
-2. **Daily use** (1–2 sessions): language servers started as `.cmd` shims (npm installs `typescript-language-server.cmd`, which `Command` does not find by its bare name), Explorer's "Open with", high-DPI and mixed-DPI monitors, the window's icon. *Done (0.10.0)*, but for mixed-DPI monitors, which only a second screen can test. Also done: lighted.exe is a windowed program (no console window), files keep their `\r\n` line breaks and byte-order mark, and text in UTF-16 or Windows-1252 opens as text and is saved in it.
+2. **Daily use** (1–2 sessions): language servers started as `.cmd` shims (npm installs `typescript-language-server.cmd`, which `Command` does not find by its bare name), Explorer's "Open with", high-DPI and mixed-DPI monitors, the window's icon. *Done (0.10.0); mixed-DPI monitors in 0.12.6, tried with 125% and 150%.* Also done: lighted.exe is a windowed program (no console window), files keep their `\r\n` line breaks and byte-order mark, and text in UTF-16 or Windows-1252 opens as text and is saved in it.
 3. **The release** (1–2 sessions): an MSI and a zip, for x64 and ARM64, from the release workflow on GitHub's Windows runners; then a winget package; the README's install section. In this order:
    1. **The icon in the executable**, so Explorer, the taskbar and the Start menu show it.
    2. **"Open with" and PATH**: the MSI registers lighted for text files (Explorer's "Open with", not taking over any file type) and puts `lighted` on the PATH, so that `lighted .` works in a terminal as on Linux and the Mac.
@@ -266,7 +266,7 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
 
 ### Platforms
 
-- **Windows**: signing (the SignPath Foundation declined the application in December 2026; Certum's open-source certificate next), winget, and monitors of different scales (which need a second screen to test).
+- **Windows**: signing (the SignPath Foundation declined the application in December 2026; Certum's open-source certificate next) and winget. (Monitors of different scales: done in 0.12.6.)
 - **Linux**: only the tarball so far. A Flatpak or an AppImage would install lighted as other apps are; not for 1.0, soon after.
 - **The oldest systems supported**, written down in 0.12.1: Ubuntu 22.04 (glibc 2.35: the aarch64 release ran there, window included, with 22.04's own libraries), macOS 11 (the program's minimum is 11.0, and nothing in it is newer) and Windows 10 1809, not 1803 as said before: the terminal needs the pseudo-console (ConPTY), which came with 1809.
 

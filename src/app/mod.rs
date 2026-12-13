@@ -1032,11 +1032,7 @@ impl winit::application::ApplicationHandler for Application {
             // A `Resized` follows with the new physical size.
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(state) = self.window_state.as_mut() {
-                    state.dpi = scale_factor as f32;
-                    state.reflow_text();
-                    state.sidebar_scroll_by(0);
-                    state.reshape_sidebar();
-                    state.window.request_redraw();
+                    state.set_dpi(scale_factor as f32);
                 }
             }
 
