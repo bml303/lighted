@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.6
+
+- **Stress tests** (`src/stress.rs`, run by CI in release on x86_64 Linux): one-line JSON and JavaScript of a megabyte, 300,000 lines, a line of emoji, right-to-left and combining characters, brackets nested 5,000 deep, odd line breaks, and bytes of every kind for decoding. They check that the editor's work on such text finishes, and that twice the text takes not much more than twice as long, which would have caught the slow opening fixed in 0.10.4.
+- Formatting JSON with a string that has no closing quote keeps what followed it on the next line on a line of its own; formatting twice gave two different results.
+
 ## 0.10.5
 
 - **JSON is formatted** (Ctrl+Shift+I, or on save with `format_on_save`) by lighted itself, since it has no language server: one member or element to a line, indented with the document's indentation. Only the space between values changes: numbers, strings, the order of keys, comments and trailing commas (`.jsonc`) stay as they are, and JSON that is not valid is laid out as far as its brackets go. A 1 MB file on one line becomes 55,000 lines in a blink. An agent's `format_document` gets the same for JSON files.
