@@ -35,5 +35,12 @@ the rest of shaping a line quicker (48 ms then):
 - `ShapeRunCache::len` and `is_empty` (`shape_run_cache.rs`), so lighted
   can tell when to trim the cache.
 
+`BufferLine::layout_opt_mut` (`buffer_line.rs`) gives a line's laid-out
+glyphs to change, as `layout_opt` gives them to read. lighted's terminal
+moves each glyph onto its cell with it: a character from a fallback font
+(`❯` is not in Fira Code) is as wide as that font says, and would push
+the rest of its row off the grid the cursor and the cells' colors are
+drawn on.
+
 Drop this folder, and the `[patch.crates-io]` entry, once a release of
 cosmic-text has these changes.

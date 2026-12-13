@@ -355,10 +355,10 @@ impl Application {
         ) {
             self.clear_terminal_selection();
         }
-        // Ctrl+Shift+V pastes, as in other terminals.
-        let pastes = (ctrl
-            && shift
-            && matches!(&event.logical_key, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case("v")))
+        // Ctrl+Shift+V pastes, as in other terminals; on Windows Ctrl+V
+        // too, as in Windows Terminal. (Ctrl+Alt is AltGr there: not that.)
+        let pastes = (ctrl && shift && is("v"))
+            || (cfg!(windows) && ctrl && !alt && !shift && is("v"))
             || (mac_cmd && command == Some(Command::Paste));
         if pastes {
             self.paste_into_terminal();
@@ -528,11 +528,48 @@ impl Application {
         }
     }
 
-    /// Ctrl+Shift+V: the clipboard's text to the terminal showing.
+    /// A file dropped on the window. While the terminal has the keyboard
+    /// its path goes there, quoted as its shell needs and with a space
+    /// after it, as other terminals do: a coding agent such as Claude Code
+    /// takes a picture's path for the picture. Otherwise a file opens in a
+    /// tab. (Where the file was let go, the system does not say.)
+    pub(crate) fn file_dropped(&mut self, path: std::path::PathBuf) {
+        let to_terminal = self
+            .window_state
+            .as_ref()
+            .is_some_and(|s| s.terminal.open && s.terminal.focused);
+        if to_terminal {
+            if let Some(terminal) = self.terminal() {
+                terminal.paste(&format!("{} ", shell_quoted(&path.to_string_lossy())));
+            }
+        } else if path.is_file() {
+            self.open_file(path);
+        }
+    }
+
+    /// Ctrl+Shift+V: the clipboard's text to the terminal showing. A
+    /// picture there (a screenshot copied from the Snipping Tool) becomes a
+    /// PNG file, and its path is pasted, as a dropped file's is: a program
+    /// in a terminal cannot be given a picture, and Claude Code takes the
+    /// path for the picture.
     pub(crate) fn paste_into_terminal(&mut self) {
-        if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok())
-            && let Some(terminal) = self.terminal()
-        {
+        let Some(clipboard) = self.clipboard() else {
+            return;
+        };
+        let text = match clipboard.get_text() {
+            Ok(text) => text,
+            Err(_) => match clipboard.get_image() {
+                Ok(picture) => match save_pasted_picture(&picture) {
+                    Ok(path) => format!("{} ", shell_quoted(&path.to_string_lossy())),
+                    Err(err) => {
+                        self.notify(format!("Cannot paste the picture: {err}"));
+                        return;
+                    }
+                },
+                Err(_) => return,
+            },
+        };
+        if let Some(terminal) = self.terminal() {
             terminal.paste(&text);
         }
     }
@@ -607,9 +644,87 @@ fn word_at(row: &str, col: u16) -> Option<(u16, u16)> {
     Some((from as u16, to as u16))
 }
 
+/// Save a picture from the clipboard as a PNG file, in `pasted/` of
+/// lighted's folder in the user's runtime folder (`%LOCALAPPDATA%` on
+/// Windows), which only the user can read: a screenshot may show what no
+/// one else should see. Returns the file's path.
+fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBuf, String> {
+    let dir = crate::platform::runtime_dir()
+        .ok_or("no folder of the user's own to keep it in")?
+        .join("lighted")
+        .join("pasted");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let path = dir.join(format!("pasted-{millis}.png"));
+    let (width, height) = (picture.width as u32, picture.height as u32);
+    let pixels = image::RgbaImage::from_raw(width, height, picture.bytes.to_vec())
+        .ok_or("the clipboard's picture is not whole")?;
+    pixels
+        .save_with_format(&path, image::ImageFormat::Png)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(path)
+}
+
+/// `path` as a shell reads it as one word: as it is when nothing in it
+/// needs quoting, else in quotes. On Windows in double quotes (which a
+/// Windows path cannot contain), elsewhere in single quotes, a `'` in it
+/// written as `'\''`.
+fn shell_quoted(path: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "_-./\\:~+,@%".contains(c);
+    if !path.is_empty() && path.chars().all(plain) {
+        path.to_string()
+    } else if cfg!(windows) {
+        format!("\"{path}\"")
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_picture_is_saved_as_a_png() {
+        if crate::platform::runtime_dir().is_none() {
+            return; // (Nowhere to keep it: pasting says so.)
+        }
+        // Two pixels: red, then half-transparent blue.
+        let picture = arboard::ImageData {
+            width: 2,
+            height: 1,
+            bytes: vec![255, 0, 0, 255, 0, 0, 255, 128].into(),
+        };
+        let path = save_pasted_picture(&picture).unwrap();
+        let read = image::open(&path).unwrap().to_rgba8();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(read.dimensions(), (2, 1));
+        assert_eq!(read.as_raw(), &[255, 0, 0, 255, 0, 0, 255, 128]);
+        // Not whole: no file.
+        let broken = arboard::ImageData {
+            width: 4,
+            height: 4,
+            bytes: vec![0; 3].into(),
+        };
+        assert!(save_pasted_picture(&broken).is_err());
+    }
+
+    #[test]
+    fn a_dropped_path_is_quoted_where_it_needs_to_be() {
+        assert_eq!(shell_quoted(r"C:\Users\b\shot.png"), r"C:\Users\b\shot.png");
+        assert_eq!(shell_quoted("/home/b/shot-1.png"), "/home/b/shot-1.png");
+        if cfg!(windows) {
+            assert_eq!(
+                shell_quoted(r"C:\My Pictures\a.png"),
+                r#""C:\My Pictures\a.png""#
+            );
+        } else {
+            assert_eq!(shell_quoted("/tmp/my shot.png"), "'/tmp/my shot.png'");
+            assert_eq!(shell_quoted("/tmp/it's.png"), r"'/tmp/it'\''s.png'");
+        }
+    }
 
     #[test]
     fn a_double_click_selects_a_word_or_a_path() {

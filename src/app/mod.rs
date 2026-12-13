@@ -533,6 +533,7 @@ impl winit::application::ApplicationHandler for Application {
                 event_loop,
                 &self.editors[0],
                 &self.theme,
+                self.initial_root.as_deref(),
             )),
             Err(err) => Err(format!("cannot open a window: {err}")),
         };
@@ -752,6 +753,8 @@ impl winit::application::ApplicationHandler for Application {
                 self.lsp_unavailable.clear();
                 self.lsp_failed_at.clear();
             }
+            // A file dragged in from the file manager (one event a file).
+            WindowEvent::DroppedFile(path) => self.file_dropped(path),
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.ime_commit(&text),
             // An accent waiting for its letter (empty: no longer).
             WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {

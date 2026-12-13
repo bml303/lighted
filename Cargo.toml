@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.12.2"
+version = "0.12.3"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -11,7 +11,8 @@ keywords = ["editor", "text-editor", "gui", "wgpu"]
 categories = ["text-editors"]
 
 [dependencies]
-arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# Pictures too: one pasted into the terminal becomes a file, its path pasted.
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control", "image-data"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 # The released 0.12.0 is built for wgpu 30; this is the commit that moved
 # it to wgpu 31. Back to a version number with the next release.

@@ -322,7 +322,9 @@ impl Application {
         let was_open = state.sidebar_open;
         state.sidebar_open = true;
         state.sidebar_focused = true;
-        state.rebuild_sidebar();
+        // (At the start the tree was just made for this folder: git need
+        // not be asked twice, three programs each time.)
+        state.rebuild_sidebar_reusing_git();
         if !was_open {
             state.reflow_text(); // the text area just got narrower
         }
