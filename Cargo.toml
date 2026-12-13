@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.10.3"
+version = "0.10.4"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -48,6 +48,12 @@ tree-sitter-yaml = "0.7.2"
 vt100 = "0.18.1"
 wgpu = "31.0.1"
 winit = "0.30.13"
+
+# cosmic-text (glyphon's text layout) with a fix for long lines with many
+# colors, which it shaped in quadratic time: vendor/cosmic-text/LIGHTED.md.
+# Until a release of it has the fix.
+[patch.crates-io]
+cosmic-text = { path = "vendor/cosmic-text" }
 
 # What is shipped: small and fast rather than quick to build.
 [profile.release]

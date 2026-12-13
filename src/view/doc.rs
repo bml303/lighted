@@ -890,4 +890,38 @@ mod tests {
             assert_eq!(buffer.lines[row].text(), line);
         }
     }
+
+    /// The patched cosmic-text (vendor/cosmic-text/LIGHTED.md) shapes each
+    /// word looking only at the spans that overlap it: they must be
+    /// exactly the ones a scan of every span would have found.
+    #[test]
+    fn spans_overlapping_finds_what_a_full_scan_finds() {
+        use glyphon::cosmic_text::{Attrs, AttrsList, Color};
+        let base = Attrs::new();
+        let mut list = AttrsList::new(&base);
+        for start in (0..100).step_by(10) {
+            list.add_span(
+                start..start + 5,
+                &base.clone().color(Color::rgb(start as u8, 0, 0)),
+            );
+        }
+        let starts = |lo: usize, hi: usize| -> Vec<usize> {
+            list.spans_overlapping(lo..hi)
+                .map(|(r, _)| r.start)
+                .collect()
+        };
+        assert_eq!(starts(12, 33), [10, 20, 30]);
+        assert!(starts(5, 10).is_empty()); // between two spans
+        assert_eq!(starts(4, 5), [0]); // the last byte of one
+        assert_eq!(starts(93, 200), [90]);
+        assert!(starts(95, 200).is_empty()); // just past the last
+        for (lo, hi) in [(0, 100), (3, 4), (17, 61), (99, 100)] {
+            let scanned: Vec<usize> = list
+                .spans_iter()
+                .filter(|(r, _)| r.start < hi && lo < r.end)
+                .map(|(r, _)| r.start)
+                .collect();
+            assert_eq!(starts(lo, hi), scanned);
+        }
+    }
 }
