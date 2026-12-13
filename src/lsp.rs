@@ -66,6 +66,8 @@ pub struct LspClient {
     signature_triggers: Vec<String>,
     /// Whether the server gives inlay hints.
     inlay_hints: bool,
+    /// Whether the server formats part of a document.
+    range_formatting: bool,
     /// Messages that arrived while `wait_for` was waiting for another;
     /// the next `drain` returns them first.
     backlog: Vec<Value>,
@@ -135,6 +137,7 @@ impl LspClient {
             completion_triggers: Vec::new(),
             signature_triggers: Vec::new(),
             inlay_hints: false,
+            range_formatting: false,
             backlog: Vec::new(),
         };
         client.initialize(root_uri).ok()?;
@@ -173,6 +176,7 @@ impl LspClient {
                     "references": {},
                     "inlayHint": {},
                     "formatting": {},
+                    "rangeFormatting": {},
                     // Actions with their changes spelled out (not left
                     // for a second request to fill in).
                     "codeAction": {
@@ -210,6 +214,8 @@ impl LspClient {
         // (`true`, or an object of options.)
         let hints = &result["capabilities"]["inlayHintProvider"];
         self.inlay_hints = hints.is_object() || *hints == true;
+        let ranges = &result["capabilities"]["documentRangeFormattingProvider"];
+        self.range_formatting = ranges.is_object() || *ranges == true;
         let signatures = &result["capabilities"]["signatureHelpProvider"];
         self.signature_triggers = ["triggerCharacters", "retriggerCharacters"]
             .iter()
@@ -359,6 +365,34 @@ impl LspClient {
             "textDocument/formatting",
             json!({
                 "textDocument": { "uri": uri },
+                "options": { "tabSize": tab_size, "insertSpaces": spaces },
+            }),
+        )
+    }
+
+    /// Does the server format part of a document?
+    pub fn has_range_formatting(&self) -> bool {
+        self.range_formatting
+    }
+
+    /// Ask how the text from `start` to `end` (each a line and a UTF-16
+    /// character) should be laid out. `parse_text_edits` reads the answer.
+    pub fn range_formatting(
+        &mut self,
+        uri: &str,
+        start: (usize, usize),
+        end: (usize, usize),
+        tab_size: usize,
+        spaces: bool,
+    ) -> Option<i64> {
+        self.send_request(
+            "textDocument/rangeFormatting",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": start.0, "character": start.1 },
+                    "end": { "line": end.0, "character": end.1 },
+                },
                 "options": { "tabSize": tab_size, "insertSpaces": spaces },
             }),
         )

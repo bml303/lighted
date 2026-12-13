@@ -370,8 +370,8 @@ pub(crate) fn list() -> Vec<Value> {
             "name": "format_document",
             "title": "Format a document",
             "description": "Lay a file out as its language server formats it (for Rust, \
-                rustfmt), shown to the user for review like propose_change. Says so if \
-                it is formatted already.",
+                rustfmt), or as lighted formats JSON itself, shown to the user for review \
+                like propose_change. Says so if it is formatted already.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

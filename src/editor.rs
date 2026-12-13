@@ -705,11 +705,20 @@ impl Editor {
     /// are replaced. The cursor stays where it was, as far as the new text
     /// allows. Returns false if the text was already the same.
     pub fn reload(&mut self, text: &str) -> bool {
+        let changed = self.replace_text(text);
+        self.dirty = false;
+        changed
+    }
+
+    /// Make the document's text `text`, as one undoable step (a formatted
+    /// version of it, say). Only the lines that differ at its start and end
+    /// are replaced. The cursor stays where it was, as far as the new text
+    /// allows. Returns false if the text was already the same.
+    pub fn replace_text(&mut self, text: &str) -> bool {
         let new = split_lines(text);
         let old = &self.lines;
         let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         if same_start == old.len() && same_start == new.len() {
-            self.dirty = false;
             return false;
         }
         let same_end = old[same_start..]
@@ -754,7 +763,6 @@ impl Editor {
         }
         self.cursor = Cursor::new(at.line, index);
         self.anchor = self.cursor;
-        self.dirty = false;
         true
     }
 
@@ -1833,6 +1841,26 @@ impl Editor {
                 self.anchor.index = self.anchor.index.saturating_sub(n);
             }
         }
+        true
+    }
+
+    /// Replace the selection with `text`, as one undoable step, and select
+    /// what replaced it (other cursors are dropped). Does nothing, and
+    /// returns false, when nothing is selected or the text is the same.
+    pub fn replace_selection(&mut self, text: &str) -> bool {
+        if !self.has_selection() || self.selected_text().as_deref() == Some(text) {
+            return false;
+        }
+        let (a, b) = (
+            self.clamp(Pos::from(self.anchor)),
+            self.clamp(Pos::from(self.cursor)),
+        );
+        let (start, end) = (a.min(b), a.max(b));
+        self.extras.clear();
+        self.push_undo(None);
+        let new_end = self.splice(start, end, text);
+        self.anchor = Cursor::new(start.line, start.index);
+        self.cursor = Cursor::new(new_end.line, new_end.index);
         true
     }
 
@@ -3134,5 +3162,36 @@ mod tests {
             }
             assert_eq!(e.text(), edited, "seed {seed}: redo did not restore");
         }
+    }
+
+    #[test]
+    fn replace_text_changes_only_the_lines_that_differ_as_one_step() {
+        let mut ed = Editor::new_empty();
+        ed.paste("{\"a\":1}");
+        ed.dirty = false;
+        assert!(ed.replace_text("{\n  \"a\": 1\n}"));
+        assert_eq!(ed.lines(), ["{", "  \"a\": 1", "}"]);
+        assert!(ed.dirty, "formatting is a change to save");
+        assert!(!ed.replace_text("{\n  \"a\": 1\n}"));
+        assert!(ed.undo());
+        assert_eq!(ed.lines(), ["{\"a\":1}"]);
+    }
+
+    #[test]
+    fn replace_selection_selects_what_replaced_it() {
+        let mut ed = Editor::new_empty();
+        ed.paste("x = [1,2];");
+        ed.anchor = Cursor::new(0, 4);
+        ed.cursor = Cursor::new(0, 9);
+        assert!(ed.replace_selection("[\n  1,\n  2\n]"));
+        assert_eq!(ed.lines(), ["x = [", "  1,", "  2", "];"]);
+        assert_eq!((ed.anchor.line, ed.anchor.index), (0, 4));
+        assert_eq!((ed.cursor.line, ed.cursor.index), (3, 1));
+        assert!(
+            !ed.replace_selection("[\n  1,\n  2\n]"),
+            "the same text is no change"
+        );
+        assert!(ed.undo());
+        assert_eq!(ed.lines(), ["x = [1,2];"]);
     }
 }

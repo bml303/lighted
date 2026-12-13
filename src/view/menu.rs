@@ -58,6 +58,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::CodeActions,
             Command::RenameSymbol,
             Command::FormatDocument,
+            Command::FormatSelection,
             Command::Find,
             Command::Replace,
             Command::FindInFiles,

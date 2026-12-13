@@ -800,6 +800,7 @@ impl Application {
                     | Command::Complete
                     | Command::RenameSymbol
                     | Command::FormatDocument
+                    | Command::FormatSelection
                     | Command::CodeActions
                     | Command::DeleteWordLeft
                     | Command::DeleteToLineStart
@@ -869,6 +870,7 @@ impl Application {
             Command::FindReferences => self.find_references(),
             Command::RenameSymbol => self.rename_symbol(),
             Command::FormatDocument => self.format_active(true),
+            Command::FormatSelection => self.format_selection(),
             Command::CodeActions => self.code_actions(),
             Command::SignatureHelp => self.request_signature(true),
             Command::OpenKeymap => self.open_keymap_file(),

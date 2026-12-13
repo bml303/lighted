@@ -250,6 +250,12 @@ impl Application {
                 }
                 continue;
             }
+            if tool == "format_document"
+                && let Some(answer) = self.mcp_format_built_in(&arguments, cwd)
+            {
+                reply.send(answer);
+                continue;
+            }
             let asked = match tool.as_str() {
                 "hover" => self.mcp_ask_at(Question::Hover, &arguments, cwd),
                 "definition" => self.mcp_ask_at(Question::Definition, &arguments, cwd),

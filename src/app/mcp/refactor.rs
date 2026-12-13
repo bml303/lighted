@@ -9,7 +9,7 @@
 //! makes the change where those blocks are still as the server saw them,
 //! whatever changed elsewhere.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -191,6 +191,47 @@ impl Application {
             .formatting(&uri, self.settings.indent_width, spaces)
             .ok_or("the language server cannot be reached")?;
         Ok((server, id, Question::Format { uri, name, version }))
+    }
+
+    /// `format_document` for a file lighted formats itself (JSON, which
+    /// no server formats): the formatting proposed at once, without asking
+    /// a server. `None` for other files.
+    pub(super) fn mcp_format_built_in(
+        &mut self,
+        arguments: &Value,
+        cwd: Option<&Path>,
+    ) -> Option<Result<Value, String>> {
+        let given = arguments["path"].as_str()?;
+        let target = self.mcp_target(given, cwd);
+        let (path, indent) = match &target {
+            Target::Document(doc) => {
+                let editor = &self.editors[*doc];
+                (PathBuf::from(editor.source.as_ref()?), editor.indent_unit())
+            }
+            Target::File(path) => (path.clone(), " ".repeat(self.settings.indent_width)),
+        };
+        let old = match self.current_text(&path) {
+            Ok((old, _)) => old,
+            Err(why) => return Some(Err(why)),
+        };
+        let mut new = crate::app::format::built_in(path.to_str(), &old, &indent, "")?;
+        if old.ends_with('\n') {
+            new.push('\n');
+        }
+        if new == old {
+            return Some(Ok(Value::String(
+                "Nothing would change: the text is already that way.".to_string(),
+            )));
+        }
+        let name = path.file_name().map_or_else(
+            || given.to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let edits = edits_between(&old, &new);
+        Some(
+            self.propose(format!("Format {name}"), vec![ProposedFile { path, edits }])
+                .map(|id| shown(id, 1)),
+        )
     }
 
     /// `code_actions`: ask what the server offers to do at a place or

@@ -183,7 +183,7 @@ const ABOUT: &[About] = &[
     },
     About {
         key: "format_on_save",
-        what: "Have the language server format a document before it is saved.",
+        what: "Have the language server (for JSON, lighted itself) format a document before it is saved.",
         example: None,
         expects: "true or false",
     },

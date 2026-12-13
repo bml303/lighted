@@ -46,6 +46,7 @@ mod editor;
 mod find;
 mod git;
 mod highlight;
+mod json_format;
 mod language;
 mod line_input;
 mod linediff;
