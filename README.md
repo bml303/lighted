@@ -4,7 +4,7 @@ A fast, native code editor for Linux, macOS and Windows, drawn on the GPU and wr
 
 ![lighted logo](./assets/desktop/io.github.bml303.lighted.svg)
 
-![lighted showing the changes to a file, with the source-control list beside it and the terminal below](docs/screenshot.png)
+![lighted on a Mac: a Rust file with inlay hints and the file tree beside it, the README's preview in a second pane, and Claude Code in the terminal below, explaining the function under the cursor](docs/screenshot.png)
 
 lighted opens at once, stays out of the way, and has what a day of programming needs:
 
