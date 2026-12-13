@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.10.7
+
+- **Go to Next / Previous Change** is **Ctrl+↓ / ↑** on Linux and Windows. Ctrl+Alt+↓ / ↑ never reached lighted under GNOME, which switches workspaces with them, and on Windows Ctrl+Alt is AltGr. Alt+F3 / Alt+Shift+F3 still work; on a Mac it stays Ctrl+Option+↓ / ↑.
+- In a tab of changes, **Tab / Shift+Tab** go to the next / previous change too.
+
 ## 0.10.6
 
 - **Stress tests** (`src/stress.rs`, run by CI in release on x86_64 Linux): one-line JSON and JavaScript of a megabyte, 300,000 lines, a line of emoji, right-to-left and combining characters, brackets nested 5,000 deep, odd line breaks, and bytes of every kind for decoding. They check that the editor's work on such text finishes, and that twice the text takes not much more than twice as long, which would have caught the slow opening fixed in 0.10.4.
