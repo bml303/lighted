@@ -106,13 +106,22 @@ impl Application {
     }
 
     fn spawn_terminal(&mut self, agent: bool) -> Result<usize, String> {
+        let terminal = self.make_terminal(agent)?;
+        self.terminals.push(terminal);
+        Ok(self.terminals.len() - 1)
+    }
+
+    /// A new terminal, in the file tree's folder (or the home folder), not
+    /// yet among the panel's.
+    fn make_terminal(&mut self, agent: bool) -> Result<Terminal, String> {
         let Some(state) = self.window_state.as_ref() else {
             return Err("the window is not open".to_string());
         };
+        // (With no folder open, the home folder, as other terminals start.)
         let cwd = state
             .sidebar_root
             .clone()
-            .or_else(|| std::env::current_dir().ok())
+            .or_else(std::env::home_dir)
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
         let (rows, cols) = state.terminal_grid();
         let wake = self.lsp_wakeup.clone();
@@ -124,8 +133,50 @@ impl Application {
         let shell = self.settings.terminal_shell.as_deref();
         let mut terminal = Terminal::spawn(shell, &cwd, rows, cols, wake)?;
         terminal.agent = agent;
-        self.terminals.push(terminal);
-        Ok(self.terminals.len() - 1)
+        Ok(terminal)
+    }
+
+    /// A folder was opened: the terminals follow it. A shell waiting at its
+    /// prompt outside `folder` is ended and replaced, in its tab, by one in
+    /// the folder; one in the folder or below it stays. A terminal running
+    /// a program (an agent, a server, an editor) is left as it is, and the
+    /// status bar says so: ending it would end that work.
+    pub(crate) fn terminals_follow(&mut self, folder: &std::path::Path) {
+        let canonical = |path: &std::path::Path| {
+            crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
+        let folder = canonical(folder);
+        let mut kept = Vec::new();
+        let mut replaced = false;
+        for index in 0..self.terminals.len() {
+            let terminal = &self.terminals[index];
+            if terminal.exited || canonical(&terminal.dir()).starts_with(&folder) {
+                continue;
+            }
+            if terminal.busy() {
+                kept.push(terminal.program());
+                continue;
+            }
+            let agent = terminal.agent;
+            match self.make_terminal(agent) {
+                // (The one replaced ends as it is dropped.)
+                Ok(new) => {
+                    self.terminals[index] = new;
+                    replaced = true;
+                }
+                Err(err) => self.notify(format!("Could not start a terminal: {err}")),
+            }
+        }
+        if replaced {
+            self.refresh_terminal();
+            let _ = self.sync_runs();
+        }
+        if !kept.is_empty() {
+            let what = kept.join(", ");
+            self.notify(format!(
+                "Still running in the folder before: {what} (its terminal is kept)"
+            ));
+        }
     }
 
     /// Ctrl+Shift+`: a new terminal, shown, with the keyboard.

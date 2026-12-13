@@ -9,7 +9,7 @@
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ pub(crate) struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     /// Output from the reader thread; `None` when the shell has gone.
     output: Receiver<Option<Vec<u8>>>,
+    /// The folder the shell was started in.
+    started_in: PathBuf,
     /// The shell has exited.
     pub(crate) exited: bool,
     /// The start of an escape sequence the output so far ended in the
@@ -443,6 +445,7 @@ impl Terminal {
             master: pair.master,
             child,
             output,
+            started_in: cwd.to_path_buf(),
             exited: false,
             unfinished: Vec::new(),
             shell: dialect,
@@ -519,6 +522,15 @@ impl Terminal {
         self.parser.screen_mut().set_scrollback(0);
         let _ = self.writer.write_all(bytes);
         let _ = self.writer.flush();
+    }
+
+    /// The folder the shell is in: where it has gone with `cd`, as the
+    /// system says, or (where it does not say: Windows) where it started.
+    pub(crate) fn dir(&self) -> PathBuf {
+        self.child
+            .process_id()
+            .and_then(crate::platform::process_dir)
+            .unwrap_or_else(|| self.started_in.clone())
     }
 
     /// The name of the program in the foreground: the shell's, or that
@@ -1176,6 +1188,23 @@ mod tests {
             "{}",
             terminal.screen().contents()
         );
+    }
+
+    /// A terminal knows the folder its shell has gone to with `cd` (where
+    /// the system says: the Mac and Linux), so that it can follow a folder
+    /// opened in the window.
+    #[test]
+    #[cfg(unix)]
+    fn the_shell_is_known_to_have_changed_folder() {
+        let canonical = |path: &Path| crate::platform::canonicalize(path).unwrap();
+        let start = canonical(&std::env::temp_dir());
+        let mut terminal = Terminal::spawn(Some("/bin/sh"), &start, 24, 80, || {}).expect("spawn");
+        let prompt = |t: &mut Terminal| !t.screen().contents().trim().is_empty();
+        assert!(wait_for(&mut terminal, prompt));
+        assert_eq!(canonical(&terminal.dir()), start);
+        terminal.send(b"cd /\r");
+        let gone = |t: &mut Terminal| t.dir() == Path::new("/");
+        assert!(wait_for(&mut terminal, gone), "{:?}", terminal.dir());
     }
 
     /// fish asks what kind of terminal this is when it starts, and warns

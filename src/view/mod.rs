@@ -436,18 +436,20 @@ impl WindowState {
             .source
             .as_deref()
             .and_then(|p| std::path::absolute(p).ok());
-        let start_dir = first_file
-            .as_deref()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        // With neither (a new window, a start without arguments), there is
+        // no folder until one is chosen: not the working directory, which
+        // for an app started from the Dock or Explorer is `/` or a drive.
         let sidebar_root = match folder {
-            Some(folder) => folder.to_path_buf(),
-            None => crate::project::project_root(&start_dir),
+            Some(folder) => Some(folder.to_path_buf()),
+            None => first_file
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .map(crate::project::project_root),
         };
         let sidebar_expanded = first_file
             .as_deref()
-            .map(|file| sidebar::dirs_leading_to(&sidebar_root, file))
+            .zip(sidebar_root.as_deref())
+            .map(|(file, root)| sidebar::dirs_leading_to(root, file))
             .unwrap_or_default()
             .into_iter()
             .collect();
@@ -497,7 +499,7 @@ impl WindowState {
             sidebar_git: None,
             git_asked: None,
             wake,
-            sidebar_root: Some(sidebar_root),
+            sidebar_root,
             sidebar_expanded,
             sidebar_top: 0,
             sidebar_wheel: 0.0,

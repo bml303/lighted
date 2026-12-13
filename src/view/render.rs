@@ -139,7 +139,7 @@ impl WindowState {
                     bounds: TextBounds {
                         left: text_left as i32,
                         top: oy as i32,
-                        right: (pane_x + pane_w - self.right_gutter(p)) as i32,
+                        right: (pane_x + pane_w - self.view_right_gutter(v)) as i32,
                         bottom: (oy + stuck) as i32,
                     },
                     default_color: fg,
@@ -155,7 +155,7 @@ impl WindowState {
                 // numbers and the scrollbar.
                 bounds: TextBounds {
                     left: text_left as i32,
-                    right: (pane_x + pane_w - self.right_gutter(p)) as i32,
+                    right: (pane_x + pane_w - self.view_right_gutter(v)) as i32,
                     ..doc_bounds
                 },
                 default_color: fg,
@@ -170,7 +170,7 @@ impl WindowState {
                     scale: 1.0,
                     bounds: TextBounds {
                         left: text_left as i32,
-                        right: (pane_x + pane_w - self.right_gutter(p)) as i32,
+                        right: (pane_x + pane_w - self.view_right_gutter(v)) as i32,
                         ..doc_bounds
                     },
                     default_color: fg,
@@ -868,7 +868,7 @@ impl WindowState {
         let cursor_x = cursor_rect.0;
         let text_left = self.text_left_of(self.active);
         let (pane_x, pane_w) = self.pane_rect(self.focused_pane());
-        let gutter = self.right_gutter(self.focused_pane());
+        let gutter = self.view_right_gutter(self.active);
         let in_view = cursor_x >= text_left - 1.0 && cursor_x <= pane_x + pane_w - gutter + 1.0;
         let typing_here = !self.terminal.focused;
         let right = pane_x + pane_w - gutter + 1.0;

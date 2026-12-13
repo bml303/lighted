@@ -83,7 +83,7 @@ impl Application {
             None => None,
         }
         .or_else(|| self.window_state.as_ref()?.sidebar_root.clone())
-        .or_else(|| std::env::current_dir().ok());
+        .or_else(std::env::home_dir);
         let Some(dir) = dir else {
             return;
         };

@@ -134,7 +134,7 @@ impl WindowState {
         (height > 0.0).then_some((
             pane_x,
             TOP_BAR_HEIGHT,
-            pane_w - self.right_gutter(self.panes.of(idx)),
+            pane_w - self.view_right_gutter(idx),
             PADDING + height,
         ))
     }

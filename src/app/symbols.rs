@@ -145,7 +145,12 @@ impl Application {
         if pending.is_none() {
             return true;
         }
-        let Some(root) = self.window_state.as_ref().map(project_root_of) else {
+        // (Paths are shown relative to the project; with no folder, whole.)
+        let Some(root) = self
+            .window_state
+            .as_ref()
+            .map(|state| project_root_of(state).unwrap_or_default())
+        else {
             return true;
         };
         let root = crate::platform::canonicalize(&root).unwrap_or(root);
