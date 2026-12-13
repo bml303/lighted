@@ -269,6 +269,11 @@ pub struct Editor {
     /// without syntax colors and not given to a language server,
     /// which would take seconds and gigabytes (see `colored_path`).
     pub large: bool,
+    /// The file's text, when a line of it is longer than `LONG_LINE`: the
+    /// lines shown are then that text with such lines broken into pieces
+    /// (see `broken_up`), and the document is read-only and never saved.
+    /// Formatting it (`make_whole`) makes it an ordinary document again.
+    pub broken: Option<String>,
     /// The snippet being filled in, if any.
     snippet: Option<SnippetSession>,
 }
@@ -497,6 +502,45 @@ const CHANGE_LOG_MAX_INSERT: usize = 1 << 20;
 /// memory for each megabyte of code, so this keeps opening under a second.
 pub const LARGE_FILE: usize = 4 << 20;
 
+/// A line longer than this, in bytes, is shown broken into pieces (see
+/// `Editor::broken`): the text layout lays out a line whole, which took
+/// 5 s and 5 GB for 20 MB of JSON on one line.
+pub const LONG_LINE: usize = 4 << 20;
+
+/// The length of the pieces a line longer than `LONG_LINE` is shown in,
+/// in bytes (a little less, to end on a character).
+const PIECE: usize = 10_000;
+
+/// `text` with its lines longer than `LONG_LINE` broken into pieces of
+/// `PIECE` bytes; `None` if it has none.
+pub fn broken_up(text: &str) -> Option<String> {
+    if !text.split('\n').any(|line| line.len() > LONG_LINE) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / PIECE + 1);
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        if line.len() <= LONG_LINE {
+            out.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        while rest.len() > PIECE {
+            let mut end = PIECE;
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.push_str(&rest[..end]);
+            out.push('\n');
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+    }
+    Some(out)
+}
+
 /// Maximum number of undo entries kept per document.
 const UNDO_LIMIT: usize = 500;
 
@@ -527,7 +571,7 @@ impl Editor {
         // (its bytes, as they are there).
         let mut disk_hash = None;
         let mut large = false;
-        let (source, text) = match path {
+        let (source, mut text) = match path {
             Some(p) => match fs::read(p) {
                 Ok(bytes) => {
                     disk_hash = Some(content_hash(&bytes));
@@ -559,6 +603,8 @@ impl Editor {
             },
             None => (None, String::new()),
         };
+        // A line too long to lay out quickly is shown in pieces.
+        let broken = broken_up(&text).map(|shown| std::mem::replace(&mut text, shown));
         let lines = split_lines(&text);
 
         Self {
@@ -575,13 +621,14 @@ impl Editor {
             revision: 0,
             changes: Vec::new(),
             disk_hash,
-            read_only: unreadable || binary.is_some(),
+            read_only: unreadable || binary.is_some() || broken.is_some(),
             preview: None,
             diff: None,
             snippet: None,
             binary,
             format,
             large,
+            broken,
         }
     }
 
@@ -607,6 +654,7 @@ impl Editor {
             snippet: None,
             binary: None,
             large: false,
+            broken: None,
             format: TextFormat::default(),
         }
     }
@@ -699,6 +747,12 @@ impl Editor {
         if self.binary.is_some() {
             return Err(std::io::Error::other("it is not a text file"));
         }
+        // (Nor are lines broken up for showing: see `broken`.)
+        if self.broken.is_some() {
+            return Err(std::io::Error::other(
+                "it has a line over 4 MB, shown broken up; Format Document makes it editable",
+            ));
+        }
         let mut text = self.text();
         if !text.is_empty() {
             text.push('\n');
@@ -742,6 +796,60 @@ impl Editor {
         let changed = self.replace_text(text);
         self.dirty = false;
         changed
+    }
+
+    /// The file was read anew as `text`: reload it, shown broken up or
+    /// not, as its lines now need (see `broken`). Undo does not go back
+    /// across a change between the two. Returns whether the text shown
+    /// changed.
+    pub fn reload_file(&mut self, text: &str) -> bool {
+        let shown = broken_up(text);
+        if shown.is_some() != self.broken.is_some() {
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+        }
+        match shown {
+            Some(shown) => {
+                self.read_only = false;
+                let changed = self.reload(&shown);
+                self.read_only = true;
+                self.broken = Some(text.to_string());
+                changed
+            }
+            None => {
+                if self.broken.take().is_some() {
+                    self.read_only = false;
+                }
+                self.reload(text)
+            }
+        }
+    }
+
+    /// The document's text as its file has it: its lines, or with a line
+    /// shown broken up (see `broken`) the text it was broken up from.
+    pub fn whole_text(&self) -> String {
+        match &self.broken {
+            Some(text) => text.clone(),
+            None => self.text(),
+        }
+    }
+
+    /// A document shown broken up (see `broken`) becomes an ordinary one,
+    /// as `text`, a formatted version of its text with no line too long:
+    /// editable, with that as unsaved changes. Undo does not go back to
+    /// the pieces. Returns false (and changes nothing) if `text` still has
+    /// a line too long.
+    pub fn make_whole(&mut self, text: &str) -> bool {
+        if broken_up(text).is_some() {
+            return false;
+        }
+        self.broken = None;
+        self.read_only = false;
+        self.replace_text(text);
+        self.dirty = true;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        true
     }
 
     /// Make the document's text `text`, as one undoable step (a formatted
@@ -2760,12 +2868,73 @@ mod tests {
     }
 
     #[test]
+    fn a_line_too_long_is_broken_up_on_characters() {
+        assert_eq!(broken_up("short\nlines"), None);
+        // "é" is two bytes: pieces end before one rather than inside it.
+        let long = "é".repeat(LONG_LINE / 2 + 1);
+        let shown = broken_up(&format!("a\n{long}\nb")).unwrap();
+        let lines: Vec<&str> = shown.split('\n').collect();
+        assert_eq!(lines.first(), Some(&"a"));
+        assert_eq!(lines.last(), Some(&"b"));
+        let pieces = &lines[1..lines.len() - 1];
+        assert!(
+            pieces
+                .iter()
+                .all(|piece| piece.len() <= PIECE && !piece.is_empty())
+        );
+        assert_eq!(pieces.concat(), long);
+    }
+
+    #[test]
+    fn a_file_with_a_line_too_long_is_read_only_until_formatted() {
+        let dir = std::env::temp_dir().join(format!("lighted-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("one.json");
+        let items = vec!["1"; LONG_LINE / 2 + 1].join(",");
+        let json = format!("[{items}]");
+        std::fs::write(&file, &json).unwrap();
+
+        let mut e = Editor::load(Some(&file));
+        assert!(e.read_only && e.large);
+        assert!(e.lines().len() > 400 && e.lines().iter().all(|l| l.len() <= PIECE));
+        assert_eq!(e.whole_text(), json);
+        assert!(e.save_to(&file).is_err(), "the pieces are never saved");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), json);
+
+        // Still one line too long: nothing changes.
+        assert!(!e.make_whole(&json));
+        assert!(e.read_only && e.broken.is_some());
+        // Formatted, it is an ordinary document with unsaved changes.
+        let formatted = crate::json_format::format(&json, "  ", "");
+        assert!(e.make_whole(&formatted));
+        assert!(!e.read_only && e.broken.is_none() && e.dirty);
+        assert_eq!(e.text(), formatted);
+        assert!(!e.undo(), "undo does not go back to the pieces");
+        e.save_to(&file).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{formatted}\n")
+        );
+
+        // Reloaded as a long line again, it is shown broken up again; and
+        // back, an ordinary document.
+        assert!(e.reload_file(&json));
+        assert!(e.read_only && e.broken.as_deref() == Some(json.as_str()));
+        assert!(e.reload_file("[1]"));
+        assert!(!e.read_only && e.broken.is_none() && !e.dirty);
+        assert_eq!(e.lines(), ["[1]"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_large_file_is_shown_without_colors() {
         let dir = std::env::temp_dir().join(format!("lighted-large-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (small, large) = (dir.join("small.rs"), dir.join("large.rs"));
-        std::fs::write(&small, "x".repeat(LARGE_FILE)).unwrap();
-        std::fs::write(&large, "x".repeat(LARGE_FILE + 1)).unwrap();
+        // (In lines of 64 bytes: one line that long is another matter.)
+        let line = format!("{}\n", "x".repeat(63));
+        std::fs::write(&small, line.repeat(LARGE_FILE / 64)).unwrap();
+        std::fs::write(&large, line.repeat(LARGE_FILE / 64) + "x").unwrap();
         let (small, large) = (Editor::load(Some(&small)), Editor::load(Some(&large)));
         std::fs::remove_dir_all(&dir).ok();
         assert!(!small.large);

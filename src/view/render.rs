@@ -1311,9 +1311,17 @@ impl WindowState {
                     // says what it is: saving writes it so. A large file
                     // says why it has no colors.
                     .or_else(|| {
-                        let large = editor
-                            .large
-                            .then(|| "Large file: no syntax colors or language server".to_string());
+                        let large = match (&editor.broken, editor.large) {
+                            (Some(_), _) => Some(
+                                "A line over 4 MB: shown broken up, read-only \
+                                 (Format Document makes it editable)"
+                                    .to_string(),
+                            ),
+                            (None, true) => {
+                                Some("Large file: no syntax colors or language server".to_string())
+                            }
+                            (None, false) => None,
+                        };
                         match (editor.format.describe(), large) {
                             (Some(format), Some(large)) => Some(format!("{format} · {large}")),
                             (format, large) => format.or(large),

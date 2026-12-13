@@ -138,6 +138,10 @@ impl Application {
         let Some(doc) = self.window_state.as_ref().map(|s| s.active_doc()) else {
             return;
         };
+        if self.editors[doc].broken.is_some() {
+            self.format_broken(doc, say);
+            return;
+        }
         let editor = &self.editors[doc];
         let client = self
             .lsp_server
@@ -166,6 +170,30 @@ impl Application {
             .formatting(uri, self.settings.indent_width, spaces)
             .and_then(|id| client.wait_for(id, PATIENCE));
         self.apply_formatting(doc, answer, say);
+    }
+
+    /// Format document `doc`, shown broken up (see `Editor::broken`):
+    /// formatted with no line too long, it becomes an ordinary document.
+    fn format_broken(&mut self, doc: usize, say: bool) {
+        let editor = &mut self.editors[doc];
+        let formatted = built_in(
+            editor.syntax_path(),
+            &editor.whole_text(),
+            &editor.indent_unit(),
+            "",
+        );
+        let said = match formatted {
+            Some(Ok(text)) if editor.make_whole(&text) => {
+                self.sync_active_after_edit();
+                "Formatted: editable now, and saving writes it so".to_string()
+            }
+            Some(Ok(_)) => "Formatted, it still has a line over 4 MB: left as it was".to_string(),
+            Some(Err(why)) => format!("Not formatted: {why}"),
+            None => "A line over 4 MB is shown broken up, read-only: lighted formats only JSON, YAML and TOML".to_string(),
+        };
+        if say || !said.starts_with("Formatted:") {
+            self.notify(said);
+        }
     }
 
     /// Format the selected text of the active document: lighted itself
