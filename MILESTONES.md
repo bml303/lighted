@@ -283,4 +283,4 @@ The README is a developer's record ("a spike, not a framework", the phases of it
 
 ### The way there
 
-0.10.x for what daily use turns up; 0.11 (done) with formatting of JSON, YAML and TOML by lighted itself, and files of a megabyte on one line opened and typed in quickly; 0.12 with large files, crash safety and the compatibility section; then 1.0, after a release candidate if one seems wise. First for 0.12: trying large files (many lines, and files of hundreds of megabytes), and what a crash does to unsaved changes.
+0.10.x for what daily use turns up; 0.11 (done) with formatting of JSON, YAML and TOML by lighted itself, and files of a megabyte on one line opened and typed in quickly; 0.12 (done) with large files, crash safety (and hot exit) and the compatibility section; then 1.0, after a release candidate if one seems wise. First for 1.0: the platforms' last steps (Windows signing, the oldest systems supported written down), then the front page for users.

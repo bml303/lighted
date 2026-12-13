@@ -2,6 +2,17 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.0
+
+Not losing work, and large files: what 0.11.1 to 0.11.4 brought (see each below).
+
+- **Large files open quickly**: a file over 4 MB opens without syntax colors or a language server; a 20 MB Rust file took about 3 s and well over a gigabyte, now a tenth of a second (0.11.1).
+- **Unsaved changes survive a crash**, a power cut or a killed lighted: backed up a few seconds after they are made, and back at the next start. **Saving cannot leave a file half written** (0.11.2).
+- **Each folder keeps its tabs**, and starting without arguments lists the folders opened before (0.11.2).
+- **Quitting keeps unsaved changes** (hot exit): Ctrl+Q and moving to another folder no longer ask; the changes come back with their folder (0.11.2).
+- **A file with a line over 4 MB opens at once**, read-only with that line in pieces, until Format Document makes it editable (0.11.3).
+- **What 1.0 will keep**, written down in the README's *Compatibility* section (0.11.4).
+
 ## 0.11.4
 
 - **What 1.0 will keep**, written down in the README's new *Compatibility* section: from 1.0 on, an update within 1.x keeps the settings, the keymap file and its command names, the snippets file, where these files are and the environment variables naming them, the command line, the MCP tools' names and parameters, and what is read of Zed's themes and queries. Not promised: the session and the backups, which lighted moves over itself, the default key bindings, the look and wording, and the Alt+S channel, an experiment.
