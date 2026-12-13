@@ -479,6 +479,15 @@ impl WindowState {
                     change: Some(ChangeRow::Note),
                 }],
             };
+        } else if self.sidebar_root.is_none() {
+            entries = vec![SidebarEntry {
+                name: "No folder open".into(),
+                path: PathBuf::new(),
+                is_dir: false,
+                depth: 0,
+                state: None,
+                change: Some(ChangeRow::Note),
+            }];
         } else if let Some(root) = self.sidebar_root.as_ref() {
             // Directories that no longer exist stop being "expanded".
             self.sidebar_expanded.retain(|dir| dir.is_dir());

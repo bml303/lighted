@@ -351,6 +351,11 @@ impl Application {
         self.folder_opened(&path);
         let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
         let entering = self.session_folder.as_ref() != Some(&absolute);
+        // (The tree's folder first: a terminal the folder's session opens
+        // starts in it.)
+        if let Some(state) = self.window_state.as_mut() {
+            state.sidebar_root = Some(path.clone());
+        }
         if entering {
             self.session_folder = Some(absolute.clone());
             self.restore_folder_session(&absolute);
@@ -373,6 +378,9 @@ impl Application {
             state.reflow_text(); // the text area just got narrower
         }
         state.window.request_redraw();
+        if entering {
+            self.terminals_follow(&absolute);
+        }
     }
 
     /// Re-sync everything that depends on which tab is active: cursor and
@@ -400,9 +408,10 @@ impl Application {
         self.ensure_lsp();
     }
 
-    /// Ctrl+B: toggle the file-tree sidebar. First open lists the active
-    /// file's directory (or the cwd for untitled documents) and focuses it
-    /// (arrow keys then drive the tree until you click back into the doc).
+    /// Ctrl+B: toggle the file-tree sidebar. With no folder open it lists
+    /// the active file's project, or, for a document without a file,
+    /// nothing but that no folder is open. It takes the keyboard (arrow
+    /// keys then drive the tree until you click back into the doc).
     pub(crate) fn toggle_sidebar(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
             return;
@@ -411,13 +420,11 @@ impl Application {
         state.sidebar_focused = state.sidebar_open;
         state.sidebar_selected = 0;
         if state.sidebar_open && state.sidebar_root.is_none() {
-            let root = self.editors[state.active_doc()]
+            state.sidebar_root = self.editors[state.active_doc()]
                 .source
                 .as_deref()
-                .and_then(|p| std::path::Path::new(p).parent().map(|p| p.to_path_buf()))
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            state.sidebar_root = Some(root);
+                .and_then(|p| std::path::absolute(p).ok())
+                .and_then(|p| p.parent().map(crate::project::project_root));
         }
         if state.sidebar_open {
             state.rebuild_sidebar();
@@ -465,6 +472,10 @@ impl Application {
         let Some(entry) = state.sidebar_entries.get(state.sidebar_selected).cloned() else {
             return false;
         };
+        // (A note, such as that no folder is open, opens nothing.)
+        if matches!(entry.change, Some(crate::view::sidebar::ChangeRow::Note)) {
+            return true;
+        }
         if entry.is_dir {
             state.toggle_sidebar_dir(&entry.path);
             state.sidebar_reveal_selected();

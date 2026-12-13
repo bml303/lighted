@@ -15,15 +15,14 @@ use crate::view::layout::visible_rows;
 use crate::view::palette::{PaletteChoice, PaletteMode};
 
 /// The project the window is showing: the one the file tree's folder
-/// belongs to (see `project::project_root`).
-pub(super) fn project_root_of(state: &WindowState) -> std::path::PathBuf {
-    let dir = state
-        .sidebar_root
-        .clone()
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    project::project_root(&dir)
+/// belongs to (see `project::project_root`). None while no folder is
+/// open: not the working directory, which may be `/` or a drive.
+pub(super) fn project_root_of(state: &WindowState) -> Option<std::path::PathBuf> {
+    state.sidebar_root.as_deref().map(project::project_root)
 }
+
+/// What Go to File and Find in Files say with no folder open.
+const NO_FOLDER: &str = "No folder is open: open one first (Open Folder…)";
 
 impl Application {
     /// Ctrl+Shift+P: open the palette, or close it if it is open.
@@ -49,7 +48,10 @@ impl Application {
             state.close_palette();
             return;
         }
-        let root = project_root_of(state);
+        let Some(root) = project_root_of(state) else {
+            self.notify(NO_FOLDER.to_string());
+            return;
+        };
         let files = project::list_files(&root);
         state.open_palette(PaletteMode::Files { root, files }, String::new());
     }
@@ -67,7 +69,10 @@ impl Application {
             state.close_palette();
             return;
         }
-        let root = project_root_of(state);
+        let Some(root) = project_root_of(state) else {
+            self.notify(NO_FOLDER.to_string());
+            return;
+        };
         let mut files = project::load_texts(&root, &project::list_files(&root));
         let canonical_root = crate::platform::canonicalize(&root).unwrap_or_else(|_| root.clone());
         for editor in &self.editors {

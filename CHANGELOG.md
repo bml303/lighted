@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.9
+
+- **The Markdown preview no longer cuts its lines off**: a preview has no minimap, and its lines were laid out into that room, but drawn only up to where a minimap would begin. The end of each long line was missing, by the minimap's width. Each view's text is now cut where its own margin is, also for the lines stuck at the top.
+- **A window without a folder shows no folder**: started without arguments, or by New Window, its file tree says that no folder is open until one is chosen, instead of showing the folder lighted was started in, which from the Dock or Explorer is the system's root folder or a drive. Go to File and Find in Files ask for a folder first (they listed and searched the whole disk); a new terminal starts in the home folder.
+- **The terminals follow the folder**: opening another folder replaces each terminal whose shell waits at its prompt outside it with one in the folder, in the same tab; a shell in the folder or below it stays. One running a program (Claude Code, a server, an editor) is kept, and the status bar says so. Where a shell has gone with `cd` is known on the Mac and on Linux; on Windows, where it started counts. A terminal that a folder's session opens again starts in that folder, not in the one left.
+
 ## 0.12.8
 
 - **Opening a folder no longer freezes the window for 3 seconds** (since 0.12.5): to find out whether another window has the folder, a window asked every running lighted, itself too, and waited for its own answer, which only it could give once done waiting. It leaves itself out now. Open Folder and the recent folders open at once again, on every system; macOS wrote hang reports of it.

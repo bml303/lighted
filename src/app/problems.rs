@@ -93,7 +93,8 @@ impl Application {
             state.close_palette();
             return;
         }
-        let root = project_root_of(state);
+        // (Paths are shown relative to it; with no folder, whole.)
+        let root = project_root_of(state).unwrap_or_default();
         let root = crate::platform::canonicalize(&root).unwrap_or(root);
         let (rows, errors, warnings) = problem_rows(&self.problems, &root);
         if rows.is_empty() {

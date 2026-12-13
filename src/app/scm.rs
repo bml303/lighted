@@ -15,11 +15,7 @@ impl Application {
     /// The repository the window's folder is in.
     fn repo(&self) -> Option<PathBuf> {
         let state = self.window_state.as_ref()?;
-        let dir = state
-            .sidebar_root
-            .clone()
-            .or_else(|| std::env::current_dir().ok())?;
-        git::repo_root(&dir)
+        git::repo_root(state.sidebar_root.as_deref()?)
     }
 
     /// The repository, or a notice that there is none.

@@ -222,6 +222,52 @@ pub(crate) fn process_name(pid: u32) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// The folder process `pid` works in, if the system says.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_dir(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// The folder process `pid` works in, if the system says (libproc).
+#[cfg(target_os = "macos")]
+pub(crate) fn process_dir(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: the buffer is a `proc_vnodepathinfo`, as long as said; it
+    // was zeroed, and is read only if the call filled it whole.
+    let info = unsafe {
+        let filled = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        if filled != size {
+            return None;
+        }
+        info.assume_init()
+    };
+    // (The path is a C string in an array of arrays: see libc.)
+    let bytes: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|&c| c as u8)
+        .take_while(|&b| b != 0)
+        .collect();
+    (!bytes.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+}
+
+/// Windows does not tell another process's folder without reading its
+/// memory: unknown.
+#[cfg(windows)]
+pub(crate) fn process_dir(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
 /// The name of the program process `pid` runs (its command, without the
 /// folder), as `ps` would show it. A Mac has no `/proc`: libproc tells.
 #[cfg(target_os = "macos")]

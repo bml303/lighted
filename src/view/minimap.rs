@@ -92,6 +92,14 @@ impl WindowState {
         SCROLLBAR_WIDTH + self.minimap_width(pane)
     }
 
+    /// What view `idx` keeps at its pane's right edge, beside its text:
+    /// the scrollbar, and the minimap if the view has one. (A preview has
+    /// none, and its text is laid out into that room: clipping it at the
+    /// pane's `right_gutter` cut its lines off.)
+    pub(crate) fn view_right_gutter(&self, idx: usize) -> f32 {
+        SCROLLBAR_WIDTH + self.minimap_rect(idx).map_or(0.0, |(_, _, width, _)| width)
+    }
+
     /// Where view `idx`'s minimap is, as `(x, y, w, h)`, if it has one
     /// (documents do, previews don't).
     pub(crate) fn minimap_rect(&self, idx: usize) -> Option<(f32, f32, f32, f32)> {

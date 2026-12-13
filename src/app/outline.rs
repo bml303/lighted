@@ -164,7 +164,8 @@ impl Application {
         else {
             return true;
         };
-        let root = project_root_of(state);
+        // (Paths are shown relative to it; with no folder, whole.)
+        let root = project_root_of(state).unwrap_or_default();
         let root = crate::platform::canonicalize(&root).unwrap_or(root);
         match pending.uri {
             // A file's symbols: open the list — if that file is still
