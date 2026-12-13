@@ -4,7 +4,7 @@
 //! backgrounds and the cursor drawn as rectangles. Along its top, a row of
 //! tabs, one per terminal, with `+` for another.
 
-use glyphon::cosmic_text::{AttrsList, BufferLine, LineEnding};
+use glyphon::cosmic_text::{AttrsList, BufferLine, LayoutGlyph, LineEnding};
 use glyphon::cosmic_text::{Style as FontStyle, Weight};
 use glyphon::{Attrs, Buffer, Color, Shaping, Wrap};
 
@@ -108,6 +108,34 @@ impl TerminalView {
             reporting: None,
             hover: None,
         }
+    }
+}
+
+/// Move a terminal row's glyphs onto its cells, at `column × width`.
+/// Shaped as a line of text, a character is as wide as its font says: one
+/// from a fallback font (`❯` is not in Fira Code) pushed the rest of the
+/// row off the grid the cursor is drawn on, which then sat on the last
+/// character typed. `cells` is where each cell starts in the row's text,
+/// with its column, in order. All glyphs of a cell (a base and its accents)
+/// move by as much as its first one, so they keep their places to it.
+fn snap_to_cells(glyphs: &mut [LayoutGlyph], cells: &[(usize, u16)], width: f32) {
+    let mut moved: Option<(usize, f32)> = None;
+    for glyph in glyphs {
+        // The cell of the glyph's character: the last one starting at or
+        // before it.
+        let cell = cells
+            .partition_point(|&(start, _)| start <= glyph.start)
+            .saturating_sub(1);
+        let shift = match moved {
+            Some((last, shift)) if last == cell => shift,
+            _ => {
+                let column = cells.get(cell).map_or(0, |&(_, column)| column);
+                let shift = column as f32 * width - glyph.x;
+                moved = Some((cell, shift));
+                shift
+            }
+        };
+        glyph.x += shift;
     }
 }
 
@@ -339,9 +367,12 @@ impl WindowState {
         // before are shaped again: a program redrawing a line or two (a
         // spinner, a progress bar) costs a line or two.
         let mut lines: Vec<(String, AttrsList)> = Vec::with_capacity(rows.get() as usize);
+        // Where each row's cells start in its text, with their columns.
+        let mut row_cells: Vec<Vec<(usize, u16)>> = Vec::with_capacity(rows.get() as usize);
         let mut backgrounds = Vec::new();
         for row in 0..rows.get() {
             let mut text = String::new();
+            let mut cells = Vec::with_capacity(cols.get() as usize);
             let mut attrs_list = AttrsList::new(&base);
             let mut run: Option<(usize, (Rgb, bool, bool))> = None;
             let mut back_run: Option<(u16, u16, Rgb)> = None;
@@ -381,6 +412,7 @@ impl WindowState {
                     end_run(&mut run, &text, &mut attrs_list);
                 }
                 run.get_or_insert((text.len(), look));
+                cells.push((text.len(), col));
                 match cell.contents() {
                     "" => text.push(' '),
                     contents => text.push_str(contents),
@@ -391,6 +423,7 @@ impl WindowState {
                 backgrounds.push((row, start, len, color));
             }
             lines.push((text, attrs_list));
+            row_cells.push(cells);
         }
 
         let buffer = &mut self.terminal.buffer;
@@ -411,6 +444,13 @@ impl WindowState {
         }
         crate::view::doc::mark_changed(buffer);
         buffer.shape_until_scroll(&mut self.font_system, false);
+        // Each glyph on its cell, where the cursor and the cells' colors
+        // are drawn. (A row shaped before is already there: no harm.)
+        for (line, cells) in buffer.lines.iter_mut().zip(&row_cells) {
+            for layout in line.layout_opt_mut().into_iter().flatten() {
+                snap_to_cells(&mut layout.glyphs, cells, self.terminal_char_width);
+            }
+        }
         self.terminal.backgrounds = backgrounds;
         // Scrolled back, the cursor is somewhere below what is shown.
         let shown = !screen.hide_cursor() && screen.scrollback() == 0;
@@ -467,5 +507,52 @@ impl WindowState {
     pub(crate) fn terminal_cursor(&self) -> Option<MenuRect> {
         let (row, col) = self.terminal.cursor?;
         self.terminal_cells(row, col, 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glyphon::{FontSystem, Metrics};
+
+    /// Shaped as text, a row's glyphs sit where their fonts put them; on
+    /// the cells, each cell's first glyph starts at `column × width`, and
+    /// the glyphs of one cell keep their places to each other.
+    #[test]
+    fn glyphs_are_moved_onto_their_cells() {
+        let mut font_system = FontSystem::new();
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(None, None);
+        // A fallback font's prompt, a space, an accented letter as a base
+        // and a combining accent in one cell, and two letters.
+        let text = "❯ e\u{301}zz";
+        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut font_system, false);
+        let cells = [(0, 0), (3, 1), (4, 2), (7, 3), (8, 4)];
+        // No font is this wide: only moving puts the glyphs there.
+        let width = 13.0;
+
+        let layout = &mut buffer.lines[0].layout_opt_mut().unwrap()[0];
+        let before: Vec<(usize, f32)> = layout.glyphs.iter().map(|g| (g.start, g.x)).collect();
+        snap_to_cells(&mut layout.glyphs, &cells, width);
+
+        let cell_of = |start: usize| cells.iter().rposition(|&(at, _)| at <= start).unwrap();
+        // Each cell's first glyph: where it was, and where it is now.
+        let mut firsts: Vec<(usize, f32, f32)> = Vec::new();
+        for (glyph, &(start, was)) in layout.glyphs.iter().zip(&before) {
+            let cell = cell_of(start);
+            match firsts.iter().find(|(c, _, _)| *c == cell) {
+                None => {
+                    assert_eq!(glyph.x, cells[cell].1 as f32 * width, "cell {cell}");
+                    firsts.push((cell, was, glyph.x));
+                }
+                // As far from the cell's first glyph as before.
+                Some(&(_, first_was, first_is)) => {
+                    assert!((glyph.x - first_is - (was - first_was)).abs() < 0.01);
+                }
+            }
+        }
+        let shown: Vec<usize> = firsts.iter().map(|(c, _, _)| *c).collect();
+        assert_eq!(shown, [0, 1, 2, 3, 4]);
     }
 }

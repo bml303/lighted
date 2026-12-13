@@ -127,14 +127,17 @@ fn main() {
     let wakeup = event_loop.create_proxy();
     let mut app = Application::new(editor, theme, wakeup, folder, restore_session);
     app.open_at_start(first, files);
+    // From here on the graphics driver is loaded, and lighted ends through
+    // `platform::exit`, past the libraries' clean-up (see there).
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("lighted: {err}");
-        std::process::exit(1);
+        platform::exit(1);
     }
     // (Could the window not be made, that has been said.)
-    if app.failed() {
-        std::process::exit(1);
-    }
+    let code = if app.failed() { 1 } else { 0 };
+    // Its own clean-up still runs: backups written, terminals ended.
+    drop(app);
+    platform::exit(code);
 }
 
 /// The event loop. On a Mac without winit's own menu: its Quit (Cmd+Q)

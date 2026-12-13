@@ -331,6 +331,12 @@ impl WindowState {
         self.rebuild_sidebar_with(true);
     }
 
+    /// `rebuild_sidebar` with what git said of the same folder a moment
+    /// ago, if it did (see `rebuild_sidebar_with`).
+    pub(crate) fn rebuild_sidebar_reusing_git(&mut self) {
+        self.rebuild_sidebar_with(false);
+    }
+
     /// `rebuild_sidebar`, asking git again only if `fresh`, or if what it
     /// said last is older than `GIT_REUSE` or about another folder. Opening
     /// and closing folders changes nothing git knows, and asking it takes

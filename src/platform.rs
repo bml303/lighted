@@ -4,6 +4,27 @@
 
 use std::path::PathBuf;
 
+/// End lighted with `code`, once everything it has to do is done.
+///
+/// On Linux past the libraries' own clean-up at exit: there is nothing left
+/// for it to do, and a graphics driver's can hang. Qualcomm's under WSL
+/// waits in its shader compiler's `llvm_shutdown` for a lock nobody will
+/// release, and lighted, its window already closed, never ends. What lighted
+/// wrote is flushed first; everything else ends with the process anyway.
+pub(crate) fn exit(code: i32) -> ! {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        // SAFETY: `_exit` ends the process at once; nothing in it can be
+        // left in a state anyone sees.
+        unsafe { libc::_exit(code) }
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::process::exit(code)
+}
+
 /// The real path of `path`: absolute, with links resolved (what
 /// `std::fs::canonicalize` gives). On Windows without its `\\?\` prefix
 /// where the path is a plain one with a drive letter or a share, since that

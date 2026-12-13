@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.3
+
+- **Closing lighted no longer hangs on Linux** when a graphics driver's own clean-up at exit does: lighted now ends past the libraries' clean-up, once its own is done. Qualcomm's driver under WSL (Windows on Snapdragon) waited forever in it, after the window had closed.
+- **The terminal's cursor is on its cell again**: a character from a fallback font (`❯`, the prompt of Claude Code and of many shells, is not in Fira Code) is as wide as that font says, and pushed the rest of its row sideways, so that the cursor sat on the last character typed. Each character is now put on its cell.
+- **A file dropped on the window**: on the terminal (while it has the keyboard) its path is typed there, quoted where needed, as other terminals do; Claude Code takes a picture's path for the picture. Elsewhere the file opens in a tab.
+- **A picture pasted into the terminal** (a screenshot copied from the Snipping Tool) is saved as a PNG file, in lighted's folder only the user can read, and its path is pasted. On Windows **Ctrl+V pastes** in the terminal too, as in Windows Terminal.
+- **The window shows sooner**, on Windows 1.9 s after starting became 1.1 s: started on a folder, the file tree is made once, not first for where lighted was started and then again for the folder (git is asked three times for each), and DirectX 12 is asked for alone, without the Vulkan and OpenGL drivers being loaded as well.
+
 ## 0.12.2
 
 - **Ctrl+Alt shortcuts work on Windows**: Ctrl+Alt+O (Open Recent Folder) and Ctrl+Alt+S (Save All) did nothing there, because Windows takes Ctrl+Alt as AltGr and most layouts put nothing on AltGr with O or S.

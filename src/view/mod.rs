@@ -278,27 +278,52 @@ pub(crate) struct WindowState {
     pub(crate) window: Arc<Window>,
 }
 
+/// The graphics adapter to draw with, and the instance it comes from. On
+/// Windows DirectX 12 is asked alone first: asked for every backend, wgpu
+/// loads the Vulkan and OpenGL drivers too, to then choose DirectX 12 all
+/// the same. Only if there is none are the others asked.
+async fn graphics_adapter(
+    event_loop: &ActiveEventLoop,
+) -> Result<(wgpu::Instance, wgpu::Adapter), String> {
+    let instance_of = |backends: Option<wgpu::Backends>| {
+        let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+            event_loop.owned_display_handle(),
+        ));
+        if let Some(backends) = backends {
+            descriptor.backends = backends;
+        }
+        wgpu::Instance::new(descriptor)
+    };
+    let options = wgpu::RequestAdapterOptions::default();
+    if cfg!(windows) {
+        let instance = instance_of(Some(wgpu::Backends::DX12));
+        if let Ok(adapter) = instance.request_adapter(&options).await {
+            return Ok((instance, adapter));
+        }
+    }
+    let instance = instance_of(None);
+    let adapter = instance.request_adapter(&options).await.map_err(|err| {
+        format!(
+            "no graphics adapter found: {err}\n\
+             (It draws with the GPU: Vulkan or OpenGL drivers are needed.)"
+        )
+    })?;
+    Ok((instance, adapter))
+}
+
 impl WindowState {
+    /// `folder` is the folder lighted is about to open (`lighted FOLDER`):
+    /// the file tree starts there rather than where lighted was started.
     pub(crate) async fn new(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
         editor: &Editor,
         theme: &Theme,
+        folder: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let physical = window.inner_size();
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(event_loop.owned_display_handle()),
-        ));
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .map_err(|err| {
-                format!(
-                    "no graphics adapter found: {err}\n\
-                     (It draws with the GPU: Vulkan or OpenGL drivers are needed.)"
-                )
-            })?;
+        let (instance, adapter) = graphics_adapter(event_loop).await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
@@ -392,9 +417,12 @@ impl WindowState {
             create_rect_pipeline(&device, swapchain_format);
         let pictures = picture::Pictures::new(&device, swapchain_format);
 
-        // The sidebar starts open on the project of the first document (or
-        // of the working directory, for untitled documents), with the
-        // directories down to that document expanded.
+        // The sidebar starts open on the folder about to be opened, else on
+        // the project of the first document (or of the working directory,
+        // for untitled documents), with the directories down to that
+        // document expanded. (Made for the folder at once, it is made once:
+        // asking git takes three programs started, on Windows each a tenth
+        // of a second before the window shows.)
         let first_file = editor
             .source
             .as_deref()
@@ -404,7 +432,10 @@ impl WindowState {
             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let sidebar_root = crate::project::project_root(&start_dir);
+        let sidebar_root = match folder {
+            Some(folder) => folder.to_path_buf(),
+            None => crate::project::project_root(&start_dir),
+        };
         let sidebar_expanded = first_file
             .as_deref()
             .map(|file| sidebar::dirs_leading_to(&sidebar_root, file))
