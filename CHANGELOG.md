@@ -2,6 +2,18 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.11.0
+
+- **YAML and TOML formatted by lighted itself**, like JSON: Format Document (Ctrl+Shift+I), Format Selection, `format_on_save` and the agents' `format_document`. YAML with pretty_yaml, indented by the document's indentation in spaces; TOML with taplo, as `taplo fmt` does it. What strings say and the comments stay; text that does not parse is left alone, and the status bar names the line.
+
+With this release also what 0.10.4 to 0.10.9 brought (see each below):
+
+- Large files on one line, such as a megabyte of JSON, open in well under a second (0.10.4) and take typing at about a tenth of a second a keystroke (0.10.8).
+- JSON formatted by lighted itself, and **Format Selection** (0.10.5).
+- Stress tests of unusual and large text in CI (0.10.6).
+- **Next / Previous Change** on Ctrl+↓ / ↑ (Linux, Windows), and Tab / Shift+Tab in a tab of changes (0.10.7).
+- Nerd Font icons in the terminal without a Nerd Font installed (0.10.9).
+
 ## 0.10.9
 
 - **Nerd Font icons in the terminal** without installing a Nerd Font: the icons that prompts, `eza` and status lines draw with now come with the app (Nerd Fonts' Symbols Nerd Font Mono) and show whatever the terminal's font is. Setting `terminal_font_family` to a Nerd Font is no longer needed for them.
