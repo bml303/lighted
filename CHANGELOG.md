@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.11.3
+
+- **A file with a line over 4 MB opens at once**, read-only, with that line shown broken into pieces of 10 kB; the status bar says so. 20 MB of JSON on one line took 5 s and 5 GB to show, as the text layout lays out a line whole; it now opens in a tenth of a second. Format Document (JSON, YAML, TOML) makes it an ordinary editable document, which saving writes formatted (half a second for those 20 MB). The pieces are never saved; a reload from disk shows the file broken up or not, as its lines now need.
+
 ## 0.11.2
 
 - **Unsaved changes survive a crash**, a power cut or a killed lighted. A few seconds after a document changes, its unsaved text is copied to `backup/` in lighted's config folder; the copy goes once the changes are saved or dropped, and when lighted quits normally. The next start opens what was left with the unsaved changes back, as one step that Ctrl+Z undoes, and the status bar says so (and if the file changed on disk since). A second lighted window leaves a running one's backups alone. Until now unsaved changes to files were lost, and documents without a file were kept only by the session, written every 30 s, and only when a folder was open.

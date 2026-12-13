@@ -242,6 +242,7 @@ Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and a
 - **Ctrl+P** — list the project's files: type to filter (fuzzy; `vmod` finds `src/view/mod.rs`, and a `/` in the query matches across directories), **↑/↓** to select, **Enter** to open, **Esc** to close. The project is the git repository the file tree's folder belongs to — tracked files plus untracked ones that are not ignored — or, outside a repository, the folder itself without hidden and build directories.
 
 **Changes by other programs:**
+- **Large files**: a file over 4 MB opens without syntax colors and is not given to a language server (the status bar says so), so that it opens in a moment. A file with a line over 4 MB (a big JSON file on one line, say) shows that line broken into pieces of 10 kB and is read-only, since laying out such a line whole takes seconds and gigabytes; it cannot be saved as it is shown. **Format Document** (JSON, YAML, TOML) makes it an ordinary document with short lines, editable, which saving then writes.
 - A file that changes on disk while it is open is reloaded automatically (as one undo step, so **Ctrl+Z** brings the previous text back). If the document has unsaved changes it is left alone, and the status bar says the file changed. The file tree follows files being added to or removed from its folder.
 
 **Find in files:**

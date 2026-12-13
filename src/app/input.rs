@@ -798,11 +798,16 @@ impl Application {
         }
         // A preview is read-only and is no file: nothing that edits or
         // saves applies to it.
-        let read_only = self
+        // (A document shown broken up can be formatted: see
+        // `Editor::broken`.)
+        let active = self
             .window_state
             .as_ref()
-            .is_some_and(|s| self.editors[s.active_doc()].read_only);
+            .map(|s| &self.editors[s.active_doc()]);
+        let read_only = active.is_some_and(|editor| editor.read_only);
+        let broken = active.is_some_and(|editor| editor.broken.is_some());
         if read_only
+            && !(broken && command == Command::FormatDocument)
             && matches!(
                 command,
                 Command::Save

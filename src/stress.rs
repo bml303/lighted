@@ -235,7 +235,10 @@ impl Pane {
         std::fs::write(&path, text).unwrap();
         let editor = Editor::load(Some(&path));
         std::fs::remove_dir_all(&dir).ok();
-        assert!(!editor.read_only, "{name} opens as text");
+        assert!(
+            !editor.read_only || editor.broken.is_some(),
+            "{name} opens as text"
+        );
         let mut font_system = font_system;
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
         buffer.set_size(Some(1200.0), Some(800.0));
@@ -446,6 +449,40 @@ fn survives_a_large_file() {
     let text = log_lines(3 * crate::editor::LARGE_FILE);
     assert!(Pane::open("app.rs", &text, FontSystem::new()).editor.large);
     exercise("app.rs", &text);
+}
+
+#[test]
+#[ignore = "slow in a debug build: cargo test --release stress:: -- --ignored"]
+fn survives_a_line_too_long() {
+    // 20 MB of JSON on one line: laid out whole, it took 5 s and 5 GB.
+    let text = sbom_line(5 * crate::editor::LONG_LINE);
+    let start = Instant::now();
+    let mut pane = Pane::open("sbom.cdx.json", &text, FontSystem::new());
+    println!(
+        "a {} MB line opened in {:?}",
+        text.len() >> 20,
+        start.elapsed()
+    );
+    assert!(pane.editor.read_only && pane.editor.broken.is_some());
+    pane.assert_in_step();
+    // To the end, and back.
+    let last = pane.editor.lines().len() - 1;
+    pane.editor.set_cursor(last, 0, false);
+    pane.show_cursor();
+    pane.editor.set_cursor(0, 0, false);
+    pane.show_cursor();
+    crate::find::find_matches(pane.editor.lines(), "a");
+
+    // Formatted, it is an ordinary document.
+    let start = Instant::now();
+    let formatted = crate::json_format::format(&pane.editor.whole_text(), "  ", "");
+    assert!(pane.change(|editor| editor.make_whole(&formatted)));
+    println!("formatted in {:?}", start.elapsed());
+    assert!(!pane.editor.read_only && pane.editor.text() == formatted);
+    let last = pane.editor.lines().len() - 1;
+    pane.editor.set_cursor(last, 0, false);
+    pane.show_cursor();
+    pane.change(|editor| editor.type_text("x"));
 }
 
 #[test]

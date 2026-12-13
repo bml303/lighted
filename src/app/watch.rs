@@ -285,7 +285,8 @@ impl Application {
         };
         editor.format = format;
         let resized = editor.follow_size(bytes.len());
-        let reloaded = editor.reload(&held);
+        // (Shown broken up, or no longer, as its lines now need.)
+        let reloaded = editor.reload_file(&held);
         if resized {
             self.size_class_changed(idx);
         }
