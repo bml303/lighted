@@ -37,6 +37,22 @@ impl WindowState {
             return;
         }
         self.ui_scale = scale;
+        self.scale_changed();
+    }
+
+    /// The display's scale factor is now `dpi`: the window was moved to a
+    /// monitor of another scale (125% to 150%), or its scale was changed.
+    /// Laid out anew as a zoom is.
+    pub(crate) fn set_dpi(&mut self, dpi: f32) {
+        if dpi == self.dpi {
+            return;
+        }
+        self.dpi = dpi;
+        self.scale_changed();
+    }
+
+    /// Lay out anew for a changed `scale` (the zoom or the display's).
+    fn scale_changed(&mut self) {
         // The window may have become too narrow for the sidebar's width.
         self.set_sidebar_width(self.sidebar_width);
         self.reflow_text();

@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.6
+
+- **Monitors of different scales on Windows** (tried with 125% and 150%): moving the window to a monitor of another scale lays it out anew as a zoom does, now also the sidebar's width (which may no longer fit) and the command palette. Text, menus, the file tree, the terminal and the mouse are right on either monitor; the window's size is kept in logical pixels, so it comes back the same size on either.
+
 ## 0.12.5
 
 - **A folder is open in one window**: opening a folder that another lighted window has open (`lighted DIR`, Open Folder, a recent folder) brings that window to the front instead of opening the folder a second time. Two windows on one folder wrote over each other's session and kept unsaved changes, and an agent working in the folder found only one of them. Windows are found as agents find them, through their MCP sockets, with links resolved; a window of a version before 0.12.5 does not come forward, and the folder opens as before.
