@@ -23,7 +23,9 @@ use crate::view::palette::{PaletteMode, Place};
 use crate::view::style::lsp_char_to_byte;
 
 /// `text` with `edits` made to it. The edits are positions in `text` as
-/// it is, in any order.
+/// it is, in any order. Where several start at the same place, their
+/// texts come in the order of the list, as the protocol has it: two
+/// insertions `A`, `B` there give `AB`.
 pub(super) fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
     // Where each line starts.
     let starts: Vec<usize> = std::iter::once(0)
@@ -42,12 +44,21 @@ pub(super) fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
         .iter()
         .map(|edit| (offset(edit.start), offset(edit.end), edit.new_text.as_str()))
         .collect();
-    // Back to front, so earlier ranges keep their offsets.
-    ranges.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
-    let mut out = text.to_string();
+    // Front to back, those with the same start in the order of the list
+    // (the sort keeps it): what is between the ranges is copied.
+    ranges.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
     for (start, end, new_text) in ranges {
-        out.replace_range(start..end.max(start), new_text);
+        // (A range that starts inside the one before, which a server must
+        // not send, adds its text and takes only what is still there.)
+        if start > done {
+            out.push_str(&text[done..start]);
+        }
+        out.push_str(new_text);
+        done = done.max(end).max(start);
     }
+    out.push_str(&text[done..]);
     out
 }
 
@@ -627,6 +638,25 @@ mod tests {
             "a\nb"
         );
         assert_eq!(apply_text_edits("a", &[]), "a");
+    }
+
+    #[test]
+    fn edits_at_the_same_place_keep_the_order_of_the_list() {
+        // Two insertions: they were made back to front, each before the
+        // other's text, which gave "BA".
+        let at = |text| edit((0, 4), (0, 4), text);
+        assert_eq!(
+            apply_text_edits("use x;\n", &[at("A"), at("B")]),
+            "use ABx;\n"
+        );
+        // An insertion, then a replacement from the same place: the
+        // replacement took the inserted text for part of its range.
+        let edits = [edit((0, 0), (0, 0), "x"), edit((0, 0), (0, 3), "bar")];
+        assert_eq!(apply_text_edits("foo\n", &edits), "xbar\n");
+        // Ranges that overlap, which no server should send, do not take
+        // the text apart (they were an index out of range).
+        let edits = [edit((0, 1), (0, 3), "X"), edit((0, 2), (0, 5), "Y")];
+        assert_eq!(apply_text_edits("abcdefg\n", &edits), "aXYfg\n");
     }
 
     /// `signature_response` finds the label's lines among the rendered

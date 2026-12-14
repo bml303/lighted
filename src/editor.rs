@@ -1808,19 +1808,36 @@ impl Editor {
 
     /// Replace each `(start, end)` range with its text, as a single undo
     /// step. The ranges are positions in the text as it is now, in any
-    /// order, and must not overlap. The cursor stays with the text it is
-    /// in. Returns the number of ranges.
+    /// order, and must not overlap. Where several start at the same place
+    /// (two insertions, say), their texts come in the order of the list,
+    /// as a language server means them. A text's line breaks may be of
+    /// any kind. The cursor stays with the text it is in. Returns the
+    /// number of ranges.
     pub fn apply_edits(&mut self, edits: &[(Pos, Pos, String)]) -> usize {
         if edits.is_empty() {
             return 0;
         }
-        let mut order: Vec<&(Pos, Pos, String)> = edits.iter().collect();
-        // Back to front, so earlier ranges keep their positions.
-        order.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+        let mut sorted: Vec<&(Pos, Pos, String)> = edits.iter().collect();
+        // (The sort keeps the order of those with the same start.)
+        sorted.sort_by_key(|(start, _, _)| *start);
+        // Those with the same start become one: made one after the other,
+        // each would be put before the text of the one made before it.
+        let mut order: Vec<(Pos, Pos, String)> = Vec::new();
+        for (start, end, text) in sorted {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            match order.last_mut() {
+                Some(last) if last.0 == *start => {
+                    last.1 = last.1.max(*end);
+                    last.2.push_str(&text);
+                }
+                _ => order.push((*start, *end, text)),
+            }
+        }
         self.push_undo(None);
         // The cursor follows the edits the way extra cursors do.
         self.extras = vec![(self.cursor, self.anchor)];
-        for (start, end, text) in order {
+        // Back to front, so earlier ranges keep their positions.
+        for (start, end, text) in order.iter().rev() {
             self.splice(*start, *end, text);
         }
         if let Some(cursor) = self.extras.pop() {
@@ -2717,6 +2734,32 @@ mod tests {
         e.paste("#x");
         e.toggle_comment("#", "");
         assert_eq!(e.lines(), &["x"]);
+    }
+
+    #[test]
+    fn edits_at_the_same_place_keep_the_order_of_the_list() {
+        let at = |line, from, to, text: &str| {
+            (Pos::new(line, from), Pos::new(line, to), text.to_string())
+        };
+        // Two insertions at one place (two imports a server adds): made
+        // back to front, the second came before the first.
+        let mut e = Editor::new_empty();
+        e.paste("use x;");
+        e.apply_edits(&[at(0, 4, 4, "A"), at(0, 4, 4, "B"), at(0, 0, 0, "// ")]);
+        assert_eq!(e.lines(), &["// use ABx;"]);
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["use x;"]);
+        // An insertion, then a replacement from the same place: the
+        // replacement took the inserted text for part of its range.
+        let mut e = Editor::new_empty();
+        e.paste("foo");
+        e.apply_edits(&[at(0, 0, 0, "x"), at(0, 0, 3, "bar")]);
+        assert_eq!(e.lines(), &["xbar"]);
+        // A server's line breaks become the document's.
+        let mut e = Editor::new_empty();
+        e.paste("a");
+        e.apply_edits(&[at(0, 1, 1, "\r\nb\rc")]);
+        assert_eq!(e.lines(), &["a", "b", "c"]);
     }
 
     #[test]
