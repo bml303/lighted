@@ -233,8 +233,6 @@ pub(crate) struct Application {
     /// opened.
     new_window: bool,
     keep_session: bool,
-    /// The last session was opened in this run (or there was none to).
-    session_restored: bool,
     /// When the session was last written, and what was.
     session_saved_at: std::time::Instant,
     session_written: String,
@@ -245,9 +243,6 @@ pub(crate) struct Application {
     /// and shown after its first frame (see `resumed`).
     #[cfg_attr(not(windows), allow(dead_code))]
     window_shown: bool,
-    /// The documents without a file that an earlier session holds and
-    /// this run did not open (see `save_session`), once looked up.
-    session_carried: Option<Vec<session::Tab>>,
     /// The folder whose session this window keeps (absolute): the one
     /// last opened, by the list of recent folders, Open Folder or the
     /// command line. `None` until one is: the project of a file opened
@@ -375,12 +370,10 @@ impl Application {
             dialog_open: false,
             // A run started to look at one file is no session to keep.
             keep_session: restore_session || initial_root.is_some(),
-            session_restored: false,
             session_saved_at: std::time::Instant::now(),
             session_written: String::new(),
             session_window: None,
             window_shown: false,
-            session_carried: None,
             session_folder: None,
             backups: backups::Backups::new(),
             restore_session,
@@ -599,6 +592,9 @@ impl winit::application::ApplicationHandler for Application {
         }
         // (The one session of before 0.11.2 becomes its folder's.)
         session::migrate_single_session();
+        // (And the documents without a file it held until 0.12.10 become
+        // backups of their own.)
+        session::migrate_untitled();
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }

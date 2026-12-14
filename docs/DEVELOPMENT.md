@@ -84,7 +84,7 @@ attributes of that line — no extra render passes.
   - `files.rs` — saving and the native Open / Save As dialogs.
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
-  - `session.rs` — remembering what is open (on quit, and every half minute), the window's size, the terminal and the documents without a file, and bringing it all back at the next start.
+  - `session.rs` — remembering what is open (on quit, and every half minute), the window's size and the terminal, and bringing it all back at the next start; the documents without a file come back with it, from backups of their own (`backups.rs`).
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.

@@ -7,9 +7,13 @@
 //! way (hot exit, the setting `hot_exit`): their backups are kept for the
 //! folder, and come back when it is opened again.
 //!
-//! Documents without a file are kept by the session when there is one
-//! (see `app::session`), which is then written soon after they change;
-//! they are backed up only when there is none.
+//! Documents without a file are backed up like the others. Where there
+//! is a session (see `app::session`) they are the window's: quitting
+//! keeps them whatever `hot_exit` says, each as a backup of its own that
+//! says so, and the next lighted started without arguments takes them.
+//! (Until 0.12.10 they were in the one file all windows wrote the
+//! session to, where the window that quit last put back its old copy of
+//! the others' documents.)
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,9 +38,6 @@ pub(crate) struct Backups {
     /// For each document backed up: the revision written, and when.
     written: HashMap<u64, (u64, Instant)>,
     checked_at: Instant,
-    /// The documents without a file, by id and revision, as the session
-    /// last written held them.
-    untitled: Vec<(u64, u64)>,
     /// What was brought back and is not reported yet, and whether it was
     /// left by a crash (not kept on purpose); held back while the window
     /// starts, to be reported at once.
@@ -57,7 +58,6 @@ impl Backups {
             },
             written: HashMap::new(),
             checked_at: Instant::now(),
-            untitled: Vec::new(),
             restored: Vec::new(),
             holding: true,
         }
@@ -101,6 +101,7 @@ fn header_of(editor: &Editor) -> Header {
         disk_hash: editor.disk_hash(),
         kept: false,
         folder: None,
+        session: false,
     }
 }
 
@@ -114,33 +115,15 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Application {
-    /// Back up what changed since it was last backed up, take away the
-    /// backups of what is saved or closed, and write the session when a
-    /// document it keeps changed. Every `BACKUP_EVERY`; returns when to
-    /// call this again at the latest.
+    /// Back up what changed since it was last backed up, and take away
+    /// the backups of what is saved or closed. Every `BACKUP_EVERY`;
+    /// returns when to call this again at the latest.
     pub(crate) fn back_up_now_and_then(&mut self) -> Instant {
         if self.backups.checked_at.elapsed() < BACKUP_EVERY {
             return self.backups.checked_at + BACKUP_EVERY;
         }
         let now = Instant::now();
         self.backups.checked_at = now;
-        let kept = self.session_kept();
-
-        // Documents without a file are the session's, when there is one:
-        // written soon after they change (and before their backups go).
-        if kept {
-            let untitled: Vec<(u64, u64)> = self
-                .editors
-                .iter()
-                .filter(|e| e.source.is_none() && holds_own_text(e))
-                .map(|e| (e.id, e.revision()))
-                .collect();
-            if untitled != self.backups.untitled && self.prompt.is_none() {
-                self.save_session();
-                self.backups.untitled = untitled;
-            }
-        }
-
         let Some(dir) = self.backups.dir.clone() else {
             return now + BACKUP_EVERY;
         };
@@ -149,7 +132,7 @@ impl Application {
         for editor in &self.editors {
             let unsaved = match editor.source {
                 Some(_) => editor.dirty,
-                None => !kept && editor.lines() != [""],
+                None => editor.lines() != [""],
             };
             if !holds_own_text(editor) || !unsaved {
                 continue;
@@ -197,6 +180,16 @@ impl Application {
             && (editor.source.is_some() || !self.session_kept())
     }
 
+    /// Is `editor` a document that lives in the session: one without a
+    /// file, which quitting keeps (see `keep_unsaved`) and a start
+    /// without arguments brings back, unsaved as it is?
+    pub(crate) fn lives_in_session(&self, editor: &Editor) -> bool {
+        editor.source.is_none()
+            && holds_own_text(editor)
+            && self.session_kept()
+            && self.backups.dir.is_some()
+    }
+
     /// Will `editor` go along to the next folder when the window opens
     /// another one? Documents without a file do, with hot exit: they are
     /// the window's, not the folder's.
@@ -206,9 +199,11 @@ impl Application {
 
     /// Hot exit: keep the unsaved changes of what `keeps_unsaved` (only
     /// files', with `files_only`) for the folder open now, as backups
-    /// that come back with it. They are no longer this run's. Written
-    /// before this returns: false, and the status bar says why, if one
-    /// could not be (then nothing is to be closed).
+    /// that come back with it; and, unless `files_only`, the documents
+    /// that live in the session, to come back at a start without
+    /// arguments. They are no longer this run's. Written before this
+    /// returns: false, and the status bar says why, if one could not be
+    /// (then nothing is to be closed).
     pub(crate) fn keep_unsaved(&mut self, files_only: bool) -> bool {
         let Some(dir) = self.backups.dir.clone() else {
             return true;
@@ -216,11 +211,17 @@ impl Application {
         let kept: Vec<(u64, Header, String)> = self
             .editors
             .iter()
-            .filter(|e| self.keeps_unsaved(e) && !(files_only && e.source.is_none()))
+            .filter(|e| match e.source {
+                Some(_) => self.keeps_unsaved(e),
+                None if files_only => false,
+                None => self.keeps_unsaved(e) || self.session_keeps(e),
+            })
             .map(|editor| {
+                let session = self.session_keeps(editor);
                 let header = Header {
                     kept: true,
-                    folder: self.session_folder.clone(),
+                    folder: self.session_folder.clone().filter(|_| !session),
+                    session,
                     ..header_of(editor)
                 };
                 (editor.id, header, backup_text(editor))
@@ -236,7 +237,7 @@ impl Application {
                     let _ = std::fs::remove_file(file);
                 }
                 self.notify(format!(
-                    "Could not keep the unsaved changes ({err}): save them, or turn hot_exit off"
+                    "Could not keep what is unsaved ({err}): save it, or close its tabs"
                 ));
                 return false;
             }
@@ -250,6 +251,12 @@ impl Application {
             }
         }
         true
+    }
+
+    /// Does `editor` hold something for the session to keep at quit: a
+    /// document that lives in it, with text?
+    fn session_keeps(&self, editor: &Editor) -> bool {
+        self.lives_in_session(editor) && editor.lines() != [""]
     }
 
     /// Document `doc` was just opened: if a lighted that stopped without
@@ -320,13 +327,15 @@ impl Application {
     /// quitting left unsaved: their files, with the changes (see
     /// `restore_backup`), and documents without a file (or whose file is
     /// gone). At start, once the session is open, and when a folder's tabs
-    /// were opened.
+    /// were opened. (Not the session's documents: they are the window's,
+    /// see `restore_session_documents`.)
     pub(crate) fn restore_left(&mut self, crashed: bool) {
         let Some(dir) = self.backups.dir.clone() else {
             return;
         };
         for found in backup::orphans(&dir) {
             let wanted = match found.header.kept {
+                true if found.header.session => false,
                 true => found.header.folder == self.session_folder,
                 false => crashed,
             };
@@ -336,23 +345,9 @@ impl Application {
             match &found.header.path {
                 Some(path) if path.is_file() => self.open_file(path.clone()),
                 path => {
-                    let Ok(text) = found.text() else {
-                        continue;
-                    };
-                    let mut editor = Editor::new_empty();
-                    let Some(ours) = self.backups.file(editor.id) else {
-                        return;
-                    };
-                    if std::fs::rename(&found.file, &ours).is_err() {
+                    if self.adopt(&found).is_none() {
                         continue;
                     }
-                    editor.replace_text(&text);
-                    // (Written again as this run's: see `restore_backup`.)
-                    self.backups
-                        .written
-                        .insert(editor.id, (u64::MAX, Instant::now()));
-                    self.editors.push(editor);
-                    self.show_new_document();
                     let what = match path.as_deref().and_then(Path::file_name) {
                         Some(name) => format!("{}, whose file is gone,", name.to_string_lossy()),
                         None => "a document without a file".into(),
@@ -361,6 +356,38 @@ impl Application {
                 }
             }
         }
+    }
+
+    /// Open the text backup `found` holds as a new document without a
+    /// file, unsaved; the backup is this run's from now on. Taken over
+    /// by renaming, so that another lighted does not take it too: `None`
+    /// if one did, or the text cannot be read. Returns the document's id.
+    fn adopt(&mut self, found: &backup::Found) -> Option<u64> {
+        let text = found.text().ok()?;
+        let mut editor = Editor::new_empty();
+        let id = editor.id;
+        let ours = self.backups.file(id)?;
+        std::fs::rename(&found.file, &ours).ok()?;
+        editor.replace_text(&text);
+        // (Written again as this run's: see `restore_backup`.)
+        self.backups.written.insert(id, (u64::MAX, Instant::now()));
+        self.editors.push(editor);
+        self.show_new_document();
+        Some(id)
+    }
+
+    /// Open the documents quitting kept for the session (see
+    /// `keep_unsaved`), in the order they were in. Returns their ids.
+    pub(crate) fn restore_session_documents(&mut self) -> Vec<u64> {
+        let Some(dir) = self.backups.dir.clone() else {
+            return Vec::new();
+        };
+        let kept: Vec<backup::Found> = backup::orphans(&dir)
+            .into_iter()
+            .filter(|found| found.header.kept && found.header.session)
+            .collect();
+        let kept = backup::oldest_first(kept);
+        kept.iter().filter_map(|found| self.adopt(found)).collect()
     }
 
     /// Say in the status bar what was brought back, unless the window is
@@ -391,8 +418,7 @@ impl Application {
     }
 
     /// Quitting as planned: this run's backups go (what was not saved was
-    /// meant to be dropped, lives in the session, or was kept: see
-    /// `keep_unsaved`).
+    /// meant to be dropped, or was kept: see `keep_unsaved`).
     pub(crate) fn finish_backups(&mut self) {
         let ids: Vec<u64> = self.backups.written.drain().map(|(id, _)| id).collect();
         for id in ids {

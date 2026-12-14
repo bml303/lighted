@@ -52,6 +52,10 @@ pub(crate) struct Header {
     pub kept: bool,
     /// The folder open when it was kept: it comes back with that folder.
     pub folder: Option<PathBuf>,
+    /// Kept as a document of the session: one without a file, which is
+    /// the window's rather than a folder's, and comes back when lighted
+    /// is started without arguments.
+    pub session: bool,
 }
 
 impl Header {
@@ -62,6 +66,7 @@ impl Header {
             "disk_hash": self.disk_hash.map(|hash| hash.to_string()),
             "kept": self.kept,
             "folder": self.folder,
+            "session": self.session,
         })
         .to_string();
         line.push('\n');
@@ -75,6 +80,7 @@ impl Header {
             disk_hash: value["disk_hash"].as_str().and_then(|s| s.parse().ok()),
             kept: value["kept"].as_bool().unwrap_or(false),
             folder: value["folder"].as_str().map(PathBuf::from),
+            session: value["session"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -171,6 +177,19 @@ pub(crate) fn orphans(dir: &Path) -> Vec<Found> {
         .filter(|found| found.owner.is_none_or(|pid| !lighted_running(pid)))
         .collect();
     found.sort_by_key(|found| std::cmp::Reverse(found.modified));
+    found
+}
+
+/// `found` in the order it was written in, oldest first: by the time,
+/// and where that is the same (a file system may keep it to the second)
+/// by the number its name ends in, which counts up within a lighted.
+pub(crate) fn oldest_first(mut found: Vec<Found>) -> Vec<Found> {
+    let number = |found: &Found| -> u128 {
+        let stem = found.file.file_stem().and_then(|stem| stem.to_str());
+        stem.and_then(|stem| stem.rsplit('-').next()?.parse().ok())
+            .unwrap_or(0)
+    };
+    found.sort_by_key(|found| (found.modified, number(found)));
     found
 }
 
@@ -373,6 +392,7 @@ mod tests {
             disk_hash: Some(u64::MAX - 3),
             kept: false,
             folder: None,
+            session: false,
         };
         let mut writer = Writer::start();
         writer.write(
@@ -385,6 +405,7 @@ mod tests {
             disk_hash: None,
             kept: false,
             folder: None,
+            session: false,
         };
         writer.write(dir.join(file_name(pid, 8)), &untitled, String::new());
         std::fs::write(dir.join("other.txt"), "not a backup").unwrap();
@@ -419,6 +440,7 @@ mod tests {
             disk_hash: None,
             kept: false,
             folder: None,
+            session: false,
         };
         write_atomically(&dir.join(file_name(gone, 1)), header.to_line().as_bytes()).unwrap();
         assert!(!lighted_running(gone));
@@ -440,12 +462,40 @@ mod tests {
             disk_hash: Some(5),
             kept: true,
             folder: Some(PathBuf::from("/p")),
+            session: false,
         };
         write_atomically(&dir.join(kept_file_name(3)), kept.to_line().as_bytes()).unwrap();
         let found = orphans(&dir);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].owner, None);
         assert_eq!(found[0].header, kept);
+        // (One written before a backup said whether it is the session's
+        // is not.)
+        let before = r#"{"path":null,"disk_hash":null,"kept":true,"folder":null}"#;
+        assert!(!Header::from_line(before).unwrap().session);
+
+        // The session's documents come back in the order they were kept
+        // in, also where the file system gives them all the same time:
+        // then by the number their names end in.
+        let note = Header {
+            path: None,
+            disk_hash: None,
+            kept: true,
+            folder: None,
+            session: true,
+        };
+        std::fs::remove_file(&found[0].file).unwrap();
+        for id in [2, 10, 9] {
+            let file = dir.join(format!("kept-1-{id}-{}.backup", 1000 + id));
+            write_backup(&file, note.to_line(), &format!("{id}\n")).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(at).unwrap();
+        }
+        let found = oldest_first(orphans(&dir));
+        assert!(found.iter().all(|found| found.header == note));
+        let texts: Vec<String> = found.iter().map(|f| f.text().unwrap()).collect();
+        assert_eq!(texts, ["2\n", "9\n", "10\n"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
