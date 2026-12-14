@@ -42,6 +42,10 @@ impl WindowState {
 
     /// Update the OS window title for the active editor.
     pub(crate) fn update_title(&mut self, editor: &Editor) {
+        // (The title then says that nothing is drawn any more.)
+        if self.graphics_lost {
+            return;
+        }
         let dot = if editor.dirty { " ●" } else { "" };
         let title = format!("lighted — {}{}", editor.title(), dot);
         self.window.set_title(&title);

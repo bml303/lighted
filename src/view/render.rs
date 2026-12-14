@@ -47,7 +47,23 @@ fn prepare_making_room<S>(
     }
 }
 
+/// The window's title once nothing more can be drawn in it.
+const GRAPHICS_LOST: &str =
+    "lighted cannot draw any more (the graphics device was lost) — save, quit and start it again";
+
 impl WindowState {
+    /// The graphics device is gone, and nothing more can be drawn. That
+    /// was a panic, which took what was unsaved in the last seconds with
+    /// it; now lighted goes on undrawn, the documents and their keys as
+    /// they were (Save saves, Quit quits), and the window's title, which
+    /// the system draws, says so.
+    fn graphics_lost(&mut self) {
+        if !std::mem::replace(&mut self.graphics_lost, true) {
+            eprintln!("lighted: the graphics device was lost");
+            self.window.set_title(GRAPHICS_LOST);
+        }
+    }
+
     /// Grow the vertex buffer if this frame needs more capacity.
     pub(crate) fn ensure_vertex_capacity(&mut self, vertex_count: usize) {
         let needed = (vertex_count * std::mem::size_of::<RectVertex>()) as u64;
@@ -1027,6 +1043,9 @@ impl WindowState {
             bytemuck::bytes_of(&viewport_uniforms),
         );
 
+        if self.graphics_lost {
+            return;
+        }
         // Acquire the next swapchain image.
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
@@ -1034,22 +1053,35 @@ impl WindowState {
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.surface_config);
+                self.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                // (Given back first: configuring the surface while its
+                // frame is out is an error, which wgpu makes a panic.)
+                drop(frame);
                 self.surface.configure(&self.device, &self.surface_config);
                 self.window.request_redraw();
                 return;
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface = self
-                    .instance
-                    .create_surface(self.window.clone())
-                    .expect("recreate surface");
-                self.surface.configure(&self.device, &self.surface_config);
-                self.window.request_redraw();
+                match self.instance.create_surface(self.window.clone()) {
+                    Ok(surface) => {
+                        self.surface = surface;
+                        self.surface.configure(&self.device, &self.surface_config);
+                        self.window.request_redraw();
+                    }
+                    Err(_) => self.graphics_lost(),
+                }
                 return;
             }
+            // (What a lost device comes as: a driver updated or reset, a
+            // remote session taking the display, a GPU unplugged.)
             wgpu::CurrentSurfaceTexture::Validation => {
-                panic!("surface validation error");
+                self.graphics_lost();
+                return;
             }
         };
 

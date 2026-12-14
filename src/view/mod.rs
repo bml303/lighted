@@ -120,6 +120,9 @@ pub(crate) struct WindowState {
     /// view whose minimap the mouse is held on.
     pub(crate) minimap: bool,
     pub(crate) minimap_drag: Option<usize>,
+    /// The graphics device is gone: nothing is drawn any more (see
+    /// `graphics_lost`).
+    pub(crate) graphics_lost: bool,
     /// The window cannot be seen (covered, minimized, the screen locked
     /// or asleep): nothing is drawn until it can.
     pub(crate) occluded: bool,
@@ -483,6 +486,7 @@ impl WindowState {
             indent_guides: true,
             minimap: true,
             minimap_drag: None,
+            graphics_lost: false,
             occluded: false,
             preedit: String::new(),
             preedit_buffer,
