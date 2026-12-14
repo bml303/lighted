@@ -309,6 +309,9 @@ pub(crate) struct Checked {
     pub(crate) settings: Settings,
     pub(crate) problems: Vec<Problem>,
     pub(crate) values: HashMap<String, Range<usize>>,
+    /// The text is not TOML at all: `settings` are the defaults, for
+    /// want of anything read.
+    pub(crate) unreadable: bool,
 }
 
 /// The setting whose name is closest to `key`, if one is close enough to
@@ -346,6 +349,7 @@ pub(crate) fn check(text: &str) -> Checked {
         settings: Settings::default(),
         problems: Vec::new(),
         values: HashMap::new(),
+        unreadable: false,
     };
     let document = match Document::parse(text) {
         Ok(document) => document,
@@ -362,6 +366,7 @@ pub(crate) fn check(text: &str) -> Checked {
                 message: format!("not valid TOML: {message}"),
                 error: true,
             });
+            checked.unreadable = true;
             return checked;
         }
     };
@@ -459,6 +464,21 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
         .map(|p| format!("{} (line {})", p.message, position(text, p.at.start).0 + 1))
         .collect();
     (checked.settings, messages)
+}
+
+/// The settings to have in force once the settings file reads `text`,
+/// with `current` in force now, plus what is wrong with it (as `parse`).
+/// A file that is not TOML changes nothing: saved with a quote or a
+/// bracket missing, in the middle of editing it, it put every setting
+/// back to its default (the font, the theme, the zoom), until the next
+/// save.
+fn settings_after(text: &str, current: &Settings) -> (Settings, Vec<String>) {
+    if check(text).unreadable {
+        let mut problems = parse(text).1;
+        problems.push("nothing changed".to_string());
+        return (current.clone(), problems);
+    }
+    parse(text)
 }
 
 /// Where byte `at` of `text` is: its line and its column in UTF-16 code
@@ -657,7 +677,7 @@ impl Application {
         let text = settings_path()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
-        let (settings, mut problems) = parse(&text);
+        let (settings, mut problems) = settings_after(&text, &self.settings);
         problems.extend(self.apply_settings(settings));
         if !problems.is_empty() {
             let problem = format!("Settings: {}", problems.join("; "));
@@ -1002,6 +1022,22 @@ mod tests {
             .map(String::from)
         );
 
+        // A file that is not TOML changes nothing of what is in force.
+        let current = Settings {
+            zoom: 1.5,
+            ..Settings::default()
+        };
+        let (kept, problems) = settings_after("zoom = 100\nnope\n", &current);
+        assert_eq!(kept, current);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(problems[1], "nothing changed");
+        // One that is, with a setting that is wrong, changes the others.
+        let (changed, problems) = settings_after("zoom = \"big\"\nword_wrap = true\n", &current);
+        assert_eq!(
+            (changed.zoom, changed.word_wrap),
+            (Settings::default().zoom, true)
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
         let broken = parse("zoom = 100\nnope\n").1;
         assert!(broken[0].starts_with("not valid TOML"), "{broken:?}");
         assert!(broken[0].ends_with("(line 2)"), "{broken:?}");
