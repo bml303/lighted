@@ -110,7 +110,7 @@ fn absolute_source(editor: &crate::editor::Editor) -> Option<PathBuf> {
 
 /// The lines of the file `path`, as on disk.
 fn disk_lines(path: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::platform::read_text(path).ok()?;
     Some(text.lines().map(String::from).collect())
 }
 

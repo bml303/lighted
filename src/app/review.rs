@@ -119,7 +119,7 @@ pub(crate) fn apply_edits(text: &str, edits: &[(String, String)]) -> Result<Stri
 /// see `TextFormat`), so that edits written with `\n` fit a file with
 /// `\r\n`. A file that does not exist is empty.
 fn file_text(path: &Path) -> Result<String, String> {
-    match std::fs::read(path) {
+    match crate::platform::read_file(path) {
         Ok(bytes) => match TextFormat::decode(&bytes) {
             Some((_, text)) => Ok(text),
             None => Err(format!("{} is not a text file", path.display())),
@@ -133,7 +133,7 @@ fn file_text(path: &Path) -> Result<String, String> {
 /// open, as it was given, with the file's own line breaks, byte-order
 /// mark and encoding. A new file, and the folders it is in, are made.
 fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
-    let format = std::fs::read(path)
+    let format = crate::platform::read_file(path)
         .ok()
         .and_then(|old| TextFormat::decode(&old))
         .map(|(format, _)| format)

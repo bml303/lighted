@@ -177,7 +177,7 @@ impl Application {
                 None => {
                     let lines = match self.editor_of(&path) {
                         Some(doc) => self.editors[doc].lines().to_vec(),
-                        None => std::fs::read_to_string(&path)
+                        None => crate::platform::read_text(&path)
                             .map(|text| text.lines().map(String::from).collect())
                             .unwrap_or_default(),
                     };
@@ -346,7 +346,7 @@ impl Application {
                     return Err(format!("Save {name} first: it would be changed, too"));
                 }
                 Some(doc) => Target::Open(doc),
-                None => match std::fs::read_to_string(&path) {
+                None => match crate::platform::read_text(&path) {
                     Ok(text) => Target::OnDisk(path, text),
                     Err(err) => {
                         return Err(format!("Nothing changed: {}: {err}", path.display()));

@@ -206,7 +206,7 @@ impl Application {
     /// did, show it anew (it cannot have unsaved changes). If it has
     /// become text, it is shown as text — still read-only, as it was.
     fn check_binary(&mut self, idx: usize, path: &Path) {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(bytes) = crate::platform::read_file(path) else {
             return; // (as for text, above)
         };
         let editor = &mut self.editors[idx];
@@ -262,7 +262,7 @@ impl Application {
         }
         // Unreadable (deleted, or mid-way through being replaced): keep
         // what we have. A replacement shows up as another event.
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(bytes) = crate::platform::read_file(path) else {
             return;
         };
         let editor = &mut self.editors[idx];

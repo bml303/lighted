@@ -4,8 +4,6 @@
 //! in `WindowState` is a *rendering* mirror that gets synced from this model
 //! whenever the document changes.
 
-use std::fs;
-
 use glyphon::Cursor;
 
 /// Padding around the text area, in physical pixels.
@@ -572,7 +570,7 @@ impl Editor {
         let mut disk_hash = None;
         let mut large = false;
         let (source, mut text) = match path {
-            Some(p) => match fs::read(p) {
+            Some(p) => match crate::platform::read_file(p) {
                 Ok(bytes) => {
                     disk_hash = Some(content_hash(&bytes));
                     large = bytes.len() > LARGE_FILE;
