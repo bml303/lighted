@@ -110,6 +110,15 @@ fn main() {
     // (Before any thread is started: it may change the environment.)
     platform::adopt_login_path();
     let restore_session = folder.is_none() && files.is_empty() && !new_window;
+    // A file named from where lighted was started (`src/main.rs`) is
+    // known by its whole path, as the files opened from the tree are:
+    // by the other name, renaming or deleting it there did not find its
+    // tab, whose next save made the old file again.
+    for file in &mut files {
+        if let Ok(whole) = std::path::absolute(&file.path) {
+            file.path = whole;
+        }
+    }
     // The first file is the document the window opens with; the others
     // follow once it is there.
     let first = (!files.is_empty()).then(|| files.remove(0));

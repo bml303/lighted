@@ -35,7 +35,12 @@ pub(crate) fn resolve(dir: &Path, name: &str) -> Result<(PathBuf, bool), String>
 
 /// Where `path` is after `from` moved to `to`: `to` itself, or what was
 /// inside `from` inside `to`. `None` if `path` was not affected.
+///
+/// (`path` is taken by its whole name, from the folder lighted runs in,
+/// if it is not one already: a document may be known by the other.)
 pub(crate) fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let whole = std::path::absolute(path).ok();
+    let path = whole.as_deref().unwrap_or(path);
     let rest = path.strip_prefix(from).ok()?;
     Some(if rest.as_os_str().is_empty() {
         to.to_path_buf()
@@ -195,10 +200,10 @@ impl Application {
             state.views.iter().position(|view| {
                 let editor = &self.editors[view.doc];
                 !editor.dirty
-                    && editor
-                        .source
-                        .as_deref()
-                        .is_some_and(|s| Path::new(s).starts_with(&path))
+                    && editor.source.as_deref().is_some_and(|s| {
+                        let whole = std::path::absolute(s).ok();
+                        whole.as_deref().unwrap_or(Path::new(s)).starts_with(&path)
+                    })
             })
         }) {
             self.force_close_tab_at(view);
@@ -284,10 +289,24 @@ fn stem_len(name: &str) -> usize {
     }
 }
 
+/// Are `a` and `b` two names of one file (in other capitals, where those
+/// do not tell names apart)?
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (
+        crate::platform::canonicalize(a),
+        crate::platform::canonicalize(b),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Rename `from` to `to`, with the directories on the way; not over
 /// something that is there.
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
-    if to.exists() {
+    // (Where capitals make no other name, `Readme.md` "is there" when
+    // `README.md` is: the same file, which may well be renamed so.)
+    if to.exists() && !same_file(from, to) {
         return Err(format!("{} is there already", to.display()));
     }
     if to.starts_with(from) {
@@ -302,6 +321,50 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_named_from_here_moves_with_its_file() {
+        let here = std::env::current_dir().unwrap();
+        let (from, to) = (here.join("src/main.rs"), here.join("src/start.rs"));
+        // Known by its whole name, and as it was named on the command line.
+        assert_eq!(moved(&from, &from, &to), Some(to.clone()));
+        assert_eq!(
+            moved(Path::new("src/main.rs"), &from, &to),
+            Some(to.clone())
+        );
+        assert_eq!(moved(Path::new("src/other.rs"), &from, &to), None);
+        // A folder renamed takes what is in it along.
+        let (from, to) = (here.join("src"), here.join("source"));
+        assert_eq!(
+            moved(Path::new("src/app/mod.rs"), &from, &to),
+            Some(here.join("source/app/mod.rs"))
+        );
+    }
+
+    #[test]
+    fn a_file_is_renamed_but_not_over_another() {
+        let dir = std::env::temp_dir().join(format!("lighted-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::platform::canonicalize(&dir).unwrap();
+        std::fs::write(dir.join("readme.md"), "one").unwrap();
+        std::fs::write(dir.join("other.md"), "two").unwrap();
+        assert!(rename(&dir.join("readme.md"), &dir.join("other.md")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("other.md")).unwrap(),
+            "two"
+        );
+        // To the same name in other capitals: refused where capitals do
+        // not tell names apart, for "being there already".
+        rename(&dir.join("readme.md"), &dir.join("README.md")).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"README.md".to_string()), "{names:?}");
+        assert!(!names.contains(&"readme.md".to_string()), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn names_stay_in_their_folder() {
