@@ -39,9 +39,13 @@ pub(crate) fn resolve(dir: &Path, name: &str) -> Result<(PathBuf, bool), String>
 /// (`path` is taken by its whole name, from the folder lighted runs in,
 /// if it is not one already: a document may be known by the other.)
 pub(crate) fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    // (As it is first: made whole, a path may be spelled another way,
+    // as `/p/a` is with a drive on Windows.)
     let whole = std::path::absolute(path).ok();
-    let path = whole.as_deref().unwrap_or(path);
-    let rest = path.strip_prefix(from).ok()?;
+    let rest = path
+        .strip_prefix(from)
+        .ok()
+        .or_else(|| whole.as_deref()?.strip_prefix(from).ok())?;
     Some(if rest.as_os_str().is_empty() {
         to.to_path_buf()
     } else {
@@ -202,7 +206,8 @@ impl Application {
                 !editor.dirty
                     && editor.source.as_deref().is_some_and(|s| {
                         let whole = std::path::absolute(s).ok();
-                        whole.as_deref().unwrap_or(Path::new(s)).starts_with(&path)
+                        Path::new(s).starts_with(&path)
+                            || whole.is_some_and(|whole| whole.starts_with(&path))
                     })
             })
         }) {
