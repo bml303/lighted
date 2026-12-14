@@ -213,6 +213,11 @@ pub(crate) struct Application {
     /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
     dialog_tx: std::sync::mpsc::Sender<DialogResult>,
     dialog_rx: std::sync::mpsc::Receiver<DialogResult>,
+    /// Folders chosen to open, once the other windows were asked (on a
+    /// thread) whether one has it: the folder, and whether one does (see
+    /// `open_folder_chosen`).
+    folder_tx: std::sync::mpsc::Sender<(std::path::PathBuf, bool)>,
+    folder_rx: std::sync::mpsc::Receiver<(std::path::PathBuf, bool)>,
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
@@ -290,6 +295,7 @@ impl Application {
         new_window: bool,
     ) -> Self {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
+        let (folder_tx, folder_rx) = std::sync::mpsc::channel();
         let watcher = {
             let proxy = wakeup.clone();
             watch::FileWatcher::new(move || {
@@ -367,6 +373,8 @@ impl Application {
             clipboard: None,
             dialog_tx,
             dialog_rx,
+            folder_tx,
+            folder_rx,
             dialog_open: false,
             // A run started to look at one file is no session to keep.
             keep_session: restore_session || initial_root.is_some(),
@@ -665,6 +673,7 @@ impl winit::application::ApplicationHandler for Application {
             state.window.request_redraw();
         }
         self.drain_dialogs();
+        self.drain_folders();
         self.drain_lsp();
         self.drain_watcher();
         self.drain_terminal();
