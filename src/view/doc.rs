@@ -440,6 +440,10 @@ impl WindowState {
     /// in its place (see `Panes::remove`).
     pub(crate) fn remove_view(&mut self, idx: usize) -> usize {
         self.views.remove(idx);
+        // A drag of a view's minimap or scrollbar names the view by its
+        // number, which is now another view's, or none's.
+        self.minimap_drag = None;
+        self.scrollbar_drag = None;
         let panes = self.panes.list.len();
         let next = self.panes.remove(idx);
         if self.panes.list.len() != panes {
