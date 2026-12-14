@@ -218,6 +218,12 @@ pub(crate) struct Application {
     /// `open_folder_chosen`).
     folder_tx: std::sync::mpsc::Sender<(std::path::PathBuf, bool)>,
     folder_rx: std::sync::mpsc::Receiver<(std::path::PathBuf, bool)>,
+    /// How a commit or a switch of branches went, which git does on a
+    /// thread (see `git_aside`): what to say of it, or what went wrong.
+    scm_tx: std::sync::mpsc::Sender<Result<String, String>>,
+    scm_rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    /// One of them is running.
+    scm_busy: bool,
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
@@ -296,6 +302,7 @@ impl Application {
     ) -> Self {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
         let (folder_tx, folder_rx) = std::sync::mpsc::channel();
+        let (scm_tx, scm_rx) = std::sync::mpsc::channel();
         let watcher = {
             let proxy = wakeup.clone();
             watch::FileWatcher::new(move || {
@@ -375,6 +382,9 @@ impl Application {
             dialog_rx,
             folder_tx,
             folder_rx,
+            scm_tx,
+            scm_rx,
+            scm_busy: false,
             dialog_open: false,
             // A run started to look at one file is no session to keep.
             keep_session: restore_session || initial_root.is_some(),
@@ -680,6 +690,7 @@ impl winit::application::ApplicationHandler for Application {
         }
         self.drain_dialogs();
         self.drain_folders();
+        self.drain_scm();
         self.drain_lsp();
         self.drain_watcher();
         self.drain_terminal();

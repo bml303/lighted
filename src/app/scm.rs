@@ -208,27 +208,70 @@ impl Application {
         let Some(repo) = self.repo_or_say() else {
             return;
         };
-        let nothing_staged = git::changes(&repo).iter().all(|c| c.staged.is_none());
-        let staged = if nothing_staged {
-            git::stage_all(&repo)
-        } else {
-            Ok(())
-        };
-        let outcome = staged.and_then(|()| git::commit(&repo, &message));
-        if !self.git_done(outcome) {
-            return;
-        }
         let unsaved = self
             .editors
             .iter()
             .filter(|editor| editor.dirty && editor.source.is_some())
             .count();
-        let summary = message.lines().next().unwrap_or_default();
-        self.notify(match unsaved {
-            0 => format!("Committed: {summary}"),
-            1 => format!("Committed: {summary} (1 unsaved file was committed as saved last)"),
-            n => format!("Committed: {summary} ({n} unsaved files were committed as saved last)"),
+        self.git_aside("Committing…", move || {
+            let nothing_staged = git::changes(&repo).iter().all(|c| c.staged.is_none());
+            if nothing_staged {
+                git::stage_all(&repo)?;
+            }
+            git::commit(&repo, &message)?;
+            Ok(committed(&message, unsaved))
         });
+    }
+
+    /// Run `work`, which has git do something that may take its time, on
+    /// a thread; `drain_scm` shows how it went. A commit runs the
+    /// repository's hooks (a formatter, the tests) and may ask for a
+    /// key's passphrase; switching branches writes the files that
+    /// differ. On the event loop, the window did not answer for as long.
+    /// One at a time: a second one is not started while the first runs.
+    fn git_aside(
+        &mut self,
+        doing: &str,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        if self.scm_busy {
+            self.notify("git is still at work".to_string());
+            return;
+        }
+        let (tx, wake) = (self.scm_tx.clone(), self.lsp_wakeup.clone());
+        let started = std::thread::Builder::new()
+            .name("git".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+                if let Some(wake) = wake {
+                    let _ = wake.send_event(());
+                }
+            });
+        match started {
+            Ok(_) => {
+                self.scm_busy = true;
+                self.notify(doing.to_string());
+            }
+            Err(err) => self.notify(format!("git could not be run: {err}")),
+        }
+    }
+
+    /// What git did on its thread (see `git_aside`; woken by
+    /// `user_event`): the repository is shown as it is now, with what
+    /// was done, or what went wrong.
+    pub(crate) fn drain_scm(&mut self) {
+        while let Ok(outcome) = self.scm_rx.try_recv() {
+            self.scm_busy = false;
+            match outcome {
+                Ok(done) => {
+                    self.git_done(Ok(()));
+                    self.notify(done);
+                }
+                Err(why) => {
+                    self.git_done(Err(why));
+                }
+            }
+        }
     }
 
     /// List the branches, to switch to one or create one.
@@ -254,14 +297,25 @@ impl Application {
         if git::branch(&repo).as_deref() == Some(name.as_str()) {
             return;
         }
-        let outcome = git::switch(&repo, &name, create);
-        if self.git_done(outcome) {
+        self.git_aside("Switching…", move || {
+            git::switch(&repo, &name, create)?;
             let what = if create {
                 "Created and switched to"
             } else {
                 "Switched to"
             };
-            self.notify(format!("{what} {name}"));
-        }
+            Ok(format!("{what} {name}"))
+        });
+    }
+}
+
+/// What to say of a commit with `message`, made while `unsaved` files
+/// had changes not saved (and so not in it).
+fn committed(message: &str, unsaved: usize) -> String {
+    let summary = message.lines().next().unwrap_or_default();
+    match unsaved {
+        0 => format!("Committed: {summary}"),
+        1 => format!("Committed: {summary} (1 unsaved file was committed as saved last)"),
+        n => format!("Committed: {summary} ({n} unsaved files were committed as saved last)"),
     }
 }

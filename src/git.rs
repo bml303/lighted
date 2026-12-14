@@ -13,12 +13,25 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// `git -C <dir>`, to be given its arguments. It has nobody to ask: no
+/// input, and no terminal to ask for a name or a password on (git would
+/// open the one lighted was started from, and wait there for an answer
+/// to a question nobody sees). What asks in a window of its own, as a
+/// key's passphrase does, still can.
+fn command(dir: &Path) -> std::process::Command {
+    let mut command = crate::platform::command("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
 /// Run `git -C <dir> <args...>` and return stdout, or `None` if git is
 /// missing, the command failed, or the output isn't valid UTF-8.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::platform::command("git")
-        .arg("-C")
-        .arg(dir)
+    let out = command(dir)
         .args(args)
         // These are questions asked in the background: they must not
         // take the index lock from a git the user is running (nor write
@@ -214,11 +227,8 @@ fn parse_hunks(diff: &str) -> Vec<usize> {
 /// Run `git -C <dir> <args...>` for its effect. `Err` is what git said
 /// went wrong (the first line of it).
 fn run(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = crate::platform::command("git")
-        .arg("-C")
-        .arg(dir)
+    let out = command(dir)
         .args(args)
-        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|err| format!("git could not be run: {err}"))?;
     if out.status.success() {
@@ -630,6 +640,26 @@ pub(crate) mod tests {
             assert!(git(&dir, args).is_some(), "git {args:?}");
         }
         dir
+    }
+
+    #[test]
+    fn git_has_nobody_to_ask() {
+        let dir = scratch_repo("asks");
+        // (An alias starting with `!` is run by git's shell, on every
+        // system: it says what the programs git starts are given.)
+        let said = git(
+            &dir,
+            &["-c", "alias.said=!echo $GIT_TERMINAL_PROMPT", "said"],
+        );
+        assert_eq!(said.as_deref().map(str::trim), Some("0"));
+        // Reading the input ends at once, with nothing: it waited for
+        // whatever lighted's own input was.
+        assert_eq!(
+            git(&dir, &["-c", "alias.read=!cat", "read"]).as_deref(),
+            Some("")
+        );
+        assert_eq!(run(&dir, &["-c", "alias.read=!cat", "read"]), Ok(()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
