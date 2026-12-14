@@ -5,6 +5,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind, PendingAction};
+use crate::command::Mods;
 use crate::editor::Editor;
 
 impl Application {
@@ -75,21 +76,25 @@ impl Application {
             return false;
         };
         let letter = match &key_event.logical_key {
-            winit::keyboard::Key::Character(c) => c.to_ascii_lowercase().chars().next(),
+            winit::keyboard::Key::Character(c) => c.chars().next(),
             _ => None,
         };
         let escape = matches!(key_event.physical_key, PhysicalKey::Code(KeyCode::Escape));
-        match letter {
-            Some('s') | Some('y') => {
+        let mods = self
+            .window_state
+            .as_ref()
+            .map_or(Mods::default(), |s| Mods::from_state(s.modifiers));
+        match prompt_answer(letter, escape, mods, key_event.repeat) {
+            Some(Answer::Save) => {
                 self.end_prompt();
                 self.save_then(action);
             }
-            Some('d') | Some('n') => {
+            Some(Answer::Discard) => {
                 self.end_prompt();
                 self.perform(action);
             }
-            _ if escape => self.end_prompt(),
-            _ => {} // anything else: keep asking
+            Some(Answer::Cancel) => self.end_prompt(),
+            None => {} // anything else: keep asking
         }
         true
     }
@@ -207,5 +212,91 @@ impl Application {
         {
             self.force_close_tab_at(view);
         }
+    }
+}
+
+/// An answer to the unsaved-changes prompt.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Answer {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// What a key press answers the unsaved-changes prompt: S or Y saves, D or
+/// N discards, Escape takes the question back. Only a key pressed for it
+/// counts: not a shortcut (Ctrl+D after a mistaken Ctrl+W discarded the
+/// changes), and not a key still held from before the question.
+fn prompt_answer(letter: Option<char>, escape: bool, mods: Mods, repeat: bool) -> Option<Answer> {
+    if escape {
+        return Some(Answer::Cancel);
+    }
+    if mods.ctrl || mods.alt || mods.cmd || repeat {
+        return None;
+    }
+    match letter?.to_ascii_lowercase() {
+        's' | 'y' => Some(Answer::Save),
+        'd' | 'n' => Some(Answer::Discard),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_key_pressed_for_it_answers_the_prompt() {
+        let plain = Mods::default();
+        let shift = Mods {
+            shift: true,
+            ..plain
+        };
+        assert_eq!(
+            prompt_answer(Some('s'), false, plain, false),
+            Some(Answer::Save)
+        );
+        assert_eq!(
+            prompt_answer(Some('Y'), false, shift, false),
+            Some(Answer::Save)
+        );
+        assert_eq!(
+            prompt_answer(Some('d'), false, plain, false),
+            Some(Answer::Discard)
+        );
+        assert_eq!(
+            prompt_answer(Some('n'), false, plain, false),
+            Some(Answer::Discard)
+        );
+        assert_eq!(prompt_answer(Some('x'), false, plain, false), None);
+        assert_eq!(prompt_answer(None, false, plain, false), None);
+
+        // A shortcut is no answer: Ctrl+D, Ctrl+N, Cmd+S, Alt+D.
+        for held in [
+            Mods {
+                ctrl: true,
+                ..plain
+            },
+            Mods { cmd: true, ..plain },
+            Mods { alt: true, ..plain },
+            Mods {
+                ctrl: true,
+                shift: true,
+                ..plain
+            },
+        ] {
+            for letter in ['s', 'y', 'd', 'n'] {
+                assert_eq!(prompt_answer(Some(letter), false, held, false), None);
+            }
+        }
+        // Nor is a key held down since before the question.
+        assert_eq!(prompt_answer(Some('d'), false, plain, true), None);
+
+        // Escape takes the question back, however it is pressed.
+        assert_eq!(
+            prompt_answer(None, true, plain, false),
+            Some(Answer::Cancel)
+        );
+        assert_eq!(prompt_answer(None, true, plain, true), Some(Answer::Cancel));
     }
 }
