@@ -570,6 +570,19 @@ impl Editor {
         let mut disk_hash = None;
         let mut large = false;
         let (source, mut text) = match path {
+            // A name that is not Unicode text (Linux allows any bytes):
+            // lighted keeps names as text, and this one would be kept as
+            // another. Saved, the file went under that other name, a new
+            // file, and the save said all was well. It is not opened.
+            Some(p) if p.to_str().is_none() => {
+                unreadable = true;
+                let said = format!(
+                    "Could not open {}: its name is not Unicode text, which lighted keeps names as. \
+                     Rename the file to open it.\n",
+                    p.display()
+                );
+                (None, said)
+            }
             Some(p) => match crate::platform::read_file(p) {
                 Ok(bytes) => {
                     disk_hash = Some(content_hash(&bytes));
@@ -3156,6 +3169,34 @@ mod tests {
         e.paste("a\nb");
         assert!(!e.reload("a\nb\n"));
         assert!(!e.dirty);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_is_not_text_is_not_opened_under_another() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("lighted-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // "café" as Latin-1 has it: no Unicode text.
+        let path = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+        // (Not every file system takes such a name: macOS's does not.)
+        if std::fs::write(&path, "one\n").is_ok() {
+            let e = Editor::load(Some(&path));
+            // It belongs to no file, so that no save can go elsewhere,
+            // and says why; the file is as it was.
+            assert_eq!(e.source, None);
+            assert!(e.read_only);
+            assert!(e.text().contains("its name is not Unicode text"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        }
+        // The same without the file: the name alone decides.
+        let e = Editor::load(Some(std::path::Path::new(std::ffi::OsStr::from_bytes(
+            b"/nowhere/caf\xe9.txt",
+        ))));
+        assert_eq!(e.source, None);
+        assert!(e.read_only);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

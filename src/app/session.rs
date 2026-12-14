@@ -76,8 +76,11 @@ impl Session {
                 let tabs: Vec<Value> = tabs
                     .iter()
                     .map(|tab| {
+                        // (A name that is not Unicode text cannot be
+                        // written here: it was a panic. Lossily, then;
+                        // such a file is not opened anyway.)
                         let mut value = json!({
-                            "path": tab.path, "line": tab.line,
+                            "path": tab.path.to_string_lossy(), "line": tab.line,
                             "index": tab.index, "scroll": tab.scroll,
                         });
                         if let Some(text) = &tab.text {
@@ -89,8 +92,10 @@ impl Session {
                 json!({ "tabs": tabs, "current": current })
             })
             .collect();
+        // (Nor such a folder: it is not come back to.)
+        let folder = self.folder.as_deref().and_then(Path::to_str);
         let session = json!({
-            "folder": self.folder, "sidebar": self.sidebar,
+            "folder": folder, "sidebar": self.sidebar,
             "panes": panes, "focused": self.focused,
             "window": self.window.map(|(width, height)| json!([width, height])),
             "maximized": self.maximized,
@@ -621,6 +626,20 @@ mod tests {
             Session::parse(&Session::default().to_json()),
             Session::default()
         );
+
+        // A folder whose name is not Unicode text (Linux allows any
+        // bytes) cannot be written: it is left out. (It was a panic.)
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = Session {
+                folder: Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"/p/caf\xe9"))),
+                ..Session::parse(&session.to_json())
+            };
+            let read = Session::parse(&odd.to_json());
+            assert_eq!(read.folder, None);
+            assert_eq!(read.panes, session.panes);
+        }
     }
 
     #[test]
