@@ -11,7 +11,7 @@
 use std::io::Read;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, sync_channel};
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -34,6 +34,8 @@ pub(crate) struct Terminal {
     started_in: PathBuf,
     /// The shell has exited.
     pub(crate) exited: bool,
+    /// More output is waiting than the last `drain` took.
+    pub(crate) behind: bool,
     /// The start of an escape sequence the output so far ended in the
     /// middle of (see `questions`).
     unfinished: Vec<u8>,
@@ -390,6 +392,37 @@ fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
     (at_least_one(rows), at_least_one(cols))
 }
 
+/// How many pieces of output (of up to 8 KB) wait for the event loop
+/// before the thread that reads them waits itself.
+const OUTPUT_QUEUE: usize = 64;
+
+/// How much output, in bytes, is taken in at a time.
+const OUTPUT_PASS: usize = 1 << 20;
+
+/// Give `each` the output waiting in `output`, until there is no more or
+/// `most` bytes are passed. True if it stopped for that: there may be
+/// more, to be taken after the window had its turn.
+///
+/// A program that writes without end (`yes`, a log that scrolls by) fills
+/// the queue as fast as it is emptied: taken until empty, the event loop
+/// never came back to draw or to see a key, Ctrl+C among them. And a
+/// queue without a size grew by all the loop was behind.
+fn take_output(
+    output: &Receiver<Option<Vec<u8>>>,
+    most: usize,
+    mut each: impl FnMut(Option<Vec<u8>>),
+) -> bool {
+    let mut taken = 0;
+    while taken < most {
+        let Ok(message) = output.try_recv() else {
+            return false;
+        };
+        taken += message.as_ref().map_or(0, Vec::len);
+        each(message);
+    }
+    true
+}
+
 fn pty_size(rows: u16, cols: u16) -> PtySize {
     PtySize {
         rows: rows.max(1),
@@ -435,7 +468,9 @@ impl Terminal {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let writer = crate::writer::start(writer);
 
-        let (tx, output) = channel();
+        // (A queue of a size: the thread that reads waits when it is
+        // full, and so does the program writing. See `take_output`.)
+        let (tx, output) = sync_channel(OUTPUT_QUEUE);
         // On Windows reading does not end when the shell exits (only when
         // the pseudo-console is closed): the process is waited for instead.
         #[cfg(windows)]
@@ -475,6 +510,7 @@ impl Terminal {
             output,
             started_in: cwd.to_path_buf(),
             exited: false,
+            behind: false,
             unfinished: Vec::new(),
             shell: dialect,
             typed: false,
@@ -487,9 +523,10 @@ impl Terminal {
     /// Take in the output that has arrived. Returns whether there was any
     /// (the screen may look different now).
     pub(crate) fn drain(&mut self) -> bool {
-        let mut any = false;
-        while let Ok(message) = self.output.try_recv() {
-            any = true;
+        let mut taken = Vec::new();
+        self.behind = take_output(&self.output, OUTPUT_PASS, |message| taken.push(message));
+        let any = !taken.is_empty();
+        for message in taken {
             match message {
                 Some(bytes) => {
                     self.parser.process(&bytes);
@@ -950,6 +987,27 @@ mod tests {
         );
         // Not on Linux or Windows.
         assert_eq!(encoding_to_say(false, env(&[])), None);
+    }
+
+    #[test]
+    fn output_is_taken_a_megabyte_at_a_time() {
+        let (tx, output) = sync_channel(8);
+        for _ in 0..5 {
+            tx.send(Some(vec![b'y'; 400])).unwrap();
+        }
+        // No more than asked for, give or take a piece, and it says so.
+        let mut taken = 0;
+        assert!(take_output(&output, 1000, |message| taken += message.unwrap().len()));
+        assert_eq!(taken, 1200);
+        // The rest, and that this is all.
+        assert!(!take_output(&output, 1000, |message| taken += message.unwrap().len()));
+        assert_eq!(taken, 2000);
+        assert!(!take_output(&output, 1000, |_| panic!("nothing waits")));
+        // The shell's end is passed on.
+        tx.send(None).unwrap();
+        let mut ended = false;
+        assert!(!take_output(&output, 1000, |message| ended = message.is_none()));
+        assert!(ended);
     }
 
     #[test]

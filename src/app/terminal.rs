@@ -300,8 +300,15 @@ impl Application {
     /// closes; with none left, so does the panel.
     pub(crate) fn drain_terminal(&mut self) {
         let mut any = false;
+        let mut behind = false;
         for terminal in &mut self.terminals {
             any |= terminal.drain();
+            behind |= terminal.behind;
+        }
+        // More waits than was taken: after the window had its turn (a
+        // frame, the keys pressed), the loop is to come back for it.
+        if behind && let Some(wake) = &self.lsp_wakeup {
+            let _ = wake.send_event(());
         }
         if !any {
             return;
