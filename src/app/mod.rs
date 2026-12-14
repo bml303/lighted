@@ -229,6 +229,10 @@ pub(crate) struct Application {
     scm_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     /// One of them is running.
     scm_busy: bool,
+    /// The project's files, listed or read on a thread for the palette
+    /// (see `load_project`).
+    project_tx: std::sync::mpsc::Sender<crate::project::Loaded>,
+    project_rx: std::sync::mpsc::Receiver<crate::project::Loaded>,
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
@@ -308,6 +312,7 @@ impl Application {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
         let (folder_tx, folder_rx) = std::sync::mpsc::channel();
         let (scm_tx, scm_rx) = std::sync::mpsc::channel();
+        let (project_tx, project_rx) = std::sync::mpsc::channel();
         let (lsp_started_tx, lsp_started_rx) = std::sync::mpsc::channel();
         let watcher = {
             let proxy = wakeup.clone();
@@ -394,6 +399,8 @@ impl Application {
             scm_tx,
             scm_rx,
             scm_busy: false,
+            project_tx,
+            project_rx,
             dialog_open: false,
             // A run started to look at one file is no session to keep.
             keep_session: restore_session || initial_root.is_some(),
@@ -704,6 +711,7 @@ impl winit::application::ApplicationHandler for Application {
         self.drain_dialogs();
         self.drain_folders();
         self.drain_scm();
+        self.drain_project();
         self.drain_lsp_started();
         self.drain_lsp();
         self.drain_watcher();

@@ -112,6 +112,19 @@ pub(crate) struct SearchFile {
     pub(crate) text: String,
 }
 
+/// What a thread got ready for the palette, of the project at `root`:
+/// its files listed for Go to File, or read for Find in Files.
+pub(crate) enum Loaded {
+    Files {
+        root: std::path::PathBuf,
+        files: Vec<String>,
+    },
+    Texts {
+        root: std::path::PathBuf,
+        files: Vec<SearchFile>,
+    },
+}
+
 /// A line that matches a search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hit {

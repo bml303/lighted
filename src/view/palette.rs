@@ -25,22 +25,67 @@ const PALETTE_ROWS: usize = 12;
 /// Space between the box's edge and its rows.
 const PALETTE_PAD: f32 = 4.0;
 
+impl PaletteMode {
+    /// Take what a thread got ready (`loaded`), if this is what was
+    /// waiting for it: the files of the same project, for the same list.
+    /// True if it was. (The palette may have been closed meanwhile, or
+    /// opened on something else.)
+    pub(crate) fn take(&mut self, loaded: crate::project::Loaded) -> bool {
+        use crate::project::Loaded;
+        match (self, loaded) {
+            (
+                PaletteMode::Files {
+                    root,
+                    files,
+                    loading: loading @ true,
+                },
+                Loaded::Files {
+                    root: of,
+                    files: listed,
+                },
+            ) if *root == of => {
+                (*files, *loading) = (listed, false);
+                true
+            }
+            (
+                PaletteMode::Search {
+                    root,
+                    files,
+                    loading: loading @ true,
+                    ..
+                },
+                Loaded::Texts {
+                    root: of,
+                    files: read,
+                },
+            ) if *root == of => {
+                (*files, *loading) = (read, false);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// What the palette lists.
 pub(crate) enum PaletteMode {
     /// Every command (rows from `WindowState::palette_labels`).
     Commands,
     /// The files of the project at `root`, as paths relative to it.
+    /// `loading`: they are being listed, on a thread.
     Files {
         root: std::path::PathBuf,
         files: Vec<String>,
+        loading: bool,
     },
     /// The lines of the project at `root` that contain the query. `files`
     /// is the text being searched, `hits` the lines found for the current
-    /// query.
+    /// query. `loading`: the files are being read, on a thread.
     Search {
         root: std::path::PathBuf,
         files: Vec<SearchFile>,
         hits: Vec<Hit>,
+        loading: bool,
     },
     /// The places a symbol is used (see `app::symbols`); the query
     /// narrows them down.
@@ -518,8 +563,12 @@ impl WindowState {
         let index = *palette.matches.get(palette.selected)?;
         Some(match &palette.mode {
             PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
-            PaletteMode::Files { root, files } => PaletteChoice::File(root.join(files.get(index)?)),
-            PaletteMode::Search { root, files, hits } => {
+            PaletteMode::Files { root, files, .. } => {
+                PaletteChoice::File(root.join(files.get(index)?))
+            }
+            PaletteMode::Search {
+                root, files, hits, ..
+            } => {
                 let hit = hits.get(index)?;
                 PaletteChoice::Location {
                     path: root.join(&files.get(hit.file)?.path),
@@ -654,6 +703,8 @@ impl WindowState {
         if palette.matches.is_empty() {
             text.push_str(match &palette.mode {
                 PaletteMode::Commands => "\n  no matching commands",
+                PaletteMode::Files { loading: true, .. } => "\n  listing the project's files…",
+                PaletteMode::Search { loading: true, .. } => "\n  reading the project's files…",
                 PaletteMode::Files { .. } if empty_query => "\n  no files in this project",
                 PaletteMode::Files { .. } => "\n  no matching files",
                 PaletteMode::Search { .. } if empty_query => "\n  type to search the project",
@@ -1023,6 +1074,62 @@ mod tests {
         // Spaces within a line stay as typed.
         assert_eq!(wrap("> a  b▏", 20), ["> a  b▏"]);
         assert_eq!(wrap("", 5), [""]);
+    }
+
+    #[test]
+    fn the_palette_takes_the_files_it_is_waiting_for() {
+        use crate::project::Loaded;
+        let root = |name: &str| std::path::PathBuf::from(name);
+        let listed = |of: &str| Loaded::Files {
+            root: root(of),
+            files: vec!["a.rs".to_string()],
+        };
+        let read = |of: &str| Loaded::Texts {
+            root: root(of),
+            files: vec![SearchFile {
+                path: "a.rs".to_string(),
+                text: "fn a() {}".to_string(),
+            }],
+        };
+        let waiting = || PaletteMode::Files {
+            root: root("/p"),
+            files: Vec::new(),
+            loading: true,
+        };
+
+        // Go to File, opened before its files were listed, takes them.
+        let mut mode = waiting();
+        assert!(mode.take(listed("/p")));
+        let PaletteMode::Files { files, loading, .. } = &mode else {
+            panic!("another mode");
+        };
+        assert_eq!(
+            (files.as_slice(), *loading),
+            (&["a.rs".to_string()][..], false)
+        );
+        // Not a second time (it was opened twice, quickly).
+        assert!(!mode.take(listed("/p")));
+
+        // Nor those of another folder, or the texts of a search.
+        let mut mode = waiting();
+        assert!(!mode.take(listed("/other")));
+        assert!(!mode.take(read("/p")));
+        // And a palette opened on something else meanwhile takes nothing.
+        assert!(!PaletteMode::Commands.take(listed("/p")));
+
+        // Find in Files takes the texts read.
+        let mut mode = PaletteMode::Search {
+            root: root("/p"),
+            files: Vec::new(),
+            hits: Vec::new(),
+            loading: true,
+        };
+        assert!(!mode.take(listed("/p")));
+        assert!(mode.take(read("/p")));
+        let PaletteMode::Search { files, loading, .. } = &mode else {
+            panic!("another mode");
+        };
+        assert_eq!((files.len(), *loading), (1, false));
     }
 
     #[test]
