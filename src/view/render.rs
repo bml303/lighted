@@ -29,6 +29,24 @@ fn zoom_area(area: &mut TextArea, scale: f32) {
 /// How many shaped words are kept at most, about: some tens of MB.
 const SHAPED_WORDS_KEPT: usize = 100_000;
 
+/// Prepare text with `prepare`. If the glyph atlas is full, `trim` it
+/// and prepare once more: trimming lets the glyphs go that nothing has
+/// used since it was last trimmed, as room is needed. (Without that the
+/// atlas only grew, to its largest size, and a glyph more was a panic.)
+fn prepare_making_room<S>(
+    state: &mut S,
+    mut prepare: impl FnMut(&mut S) -> Result<(), glyphon::PrepareError>,
+    mut trim: impl FnMut(&mut S),
+) -> Result<(), glyphon::PrepareError> {
+    match prepare(state) {
+        Err(glyphon::PrepareError::AtlasFull) => {
+            trim(state);
+            prepare(state)
+        }
+        prepared => prepared,
+    }
+}
+
 impl WindowState {
     /// Grow the vertex buffer if this frame needs more capacity.
     pub(crate) fn ensure_vertex_capacity(&mut self, vertex_count: usize) {
@@ -398,17 +416,28 @@ impl WindowState {
         }
 
         // Shape + rasterize any dirty glyphs into the atlas.
-        self.text_renderer
-            .prepare(
-                &self.device,
-                &self.queue,
+        let prepared = {
+            let (device, queue, viewport) = (&self.device, &self.queue, &self.viewport);
+            let mut parts = (
+                &mut self.text_renderer,
                 &mut self.font_system,
                 &mut self.atlas,
-                &self.viewport,
-                areas,
                 &mut self.swash_cache,
+            );
+            prepare_making_room(
+                &mut parts,
+                |(renderer, fonts, atlas, cache)| {
+                    let areas = areas.iter().cloned();
+                    renderer.prepare(device, queue, fonts, atlas, viewport, areas, cache)
+                },
+                |(_, _, atlas, _)| atlas.trim(),
             )
-            .expect("failed to prepare text");
+        };
+        if prepared.is_err() {
+            // (More glyphs in one frame than the atlas holds: the text
+            // stays as the last frame had it.)
+            eprintln!("lighted: the glyph atlas is full");
+        }
 
         // --- geometry: cursor + selection, in screen space -------------------
         let cursor_pos = self.views[self.active]
@@ -1068,18 +1097,32 @@ impl WindowState {
                 custom_glyphs: &[],
             }];
             zoom_area(&mut overlay_areas[0], self.scale());
-            self.overlay_renderer
-                .prepare(
-                    &self.device,
-                    &self.queue,
-                    &mut self.font_system,
-                    &mut self.atlas,
-                    &self.viewport,
-                    overlay_areas,
-                    &mut self.swash_cache,
-                )
-                .expect("failed to prepare overlay text");
-            true
+            let (device, queue, viewport) = (&self.device, &self.queue, &self.viewport);
+            let mut parts = (
+                &mut self.overlay_renderer,
+                &mut self.font_system,
+                &mut self.atlas,
+                &mut self.swash_cache,
+            );
+            let mut trimmed = false;
+            let prepared = prepare_making_room(
+                &mut parts,
+                |(renderer, fonts, atlas, cache)| {
+                    let areas = overlay_areas.iter().cloned();
+                    renderer.prepare(device, queue, fonts, atlas, viewport, areas, cache)
+                },
+                |(_, _, atlas, _)| {
+                    atlas.trim();
+                    trimmed = true;
+                },
+            );
+            // (Room was made after the document's text was prepared: its
+            // glyphs are the last to go, but the next frame prepares them
+            // again, as in use.)
+            if trimmed {
+                self.window.request_redraw();
+            }
+            prepared.is_ok()
         } else {
             false
         };
@@ -1156,8 +1199,10 @@ impl WindowState {
         // counter, making this frame's glyphs eviction candidates while the
         // submitted commands may still be in flight on the GPU; a later frame
         // needing atlas space would then overwrite rects those draws sample
-        // (solid black boxes over text). Atlas growth is bounded by the
-        // glyph/color variants we actually use, so not trimming is safe here.
+        // (solid black boxes over text). So the atlas only grows, by the
+        // glyphs of every zoom step, display scale and font size used, and
+        // of CJK text many: it is trimmed when it is full, and only then
+        // (see `prepare_making_room`), rather than that being a panic.
     }
 
     /// Selection highlight rectangles of view `idx` in screen space, for a
@@ -1368,5 +1413,38 @@ impl WindowState {
             self.status_buffer
                 .shape_until_scroll(&mut self.font_system, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glyphon::PrepareError::AtlasFull;
+
+    #[test]
+    fn a_full_atlas_is_trimmed_and_the_text_prepared_again() {
+        // (The state: how often it was prepared, and trimmed.)
+        let prepare_with = |room_after_trims: usize| {
+            let mut counts = (0, 0);
+            let prepared = prepare_making_room(
+                &mut counts,
+                |(prepared, trimmed)| {
+                    *prepared += 1;
+                    if *trimmed >= room_after_trims {
+                        Ok(())
+                    } else {
+                        Err(AtlasFull)
+                    }
+                },
+                |(_, trimmed)| *trimmed += 1,
+            );
+            (prepared, counts)
+        };
+        // Room: prepared once, nothing trimmed.
+        assert_eq!(prepare_with(0), (Ok(()), (1, 0)));
+        // Full (it was a panic): trimmed, and prepared again.
+        assert_eq!(prepare_with(1), (Ok(()), (2, 1)));
+        // Full even so: an error to go on from, after one more try.
+        assert_eq!(prepare_with(2), (Err(AtlasFull), (2, 1)));
     }
 }
