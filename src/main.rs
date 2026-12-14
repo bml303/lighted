@@ -63,6 +63,7 @@ mod stress;
 mod terminal;
 mod theme;
 mod view;
+mod writer;
 
 use app::Application;
 use editor::Editor;

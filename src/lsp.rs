@@ -19,7 +19,7 @@
 //!   but our messages are tiny, so this never matters in practice).
 //! - `Drop` kills the server, so closing lighted never leaves a zombie.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -48,7 +48,10 @@ pub struct Diagnostic {
 /// A spawned language server, speaking JSON-RPC over its stdio pipes.
 pub struct LspClient {
     child: Child,
-    writer: std::process::ChildStdin,
+    /// What goes to the server, for the thread that writes it (see
+    /// `crate::writer`): a server that does not read must not hold up
+    /// the window.
+    writer: Sender<Vec<u8>>,
     /// Incoming messages from the reader thread. `Err`/disconnected means
     /// the server exited (EOF on stdout closes the sender).
     rx: Receiver<Value>,
@@ -110,7 +113,7 @@ impl LspClient {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let writer = child.stdin.take()?;
+        let writer = crate::writer::start(child.stdin.take()?);
         let stdout = child.stdout.take()?;
 
         // Reader thread: framing loop -> channel -> wake the UI.
@@ -118,7 +121,14 @@ impl LspClient {
         let tx_thread = tx.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
-            while let Some(msg) = read_message(&mut reader) {
+            loop {
+                let msg = match read_message(&mut reader) {
+                    Incoming::Message(msg) => msg,
+                    // (One message that cannot be read is not the end of
+                    // the server: the next one may be.)
+                    Incoming::Unreadable => continue,
+                    Incoming::End => break,
+                };
                 trace("<-", &msg);
                 if tx_thread.send(msg).is_err() {
                     break; // UI went away
@@ -605,10 +615,12 @@ impl LspClient {
     fn send(&mut self, msg: &Value) -> Result<(), String> {
         trace("->", msg);
         let body = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
-        write!(self.writer, "Content-Length: {}\r\n\r\n", body.len())
-            .and_then(|_| self.writer.write_all(&body))
-            .and_then(|_| self.writer.flush())
-            .map_err(|e| e.to_string())
+        let mut framed = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+        framed.extend_from_slice(&body);
+        // (Written by a thread: see `crate::writer`.)
+        self.writer
+            .send(framed)
+            .map_err(|_| "the server no longer reads".to_string())
     }
 }
 
@@ -1123,16 +1135,37 @@ impl Drop for LspClient {
     }
 }
 
+/// What reading the server's output gave.
+#[derive(Debug, PartialEq)]
+enum Incoming {
+    Message(Value),
+    /// Something that is no message: passed over.
+    Unreadable,
+    /// The output has ended (the server exited), or lost its footing.
+    End,
+}
+
+/// The longest message taken from a server. (One that says it sends more
+/// has lost count: the bytes would be set aside before they are read.)
+const MAX_MESSAGE: usize = 256 << 20;
+
 /// Read one framed JSON-RPC message from the server's stdout.
-/// Returns `None` at EOF (server exited) or on malformed input.
-fn read_message(reader: &mut BufReader<impl Read>) -> Option<Value> {
+///
+/// A body that is not JSON is passed over, and the reading goes on with
+/// the next message. It used to end there, without a word: one message a
+/// server cut in the middle of a character pair (which JavaScript's
+/// strings allow, and JSON's reader refuses) was the last one read, and
+/// the server, its output no longer taken, stopped reading in turn.
+fn read_message(reader: &mut BufReader<impl Read>) -> Incoming {
     // Headers: read lines until the empty separator line.
     let mut length = None;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).ok()? == 0 {
-            return None; // EOF
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return Incoming::End,
+            Ok(_) => {}
         }
+        let line = String::from_utf8_lossy(&line);
         let trimmed = line.trim();
         if trimmed.is_empty() {
             break;
@@ -1144,9 +1177,21 @@ fn read_message(reader: &mut BufReader<impl Read>) -> Option<Value> {
             length = value.trim().parse::<usize>().ok();
         }
     }
-    let mut buf = vec![0u8; length?];
-    reader.read_exact(&mut buf).ok()?;
-    serde_json::from_slice(&buf).ok()
+    let Some(length) = length else {
+        // (An empty line with no header before it: the next line may be one.)
+        return Incoming::Unreadable;
+    };
+    if length > MAX_MESSAGE {
+        return Incoming::End;
+    }
+    let mut buf = vec![0u8; length];
+    if reader.read_exact(&mut buf).is_err() {
+        return Incoming::End;
+    }
+    match serde_json::from_slice(&buf) {
+        Ok(message) => Incoming::Message(message),
+        Err(_) => Incoming::Unreadable,
+    }
 }
 
 /// Parse a `publishDiagnostics` notification's params into `Diagnostic`s.
@@ -1989,7 +2034,9 @@ mod tests {
         let body = r#"{"jsonrpc":"2.0","id":1}"#;
         let raw = format!("Content-Length: {}\r\n\r\n{body}", body.len());
         let mut reader = BufReader::new(Cursor::new(raw.as_bytes()));
-        let msg = read_message(&mut reader).expect("message");
+        let Incoming::Message(msg) = read_message(&mut reader) else {
+            panic!("no message");
+        };
         assert_eq!(msg["id"], 1);
     }
 
@@ -2006,9 +2053,57 @@ mod tests {
             m2
         );
         let mut reader = BufReader::new(Cursor::new(raw.into_bytes()));
-        assert_eq!(read_message(&mut reader).unwrap()["a"], 1);
-        assert_eq!(read_message(&mut reader).unwrap()["b"], 22);
-        assert!(read_message(&mut reader).is_none()); // EOF
+        assert_eq!(
+            read_message(&mut reader),
+            Incoming::Message(json!({"a": 1}))
+        );
+        assert_eq!(
+            read_message(&mut reader),
+            Incoming::Message(json!({"b": 22}))
+        );
+        assert_eq!(read_message(&mut reader), Incoming::End); // EOF
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_read_is_passed_over() {
+        let framed = |body: &str| format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        // Half of a character pair, as a server cutting a string in the
+        // middle of an emoji sends it: no JSON. It ended the reading, and
+        // with it everything the server said afterwards.
+        let cut = r#"{"label":"\ud83d"}"#;
+        let raw = format!(
+            "{}{}\r\n{}",
+            framed(cut),
+            framed("not json"),
+            framed(r#"{"a":1}"#)
+        );
+        let mut reader = BufReader::new(Cursor::new(raw.into_bytes()));
+        assert_eq!(read_message(&mut reader), Incoming::Unreadable);
+        assert_eq!(read_message(&mut reader), Incoming::Unreadable);
+        // (And the stray empty line.)
+        assert_eq!(read_message(&mut reader), Incoming::Unreadable);
+        assert_eq!(
+            read_message(&mut reader),
+            Incoming::Message(json!({"a": 1}))
+        );
+        assert_eq!(read_message(&mut reader), Incoming::End);
+
+        // A header that is not text does not end it either.
+        let mut raw = b"X-Note: \xff\xfe\r\n".to_vec();
+        raw.extend_from_slice(framed(r#"{"b":2}"#).as_bytes());
+        let mut reader = BufReader::new(Cursor::new(raw));
+        assert_eq!(
+            read_message(&mut reader),
+            Incoming::Message(json!({"b": 2}))
+        );
+
+        // A length no message has, or more than there is: the end, with
+        // nothing set aside for it.
+        let raw = format!("Content-Length: {}\r\n\r\n{{}}", usize::MAX);
+        let mut reader = BufReader::new(Cursor::new(raw.into_bytes()));
+        assert_eq!(read_message(&mut reader), Incoming::End);
+        let mut reader = BufReader::new(Cursor::new(b"Content-Length: 9\r\n\r\n{}".to_vec()));
+        assert_eq!(read_message(&mut reader), Incoming::End);
     }
 
     #[test]
