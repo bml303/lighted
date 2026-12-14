@@ -8,6 +8,7 @@ pub(crate) mod completion;
 pub(crate) mod doc;
 pub(crate) mod folds;
 pub(crate) mod guides;
+pub(crate) mod gutter;
 pub(crate) mod hints;
 pub(crate) mod hover;
 pub(crate) mod layout;
@@ -165,6 +166,9 @@ pub(crate) struct WindowState {
     pub(crate) git_asked: Option<crate::view::sidebar::GitAsked>,
     /// Wakes the event loop from another thread (git's answer, a PDF page).
     pub(crate) wake: Option<picture::Wake>,
+    /// The thread that asks git for the gutter's change marks, once
+    /// there was something to ask.
+    pub(crate) gutter: Option<gutter::Asker>,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -511,6 +515,7 @@ impl WindowState {
             git_dir: None,
             sidebar_git: None,
             git_asked: None,
+            gutter: None,
             wake,
             sidebar_root,
             sidebar_expanded,
@@ -705,16 +710,6 @@ impl WindowState {
         self.anchor_index = editor.anchor.index;
         let view = &mut self.views[self.active];
         (view.cursor, view.anchor) = (editor.cursor, editor.anchor);
-    }
-
-    /// Recompute the change gutter for `editor` (Phase 3e): which lines
-    /// differ from HEAD, per `git diff`. Cheap enough to redo on tab
-    /// switches and saves; a real editor would cache per file.
-    pub(crate) fn update_gutter(&mut self, editor: &Editor) {
-        let lines = doc::changed_lines(editor);
-        for idx in self.views_of(self.active_doc()) {
-            self.views[idx].gutter_lines = lines.clone();
-        }
     }
 
     /// Route a key press to the editor. Returns true if the editor changed.

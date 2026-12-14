@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use crate::app::Application;
 use crate::git;
-use crate::view::doc::changed_lines;
 use crate::view::palette::PaletteMode;
 use crate::view::sidebar::ChangeRow;
 
@@ -56,10 +55,7 @@ impl Application {
         if let Some(state) = self.window_state.as_mut() {
             state.rebuild_sidebar();
             for (doc, editor) in self.editors.iter().enumerate() {
-                let lines = changed_lines(editor);
-                for view in state.views_of(doc) {
-                    state.views[view].gutter_lines = lines.clone();
-                }
+                state.ask_gutter(doc, editor);
             }
             state.window.request_redraw();
         }

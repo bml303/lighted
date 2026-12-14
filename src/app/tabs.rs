@@ -427,7 +427,9 @@ impl Application {
         state.find_refresh(&self.editors[doc]);
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[doc]);
-        state.update_gutter(&self.editors[doc]);
+        // (A file outside the folder's repository has nothing else to
+        // tell of a commit made there.)
+        state.ask_gutter(doc, &self.editors[doc]);
         state.window.request_redraw();
         // Keep the language servers in step with the open documents.
         self.ensure_lsp();

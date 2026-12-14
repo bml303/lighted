@@ -672,6 +672,12 @@ impl winit::application::ApplicationHandler for Application {
         {
             state.window.request_redraw();
         }
+        // Which lines git says are changed (asked on a thread).
+        if let Some(state) = self.window_state.as_mut()
+            && state.drain_gutter(&self.editors)
+        {
+            state.window.request_redraw();
+        }
         self.drain_dialogs();
         self.drain_folders();
         self.drain_lsp();

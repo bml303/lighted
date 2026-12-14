@@ -652,10 +652,7 @@ impl Application {
                         ));
                     }
                     if let Some(state) = self.window_state.as_mut() {
-                        let lines = crate::view::doc::changed_lines(&self.editors[doc]);
-                        for view in state.views_of(doc) {
-                            state.views[view].gutter_lines = lines.clone();
-                        }
+                        state.ask_gutter(doc, &self.editors[doc]);
                     }
                 }
                 None => match write_file(&path, &new) {

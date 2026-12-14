@@ -22,7 +22,6 @@ use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::app::Application;
-use crate::view::doc::changed_lines;
 
 /// At most this many of the file tree's directories are watched.
 const MAX_TREE_WATCHES: usize = 256;
@@ -294,10 +293,7 @@ impl Application {
             return;
         }
         if let Some(state) = self.window_state.as_mut() {
-            let lines = changed_lines(&self.editors[idx]);
-            for view in state.views_of(idx) {
-                state.views[view].gutter_lines = lines.clone();
-            }
+            state.ask_gutter(idx, &self.editors[idx]);
             if idx == state.active_doc() {
                 self.sync_active_after_edit();
             } else {

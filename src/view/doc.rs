@@ -104,18 +104,6 @@ pub(crate) fn line_number_digits(n_lines: usize) -> usize {
     n_lines.max(1).to_string().len().max(LINE_NUMBER_MIN_DIGITS)
 }
 
-/// Which lines of `editor`'s file differ from git HEAD (empty for untitled
-/// documents and files outside a repository).
-pub(crate) fn changed_lines(editor: &Editor) -> Vec<usize> {
-    let Some(source) = editor.source.as_deref() else {
-        return Vec::new(); // untitled document: no git history
-    };
-    let Some((root, rel)) = git::locate(std::path::Path::new(source)) else {
-        return Vec::new(); // not in a repository
-    };
-    git::changed_lines(&root, &rel)
-}
-
 /// The attributes of document line `row`: its colors, and the gaps its
 /// hints go into.
 fn row_attrs(
@@ -303,6 +291,7 @@ impl WindowState {
         );
         text_buffer.shape_until_scroll(&mut self.font_system, false);
 
+        let gutter_lines = self.gutter_of_new_view(doc, editor);
         DocView {
             doc,
             cursor: editor.cursor,
@@ -312,7 +301,7 @@ impl WindowState {
             text_buffer,
             highlighter,
             revision: editor.revision(),
-            gutter_lines: changed_lines(editor),
+            gutter_lines,
             wheel_accum: 0.0,
             max_scroll: 0,
             line_number_digits: digits,
@@ -482,8 +471,9 @@ impl WindowState {
             }
             self.views[idx].highlighter = Highlighter::new(editor.colored_path(), &self.theme);
             self.resync_view_text(idx, editor, true);
-            self.views[idx].gutter_lines = changed_lines(editor);
         }
+        // (Its name may be another now: Save As.)
+        self.ask_gutter(doc, editor);
     }
 
     /// Bring view `idx` up to date with `editor`'s text, by applying the

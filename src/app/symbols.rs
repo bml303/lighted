@@ -18,7 +18,6 @@ use crate::app::preview::render_markdown;
 use crate::editor::Pos;
 use crate::lsp::{self, TextEdit};
 use crate::markdown::{Style, Tone};
-use crate::view::doc::changed_lines;
 use crate::view::palette::{PaletteMode, Place};
 use crate::view::style::lsp_char_to_byte;
 
@@ -326,7 +325,6 @@ impl Application {
         files: Vec<(String, Vec<TextEdit>)>,
         save_clean: bool,
     ) -> Result<(usize, usize), String> {
-        let active = self.window_state.as_ref().map(|s| s.active_doc());
         // First see that every change can be made; then make them all.
         enum Target {
             Open(usize),
@@ -375,14 +373,8 @@ impl Application {
                     {
                         failed.push(format!("{source}: {err}"));
                     }
-                    if Some(doc) != active
-                        && let Some(state) = self.window_state.as_mut()
-                    {
-                        // (Its views catch up in `sync_background_views`.)
-                        let lines = changed_lines(&self.editors[doc]);
-                        for view in state.views_of(doc) {
-                            state.views[view].gutter_lines = lines.clone();
-                        }
+                    if let Some(state) = self.window_state.as_mut() {
+                        state.ask_gutter(doc, &self.editors[doc]);
                     }
                 }
                 Target::OnDisk(path, text) => {
