@@ -482,6 +482,18 @@ impl Application {
         if edits.is_empty() {
             return serde_json::json!({ "applied": true });
         }
+        // The edit says which version of each document it was worked out
+        // for. Typed on since, its places are no longer those of the
+        // text: made all the same, it changed what stands there now. The
+        // server is told it was not applied, and why.
+        let stale = lsp::workspace_edit_versions(&params["edit"])
+            .iter()
+            .any(|(uri, version)| !self.is_current_version(uri, *version));
+        if stale {
+            let problem = "Nothing changed: the text was edited meanwhile".to_string();
+            self.notify(problem.clone());
+            return serde_json::json!({ "applied": false, "failureReason": problem });
+        }
         match self.apply_workspace_edit(edits, false) {
             Ok(_) => serde_json::json!({ "applied": true }),
             Err(problem) => {

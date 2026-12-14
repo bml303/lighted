@@ -868,6 +868,24 @@ pub fn parse_workspace_edit(result: &Value) -> Vec<(String, Vec<TextEdit>)> {
     files
 }
 
+/// The versions of the documents a `WorkspaceEdit` was worked out for,
+/// where it says (in `documentChanges`; `null` is "whatever it is now"):
+/// by URI, the version the server was last told of the text it read.
+pub fn workspace_edit_versions(edit: &Value) -> Vec<(String, i64)> {
+    let changes = edit.get("documentChanges").and_then(Value::as_array);
+    changes
+        .into_iter()
+        .flatten()
+        .filter_map(|change| {
+            let document = &change["textDocument"];
+            Some((
+                document["uri"].as_str()?.to_string(),
+                document["version"].as_i64()?,
+            ))
+        })
+        .collect()
+}
+
 /// The actions in the `result` of a `textDocument/codeAction` response,
 /// the ones the server prefers first. An entry is either an action —
 /// changes, a command for the server to run after them, or both — or
@@ -1877,6 +1895,19 @@ mod tests {
         ] });
         assert_eq!(parse_workspace_edit(&list), expected);
         assert_eq!(parse_workspace_edit(&Value::Null), vec![]);
+
+        // The list says which version of each document it is for; the
+        // map does not, nor does a version of `null`.
+        let versioned = json!({ "documentChanges": [
+            { "textDocument": { "uri": "file:///a.rs", "version": 7 }, "edits": [] },
+            { "textDocument": { "uri": "file:///b.rs", "version": null }, "edits": [] },
+            { "kind": "create", "uri": "file:///c.rs" },
+        ] });
+        assert_eq!(
+            workspace_edit_versions(&versioned),
+            vec![("file:///a.rs".to_string(), 7)]
+        );
+        assert_eq!(workspace_edit_versions(&map), vec![]);
     }
 
     #[test]

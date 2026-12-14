@@ -41,6 +41,14 @@ pub(crate) struct Started {
     client: Option<lsp::LspClient>,
 }
 
+/// Is an edit worked out for version `edit_for` of a document one for its
+/// text as it is? The server was last told `told` (a version), of the
+/// text at `told_revision`; the text is now at `revision` (`None`: the
+/// document is gone).
+fn is_current(told: i64, revision: Option<u64>, told_revision: u64, edit_for: i64) -> bool {
+    edit_for == told && revision == Some(told_revision)
+}
+
 /// A document as a language server knows it.
 pub(crate) struct OpenDocument {
     /// The server it is open in (a key of `lsp_clients`) and its URI.
@@ -194,6 +202,23 @@ impl Application {
         self.lsp_failed_at
             .insert(program, std::time::Instant::now());
         self.hint_missing_server();
+    }
+
+    /// Is `version` of the document `uri` the text as it is now: the
+    /// version its server was last told of, with nothing changed since?
+    /// (True also for a document no server has open: there is nothing to
+    /// compare with.)
+    pub(crate) fn is_current_version(&self, uri: &str, version: i64) -> bool {
+        let Some((id, open)) = self.lsp_open.iter().find(|(_, open)| open.uri == uri) else {
+            return true;
+        };
+        let told = self.editors.iter().find(|editor| editor.id == *id);
+        is_current(
+            open.version,
+            told.map(|editor| editor.revision()),
+            open.revision,
+            version,
+        )
     }
 
     /// Open document `doc` in the server for its language, if there is
@@ -430,6 +455,19 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_is_for_the_text_as_it_is_or_not_made() {
+        // The server was told version 4, of the text at revision 30.
+        // An edit for version 4, with nothing typed since: made.
+        assert!(is_current(4, Some(30), 30, 4));
+        // For version 3 (a change was on its way to the server): not.
+        assert!(!is_current(4, Some(30), 30, 3));
+        // For version 4, but typed on since, the server not yet told.
+        assert!(!is_current(4, Some(31), 30, 4));
+        // The document is gone.
+        assert!(!is_current(4, None, 30, 4));
+    }
 
     #[test]
     fn workspace_root_is_found_from_a_relative_path() {
