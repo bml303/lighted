@@ -90,6 +90,15 @@ impl BarLabels {
     }
 }
 
+/// The left edges and widths of the two buttons at the status bar's left
+/// end, `files` and `changes` wide: a button's width in from the window's
+/// edge. In the very corner of a window that fills the screen, the first
+/// one could not be clicked: the corner is the system's.
+fn left_buttons(files: f32, changes: f32) -> [(f32, f32); 2] {
+    let margin = files;
+    [(margin, files), (margin + files, changes)]
+}
+
 impl WindowState {
     /// Where the version goes in the menu bar: its left and top. (With
     /// lighted's own title bar, before the window's buttons.)
@@ -101,14 +110,15 @@ impl WindowState {
     }
 
     /// The left edge and width of a status-bar button. The file tree's and
-    /// the source-control list's are at the left end, the terminal's at the
-    /// right end, before the branch name and at least `CORNER_MARGIN` from
+    /// the source-control list's are at the left end (see `left_buttons`),
+    /// the terminal's at the right end, before the branch name and at least `CORNER_MARGIN` from
     /// the window's corner.
     pub(crate) fn button_span(&self, button: BarButton) -> (f32, f32) {
         let width = |b: BarButton| self.bar_labels.buttons[b.index()].width + 2.0 * BUTTON_PADDING;
+        let [files, changes] = left_buttons(width(BarButton::Files), width(BarButton::Changes));
         match button {
-            BarButton::Files => (0.0, width(BarButton::Files)),
-            BarButton::Changes => (width(BarButton::Files), width(BarButton::Changes)),
+            BarButton::Files => files,
+            BarButton::Changes => changes,
             BarButton::Terminal => {
                 let w = width(BarButton::Terminal);
                 let right = self
@@ -219,5 +229,18 @@ impl WindowState {
             let (left, width) = self.button_span(b);
             x >= left && x < left + width
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::left_buttons;
+
+    #[test]
+    fn the_first_button_is_not_in_the_window_s_corner() {
+        let [files, changes] = left_buttons(24.0, 26.0);
+        // A button's width of nothing, then the two side by side.
+        assert_eq!(files, (24.0, 24.0));
+        assert_eq!(changes, (48.0, 26.0));
     }
 }
