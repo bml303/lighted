@@ -748,6 +748,13 @@ impl winit::application::ApplicationHandler for Application {
             // actual exit happens in `about_to_wait`.
             WindowEvent::CloseRequested => self.request_quit(),
 
+            // Not the presses winit makes up, on Windows and X11, for the
+            // keys held when the window gets the focus back: they come
+            // before Ctrl and Shift, so a Ctrl+Shift+N or a Ctrl+Shift+O
+            // still held when the focus returns typed its letter.
+            WindowEvent::KeyboardInput {
+                is_synthetic: true, ..
+            } => {}
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
             // An accent and its letter, or what an input method composed.
             // Back in front, perhaps after installing a language server:
