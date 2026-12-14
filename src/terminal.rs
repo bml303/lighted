@@ -365,6 +365,26 @@ fn user_shell() -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// What to add to the shell's environment so that its programs take
+/// text as UTF-8, if the environment (`var`) does not say what text is.
+///
+/// A Mac app started from Finder or the Dock has no `LANG`: only
+/// Terminal sets one. Programs then take text as bytes of an old
+/// encoding: `pbcopy` puts "┌─┐" on the clipboard as "‚îå‚îÄ‚îê" (which is
+/// what a copy out of a program in the terminal pasted as), and `ls`
+/// shows names with accents as question marks. `LC_CTYPE=UTF-8` says the
+/// encoding and nothing of the language, which lighted does not know.
+/// (Elsewhere the desktop sets the language, and "UTF-8" names no locale.)
+fn encoding_to_say(
+    mac: bool,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<(&'static str, &'static str)> {
+    let said = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()));
+    (mac && !said).then_some(("LC_CTYPE", "UTF-8"))
+}
+
 fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
     let at_least_one = |n: u16| NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN);
     (at_least_one(rows), at_least_one(cols))
@@ -399,6 +419,11 @@ impl Terminal {
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        if let Some((name, value)) =
+            encoding_to_say(cfg!(target_os = "macos"), |name| std::env::var(name).ok())
+        {
+            command.env(name, value);
+        }
         let child = pair
             .slave
             .spawn_command(command)
@@ -901,6 +926,31 @@ fn pasted(text: &str, bracketed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_with_no_language_is_told_its_text_is_utf_8() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                let found = set.iter().find(|(n, _)| *n == name);
+                found.map(|(_, value)| value.to_string())
+            }
+        };
+        // Started from Finder: nothing says what text is.
+        assert_eq!(encoding_to_say(true, env(&[])), Some(("LC_CTYPE", "UTF-8")));
+        assert_eq!(
+            encoding_to_say(true, env(&[("LANG", "")])),
+            Some(("LC_CTYPE", "UTF-8"))
+        );
+        // Started from a terminal, or set by the user: left as it is.
+        assert_eq!(encoding_to_say(true, env(&[("LANG", "de_CH.UTF-8")])), None);
+        assert_eq!(encoding_to_say(true, env(&[("LC_CTYPE", "C")])), None);
+        assert_eq!(
+            encoding_to_say(true, env(&[("LC_ALL", "fr_FR.ISO8859-1")])),
+            None
+        );
+        // Not on Linux or Windows.
+        assert_eq!(encoding_to_say(false, env(&[])), None);
+    }
 
     #[test]
     fn a_paste_cannot_end_itself() {
