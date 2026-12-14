@@ -672,17 +672,15 @@ pub(crate) mod tests {
         let dir = scratch_repo("names");
         // A space, a letter outside ASCII, a quote, an arrow, and what
         // would be a pattern.
-        let names = [
-            "a b.txt",
-            "größe.txt",
-            "say \"hi\".txt",
-            "a -> b.txt",
-            "pages/[id].tsx",
-        ];
+        let mut names = vec!["a b.txt", "größe.txt", "pages/[id].tsx"];
+        // (Windows has no such file names.)
+        if !cfg!(windows) {
+            names.extend(["say \"hi\".txt", "a -> b.txt"]);
+        }
         std::fs::create_dir_all(dir.join("pages")).unwrap();
         // (A file the pattern would also name.)
         std::fs::write(dir.join("pages/i.tsx"), "other\n").unwrap();
-        for name in names {
+        for name in &names {
             std::fs::write(dir.join(name), "one\n").unwrap();
         }
         let (states, listed) = (statuses(&dir), changes(&dir));
