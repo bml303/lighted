@@ -95,6 +95,11 @@ pub(crate) struct Application {
     /// server, started when a document first needs it (see
     /// `app::language`).
     lsp_clients: HashMap<String, lsp::LspClient>,
+    /// The servers being started, on threads (keys as in `lsp_clients`),
+    /// and where they arrive (see `drain_lsp_started`).
+    lsp_starting: HashSet<String>,
+    lsp_started_tx: std::sync::mpsc::Sender<language::Started>,
+    lsp_started_rx: std::sync::mpsc::Receiver<language::Started>,
     /// Servers that could not be started (not installed), with the
     /// documents (`Editor::id`) they were tried for: not tried again for
     /// those, but for a document opened later, and for all of them when
@@ -303,6 +308,7 @@ impl Application {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
         let (folder_tx, folder_rx) = std::sync::mpsc::channel();
         let (scm_tx, scm_rx) = std::sync::mpsc::channel();
+        let (lsp_started_tx, lsp_started_rx) = std::sync::mpsc::channel();
         let watcher = {
             let proxy = wakeup.clone();
             watch::FileWatcher::new(move || {
@@ -329,6 +335,9 @@ impl Application {
             editors: vec![editor],
             window_state: None,
             lsp_clients: HashMap::new(),
+            lsp_starting: HashSet::new(),
+            lsp_started_tx,
+            lsp_started_rx,
             lsp_unavailable: HashMap::new(),
             lsp_failed_at: HashMap::new(),
             lsp_hint_doc: None,
@@ -695,6 +704,7 @@ impl winit::application::ApplicationHandler for Application {
         self.drain_dialogs();
         self.drain_folders();
         self.drain_scm();
+        self.drain_lsp_started();
         self.drain_lsp();
         self.drain_watcher();
         self.drain_terminal();

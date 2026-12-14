@@ -154,10 +154,9 @@ impl LspClient {
         Some(client)
     }
 
-    /// The `initialize` request + `initialized` notification. Blocking on
-    /// purpose: this runs before the render loop starts, and servers answer
-    /// quickly (rust-analyzer's heavy indexing happens afterwards, in the
-    /// background, while we keep rendering).
+    /// The `initialize` request + `initialized` notification. It waits
+    /// for the server's answer, up to ten seconds: servers are started on
+    /// a thread of their own (`open_in_server`).
     fn initialize(&mut self, root_uri: &str) -> Result<(), String> {
         let params = json!({
             "processId": std::process::id(),
