@@ -558,6 +558,7 @@ impl winit::application::ApplicationHandler for Application {
                 let _ = proxy.send_event(());
             }) as crate::view::picture::Wake
         });
+        crate::view::render::lose_device_later(wake.clone());
         let state = match event_loop.create_window(attributes) {
             Ok(window) => pollster::block_on(WindowState::new(
                 Arc::new(window),
@@ -670,6 +671,9 @@ impl winit::application::ApplicationHandler for Application {
     /// arrive, by a file dialog's thread when it closes, and by the MCP
     /// socket when a request comes in. Drain them all.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        if let Some(state) = self.window_state.as_mut() {
+            state.lose_device_if_asked();
+        }
         // PDF pages drawn by their thread.
         if let Some(state) = self.window_state.as_mut()
             && state.drain_pictures()
@@ -1098,7 +1102,9 @@ impl winit::application::ApplicationHandler for Application {
 /// Make the window's surface `size` (physical pixels), and lay out what
 /// depends on it anew. `false`: no size (a minimized window), nothing done.
 fn resize_surface(state: &mut WindowState, size: winit::dpi::PhysicalSize<u32>) -> bool {
-    if size.width == 0 || size.height == 0 {
+    // (Nor with the graphics device lost: the surface cannot be
+    // configured on it.)
+    if size.width == 0 || size.height == 0 || state.graphics_lost {
         return false;
     }
     let most = state.device.limits().max_texture_dimension_2d;

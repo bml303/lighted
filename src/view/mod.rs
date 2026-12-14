@@ -21,7 +21,7 @@ pub(crate) mod picture;
 pub(crate) mod preedit;
 pub(crate) mod preview;
 pub(crate) mod rects;
-mod render;
+pub(crate) mod render;
 mod scroll;
 pub(crate) mod search;
 pub(crate) mod sidebar;

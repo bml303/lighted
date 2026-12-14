@@ -51,7 +51,39 @@ fn prepare_making_room<S>(
 const GRAPHICS_LOST: &str =
     "lighted cannot draw any more (the graphics device was lost) — save, quit and start it again";
 
+/// Set when it is time to lose the graphics device (see `lose_device_later`).
+static LOSE_DEVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For trying what a lost graphics device does, which is hard to come by:
+/// with `LIGHTED_LOSE_DEVICE=10` in the environment, the device is
+/// destroyed ten seconds after the window is made.
+pub(crate) fn lose_device_later(wake: Option<crate::view::picture::Wake>) {
+    let Some(seconds) = std::env::var("LIGHTED_LOSE_DEVICE")
+        .ok()
+        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        LOSE_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+}
+
 impl WindowState {
+    /// Lose the graphics device, if it is time to (see
+    /// `lose_device_later`; woken by `user_event`).
+    pub(crate) fn lose_device_if_asked(&mut self) {
+        if LOSE_DEVICE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("lighted: destroying the graphics device, as LIGHTED_LOSE_DEVICE asks");
+            self.device.destroy();
+            self.window.request_redraw();
+        }
+    }
+
     /// The graphics device is gone, and nothing more can be drawn. That
     /// was a panic, which took what was unsaved in the last seconds with
     /// it; now lighted goes on undrawn, the documents and their keys as
