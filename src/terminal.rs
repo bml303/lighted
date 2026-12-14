@@ -4,13 +4,14 @@
 //! `app::terminal` routes keys to it.
 //!
 //! A thread reads what the shell writes and hands it over through a
-//! channel, waking the event loop; everything else happens on the main
-//! thread.
+//! channel, waking the event loop. Another writes what goes to the shell
+//! (see `writer_thread`): a program that does not read leaves a write
+//! waiting. Everything else happens on the main thread.
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -23,7 +24,8 @@ const SCROLLBACK: usize = 5000;
 
 pub(crate) struct Terminal {
     parser: vt100::Parser,
-    writer: Box<dyn Write + Send>,
+    /// What goes to the shell, for the thread that writes it.
+    writer: Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     /// Output from the reader thread; `None` when the shell has gone.
@@ -368,6 +370,30 @@ fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
     (at_least_one(rows), at_least_one(cols))
 }
 
+/// Start the thread that writes to the shell through `writer`, and
+/// return where to send what it is to write. A write waits while the
+/// pseudo-terminal's buffer is full, which it is for as long as the
+/// program running does not read: a paste of some kilobytes into a build
+/// or a server. On the event loop, that was the window frozen until the
+/// program ended, with no key to end it. The thread ends with the
+/// terminal (nothing more to write), or when writing fails (the shell
+/// gone).
+fn writer_thread(mut writer: impl Write + Send + 'static) -> Sender<Vec<u8>> {
+    let (tx, written) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for bytes in written {
+            if writer
+                .write_all(&bytes)
+                .and_then(|_| writer.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    tx
+}
+
 fn pty_size(rows: u16, cols: u16) -> PtySize {
     PtySize {
         rows: rows.max(1),
@@ -405,7 +431,7 @@ impl Terminal {
         // ends.
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let writer = writer_thread(pair.master.take_writer().map_err(|e| e.to_string())?);
 
         let (tx, output) = channel();
         // On Windows reading does not end when the shell exits (only when
@@ -490,8 +516,7 @@ impl Terminal {
                 format!("\x1b[{};{}R", row + 1, column + 1)
             }
         };
-        let _ = self.writer.write_all(answer.as_bytes());
-        let _ = self.writer.flush();
+        let _ = self.writer.send(answer.into_bytes());
     }
 
     pub(crate) fn screen(&self) -> &vt100::Screen {
@@ -520,8 +545,7 @@ impl Terminal {
 
     fn write(&mut self, bytes: &[u8]) {
         self.parser.screen_mut().set_scrollback(0);
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        let _ = self.writer.send(bytes.to_vec());
     }
 
     /// The folder the shell is in: where it has gone with `cd`, as the
@@ -663,8 +687,7 @@ impl Terminal {
             return;
         };
         let bytes = one.repeat(rows.unsigned_abs() as usize);
-        let _ = self.writer.write_all(&bytes);
-        let _ = self.writer.flush();
+        let _ = self.writer.send(bytes);
     }
 
     /// Does the program running take the mouse? Only while the live
@@ -695,8 +718,7 @@ impl Terminal {
         };
         if wanted {
             let bytes = mouse_event(event, cell, screen.mouse_protocol_encoding(), modifiers);
-            let _ = self.writer.write_all(&bytes);
-            let _ = self.writer.flush();
+            let _ = self.writer.send(bytes);
         }
     }
 
@@ -902,6 +924,45 @@ fn pasted(text: &str, bracketed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writing_to_a_program_that_does_not_read_does_not_wait() {
+        use std::sync::{Arc, Mutex, mpsc};
+        // A pseudo-terminal whose buffer is full until the program reads.
+        struct Full {
+            reads: mpsc::Receiver<()>,
+            got: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Write for Full {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.reads.recv().map_err(std::io::Error::other)?;
+                self.got.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (read, reads) = mpsc::channel();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_thread(Full {
+            reads,
+            got: got.clone(),
+        });
+        // A paste, and the Ctrl+C after it: both return at once (on the
+        // event loop, the first waited here for the program to read).
+        writer.send(b"a long paste".to_vec()).unwrap();
+        writer.send(vec![0x03]).unwrap();
+        assert!(got.lock().unwrap().is_empty());
+        // Once it reads, it gets them in the order they were sent in.
+        read.send(()).unwrap();
+        read.send(()).unwrap();
+        let waited = Instant::now();
+        while got.lock().unwrap().len() < 13 && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*got.lock().unwrap(), b"a long paste\x03");
+    }
 
     #[test]
     fn a_paste_cannot_end_itself() {
