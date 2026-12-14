@@ -229,7 +229,35 @@ fn temporary_beside(path: &Path) -> std::io::Result<PathBuf> {
 /// before: a file with other names (hard links), one owned by someone
 /// else, one in a folder where no file can be made, and on Windows one
 /// that another program holds open.
+///
+/// If the new file cannot be written (the disk is full, say), that is the
+/// error, and the file stays as it was: writing it in place then would
+/// empty it first, for a text there is no room for.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_file_with(path, bytes, |file, bytes| {
+        file.write_all(bytes)?;
+        match file.sync_all() {
+            // (A file system that cannot flush: the file is written all
+            // the same, and replaces the old one whole.)
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                ) =>
+            {
+                Ok(())
+            }
+            flushed => flushed,
+        }
+    })
+}
+
+/// `write_file`, with `write` to put the bytes into the new file.
+fn write_file_with(
+    path: &Path,
+    bytes: &[u8],
+    write: impl Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     // The file itself, not a link to it.
     let target = crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let existing = std::fs::metadata(&target).ok();
@@ -240,17 +268,23 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return std::fs::write(&target, bytes);
     };
     let made = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
+        let file = std::fs::File::create(&temporary)?;
         if let Some(meta) = &existing {
             file.set_permissions(meta.permissions())?;
         }
-        file.write_all(bytes)?;
-        file.sync_all()
+        Ok::<_, std::io::Error>(file)
     })();
-    if made.is_err() {
+    let Ok(mut file) = made else {
+        // (No file can be made here, or not one like it.)
         let _ = std::fs::remove_file(&temporary);
         return std::fs::write(&target, bytes);
+    };
+    if let Err(err) = write(&mut file, bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&temporary);
+        return Err(err);
     }
+    drop(file);
     if std::fs::rename(&temporary, &target).is_err() {
         let _ = std::fs::remove_file(&temporary);
         return std::fs::write(&target, bytes);
@@ -523,6 +557,18 @@ mod tests {
         // A new file is made.
         write_file(&dir.join("b.txt"), b"b").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+
+        // When the new text cannot be written (a full disk), the file
+        // stays as it was, whole: it was written in place then, which
+        // emptied it first. Nothing is left beside it.
+        let full = |file: &mut std::fs::File, bytes: &[u8]| {
+            file.write_all(&bytes[..2])?;
+            Err(std::io::Error::other("no space left on device"))
+        };
+        let err = write_file_with(&file, b"newer", full).unwrap_err();
+        assert_eq!(err.to_string(), "no space left on device");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 
