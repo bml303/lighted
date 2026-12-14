@@ -8,6 +8,7 @@ use crate::view::bars::BarButton;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
     STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabHit,
+    tab_strip,
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
@@ -137,22 +138,27 @@ impl WindowState {
         );
 
         // --- tab bar layout (also stored for click hit-testing) --------------
-        // Every pane has its tabs above it; those that don't fit are cut
-        // off at the pane's edge.
+        // Every pane has its tabs above it; when they do not all fit,
+        // the one it shows is in view (see `tab_strip`), and the others
+        // are cut off at the pane's edges.
         self.tab_hit_rects.clear();
         for (p, pane) in self.panes.list.iter().enumerate() {
             let (pane_x, pane_w) = self.pane_rect(p);
-            let mut x = pane_x;
-            for &index in &pane.tabs {
-                let Some(tw) = self.tab_widths.get(index) else {
-                    continue;
-                };
-                if x >= pane_x + pane_w {
-                    break;
-                }
-                let w = tw.min(pane_x + pane_w - x);
-                self.tab_hit_rects.push(TabHit { index, x, w });
-                x += w;
+            let tabs: Vec<(usize, f32)> = pane
+                .tabs
+                .iter()
+                .filter_map(|&index| Some((index, *self.tab_widths.get(index)?)))
+                .collect();
+            let widths: Vec<f32> = tabs.iter().map(|(_, width)| *width).collect();
+            let current = tabs.iter().position(|(index, _)| *index == pane.current);
+            for (place, x, w, whole, cut) in tab_strip(&widths, current, pane_w) {
+                self.tab_hit_rects.push(TabHit {
+                    index: tabs[place].0,
+                    x: pane_x + x,
+                    w,
+                    label_x: pane_x + whole,
+                    cut,
+                });
             }
         }
         // The documents on screen: (pane, view) for each pane.
@@ -284,7 +290,7 @@ impl WindowState {
             let current = shown.iter().any(|(_, v)| *v == hit.index);
             areas.push(TextArea {
                 buffer: buf,
-                left: hit.x + TAB_PADDING_X,
+                left: hit.label_x + TAB_PADDING_X,
                 top: label_top,
                 scale: 1.0,
                 bounds: TextBounds {

@@ -507,7 +507,9 @@ impl Application {
                 s.tab_hit_rects
                     .iter()
                     .find(|t| mx >= t.x && mx < t.x + t.w)
-                    .map(|t| (t.index, mx >= t.x + t.w - CLOSE_ZONE))
+                    // (The end of a tab that is cut off is not where its
+                    // × is: a click there shows the tab, and closed it.)
+                    .map(|t| (t.index, !t.cut && mx >= t.x + t.w - CLOSE_ZONE))
             });
             if let Some((idx, in_close_zone)) = hit {
                 if in_close_zone {

@@ -147,7 +147,13 @@ pub(crate) fn menu_titles(font_system: &mut FontSystem) -> (Vec<Buffer>, Vec<Tab
             .map(|(x, _)| x)
             .unwrap_or(0.0);
         let w = text_w + MENU_PADDING_X * 2.0;
-        rects.push(TabHit { index, x, w });
+        rects.push(TabHit {
+            index,
+            x,
+            w,
+            label_x: x,
+            cut: false,
+        });
         x += w;
         buffers.push(buf);
     }
