@@ -94,9 +94,11 @@ fn main() {
         }
     };
     // A folder is open in one window only: if another lighted has it, that
-    // window comes to the front, and this one is not made.
+    // window comes to the front, and this one is not made. Files named
+    // with the folder are shown there. (With files named, the folder
+    // was opened a second time: two windows writing its session and
+    // keeping its unsaved changes.)
     if let Some(folder) = &folder
-        && files.is_empty()
         && let Some(open) = mcp::bridge::instance_with_folder(folder)
         && mcp::bridge::bring_forward(&open)
     {
@@ -105,6 +107,11 @@ fn main() {
             open.root.as_deref().unwrap_or(folder).display(),
             open.pid
         );
+        for file in &files {
+            if !mcp::bridge::show_file(&open, file) {
+                eprintln!("lighted: {} could not be shown there", file.path.display());
+            }
+        }
         return;
     }
     // (Before any thread is started: it may change the environment.)
