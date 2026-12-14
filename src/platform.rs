@@ -389,8 +389,9 @@ pub(crate) fn shell_child(shell: u32) -> Option<u32> {
 /// only the system's PATH, without `~/.cargo/bin` or `/opt/homebrew/bin`,
 /// and the language servers there would not be found.
 ///
-/// Must be called before any other thread is started: it changes the
-/// environment.
+/// Must be called before any other thread is started that reads the
+/// environment: it changes it. (Its own threads only read the shell's
+/// output and wait for the shell to end.)
 pub(crate) fn adopt_login_path() {
     #[cfg(target_os = "macos")]
     {
@@ -408,7 +409,7 @@ pub(crate) fn adopt_login_path() {
 }
 
 /// The PATH an interactive login shell of the user's ends up with. `None`
-/// when it cannot be had within a few seconds.
+/// when it cannot be had within three seconds.
 #[cfg(target_os = "macos")]
 fn login_shell_path() -> Option<String> {
     use std::process::{Command, Stdio};
@@ -428,23 +429,57 @@ fn login_shell_path() -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+    let path = child
+        .stdout
+        .take()
+        .and_then(|output| marked_within(output, MARK, Duration::from_secs(3)));
+    // The shell is left to end as it would (its history, its exit
+    // hooks) if it has said its PATH, for a few seconds; one that has
+    // not is stopped. Not waited for here.
+    let had = path.is_some();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while had && Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+    path
+}
+
+/// What `output` says between two `mark`s, as soon as it has said it, or
+/// `None` if it has not within `limit`.
+///
+/// Read on a thread, and not to the end. The end comes when everything
+/// that holds the other side has let go of it: a startup file that
+/// leaves a program running in the background (an agent, a `&` job)
+/// kept it open, and reading to the end then never returned, at every
+/// start of the app, before its window was made. Nor is the shell's exit
+/// waited for first: one that writes more than a pipe holds does not
+/// exit before it is read.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn marked_within(
+    mut output: impl std::io::Read + Send + 'static,
+    mark: &'static str,
+    limit: std::time::Duration,
+) -> Option<String> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            match output.read(&mut buffer) {
+                Ok(n) if n > 0 => read.extend_from_slice(&buffer[..n]),
+                _ => break, // the end, with no PATH between marks
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+            if let Some(path) = path_between_marks(&String::from_utf8_lossy(&read), mark) {
+                let _ = tell.send(path);
+                break;
             }
         }
-    }
-    let mut output = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut output).ok()?;
-    path_between_marks(&output, MARK)
+    });
+    told.recv_timeout(limit).ok()
 }
 
 /// The text between the last two `mark`s in `output`, if it is not empty.
@@ -683,6 +718,61 @@ mod tests {
         assert_eq!(path_between_marks(output, "_M_").as_deref(), Some("/a:/b"));
         assert_eq!(path_between_marks("no marks", "_M_"), None);
         assert_eq!(path_between_marks("_M__M_", "_M_"), None);
+    }
+
+    #[test]
+    fn the_shell_s_path_is_had_without_its_output_ending() {
+        use std::time::{Duration, Instant};
+        // Output that comes in pieces and then does not end: something
+        // the startup files left running holds it open.
+        struct Held(std::sync::mpsc::Receiver<&'static str>);
+        impl std::io::Read for Held {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let Ok(piece) = self.0.recv() else {
+                    return Ok(0);
+                };
+                buffer[..piece.len()].copy_from_slice(piece.as_bytes());
+                Ok(piece.len())
+            }
+        }
+        let (say, said) = std::sync::mpsc::channel();
+        for piece in ["Welcome!\n_M", "_/a:", "/b_M", "_"] {
+            say.send(piece).unwrap();
+        }
+        let started = Instant::now();
+        let path = marked_within(Held(said), "_M_", Duration::from_secs(30));
+        assert_eq!(path.as_deref(), Some("/a:/b"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // One that never says it is not waited for beyond the limit.
+        let (_quiet, said) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        assert_eq!(
+            marked_within(Held(said), "_M_", Duration::from_millis(100)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The same with a real shell whose startup leaves a program running
+    /// that holds the output: reading it to its end took as long as that
+    /// program ran.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_left_running_does_not_hold_the_path_back() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let mut shell = Command::new("/bin/sh")
+            .args(["-c", "sleep 20 & printf '_M_%s_M_' /a:/b"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let path = marked_within(shell.stdout.take().unwrap(), "_M_", Duration::from_secs(15));
+        assert_eq!(path.as_deref(), Some("/a:/b"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let _ = shell.wait();
     }
 
     #[test]
