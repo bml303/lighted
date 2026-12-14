@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.12.10
+
+- **Ctrl+Shift+N no longer types an n** (on Windows): the new window opened, but the old one also typed `n` into its active tab; Ctrl+Shift+O and then Esc typed a character the same way. When a window gets the focus back, Windows reports the keys still held down as pressed again, the letter before Ctrl and Shift, so it arrived as typing. Those made-up presses are ignored now.
+
 ## 0.12.9
 
 - **The Markdown preview no longer cuts its lines off**: a preview has no minimap, and its lines were laid out into that room, but drawn only up to where a minimap would begin. The end of each long line was missing, by the minimap's width. Each view's text is now cut where its own margin is, also for the lines stuck at the top.
