@@ -95,6 +95,11 @@ pub(crate) struct Application {
     /// server, started when a document first needs it (see
     /// `app::language`).
     lsp_clients: HashMap<String, lsp::LspClient>,
+    /// The servers being started, on threads (keys as in `lsp_clients`),
+    /// and where they arrive (see `drain_lsp_started`).
+    lsp_starting: HashSet<String>,
+    lsp_started_tx: std::sync::mpsc::Sender<language::Started>,
+    lsp_started_rx: std::sync::mpsc::Receiver<language::Started>,
     /// Servers that could not be started (not installed), with the
     /// documents (`Editor::id`) they were tried for: not tried again for
     /// those, but for a document opened later, and for all of them when
@@ -213,6 +218,21 @@ pub(crate) struct Application {
     /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
     dialog_tx: std::sync::mpsc::Sender<DialogResult>,
     dialog_rx: std::sync::mpsc::Receiver<DialogResult>,
+    /// Folders chosen to open, once the other windows were asked (on a
+    /// thread) whether one has it: the folder, and whether one does (see
+    /// `open_folder_chosen`).
+    folder_tx: std::sync::mpsc::Sender<(std::path::PathBuf, bool)>,
+    folder_rx: std::sync::mpsc::Receiver<(std::path::PathBuf, bool)>,
+    /// How a commit or a switch of branches went, which git does on a
+    /// thread (see `git_aside`): what to say of it, or what went wrong.
+    scm_tx: std::sync::mpsc::Sender<Result<String, String>>,
+    scm_rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    /// One of them is running.
+    scm_busy: bool,
+    /// The project's files, listed or read on a thread for the palette
+    /// (see `load_project`).
+    project_tx: std::sync::mpsc::Sender<crate::project::Loaded>,
+    project_rx: std::sync::mpsc::Receiver<crate::project::Loaded>,
     dialog_open: bool,
     /// A folder given on the command line: becomes the file tree's root.
     initial_root: Option<std::path::PathBuf>,
@@ -233,8 +253,6 @@ pub(crate) struct Application {
     /// opened.
     new_window: bool,
     keep_session: bool,
-    /// The last session was opened in this run (or there was none to).
-    session_restored: bool,
     /// When the session was last written, and what was.
     session_saved_at: std::time::Instant,
     session_written: String,
@@ -245,9 +263,6 @@ pub(crate) struct Application {
     /// and shown after its first frame (see `resumed`).
     #[cfg_attr(not(windows), allow(dead_code))]
     window_shown: bool,
-    /// The documents without a file that an earlier session holds and
-    /// this run did not open (see `save_session`), once looked up.
-    session_carried: Option<Vec<session::Tab>>,
     /// The folder whose session this window keeps (absolute): the one
     /// last opened, by the list of recent folders, Open Folder or the
     /// command line. `None` until one is: the project of a file opened
@@ -295,6 +310,10 @@ impl Application {
         new_window: bool,
     ) -> Self {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
+        let (folder_tx, folder_rx) = std::sync::mpsc::channel();
+        let (scm_tx, scm_rx) = std::sync::mpsc::channel();
+        let (project_tx, project_rx) = std::sync::mpsc::channel();
+        let (lsp_started_tx, lsp_started_rx) = std::sync::mpsc::channel();
         let watcher = {
             let proxy = wakeup.clone();
             watch::FileWatcher::new(move || {
@@ -321,6 +340,9 @@ impl Application {
             editors: vec![editor],
             window_state: None,
             lsp_clients: HashMap::new(),
+            lsp_starting: HashSet::new(),
+            lsp_started_tx,
+            lsp_started_rx,
             lsp_unavailable: HashMap::new(),
             lsp_failed_at: HashMap::new(),
             lsp_hint_doc: None,
@@ -372,15 +394,20 @@ impl Application {
             clipboard: None,
             dialog_tx,
             dialog_rx,
+            folder_tx,
+            folder_rx,
+            scm_tx,
+            scm_rx,
+            scm_busy: false,
+            project_tx,
+            project_rx,
             dialog_open: false,
             // A run started to look at one file is no session to keep.
             keep_session: restore_session || initial_root.is_some(),
-            session_restored: false,
             session_saved_at: std::time::Instant::now(),
             session_written: String::new(),
             session_window: None,
             window_shown: false,
-            session_carried: None,
             session_folder: None,
             backups: backups::Backups::new(),
             restore_session,
@@ -425,7 +452,12 @@ impl Application {
             return;
         }
         let size = state.window.inner_size();
-        if (size.width, size.height) != (state.surface_config.width, state.surface_config.height) {
+        let most = state.device.limits().max_texture_dimension_2d;
+        let wanted = (
+            crate::view::surface_side(size.width, most),
+            crate::view::surface_side(size.height, most),
+        );
+        if wanted != (state.surface_config.width, state.surface_config.height) {
             resize_surface(state, size);
         }
         state.render(&self.editors);
@@ -542,6 +574,7 @@ impl winit::application::ApplicationHandler for Application {
                 let _ = proxy.send_event(());
             }) as crate::view::picture::Wake
         });
+        crate::view::render::lose_device_later(wake.clone());
         let state = match event_loop.create_window(attributes) {
             Ok(window) => pollster::block_on(WindowState::new(
                 Arc::new(window),
@@ -599,6 +632,9 @@ impl winit::application::ApplicationHandler for Application {
         }
         // (The one session of before 0.11.2 becomes its folder's.)
         session::migrate_single_session();
+        // (And the documents without a file it held until 0.12.10 become
+        // backups of their own.)
+        session::migrate_untitled();
         if let Some(root) = self.initial_root.take() {
             self.open_folder(root);
         }
@@ -651,6 +687,9 @@ impl winit::application::ApplicationHandler for Application {
     /// arrive, by a file dialog's thread when it closes, and by the MCP
     /// socket when a request comes in. Drain them all.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        if let Some(state) = self.window_state.as_mut() {
+            state.lose_device_if_asked();
+        }
         // PDF pages drawn by their thread.
         if let Some(state) = self.window_state.as_mut()
             && state.drain_pictures()
@@ -663,7 +702,17 @@ impl winit::application::ApplicationHandler for Application {
         {
             state.window.request_redraw();
         }
+        // Which lines git says are changed (asked on a thread).
+        if let Some(state) = self.window_state.as_mut()
+            && state.drain_gutter(&self.editors)
+        {
+            state.window.request_redraw();
+        }
         self.drain_dialogs();
+        self.drain_folders();
+        self.drain_scm();
+        self.drain_project();
+        self.drain_lsp_started();
         self.drain_lsp();
         self.drain_watcher();
         self.drain_terminal();
@@ -1071,11 +1120,14 @@ impl winit::application::ApplicationHandler for Application {
 /// Make the window's surface `size` (physical pixels), and lay out what
 /// depends on it anew. `false`: no size (a minimized window), nothing done.
 fn resize_surface(state: &mut WindowState, size: winit::dpi::PhysicalSize<u32>) -> bool {
-    if size.width == 0 || size.height == 0 {
+    // (Nor with the graphics device lost: the surface cannot be
+    // configured on it.)
+    if size.width == 0 || size.height == 0 || state.graphics_lost {
         return false;
     }
-    state.surface_config.width = size.width;
-    state.surface_config.height = size.height;
+    let most = state.device.limits().max_texture_dimension_2d;
+    state.surface_config.width = crate::view::surface_side(size.width, most);
+    state.surface_config.height = crate::view::surface_side(size.height, most);
     state
         .surface
         .configure(&state.device, &state.surface_config);

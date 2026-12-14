@@ -296,6 +296,34 @@ pub(crate) fn bring_forward(instance: &Instance) -> bool {
     .is_ok()
 }
 
+/// Ask `instance` to show `file`, at its line and column if it names
+/// them. True if it said it did. (A file that is not there yet is not
+/// made by this.)
+pub(crate) fn show_file(instance: &Instance, file: &crate::cli::FileArg) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let arguments = show_arguments(file, &cwd);
+    socket::call(
+        &instance.socket,
+        "show_in_editor",
+        &arguments,
+        &cwd,
+        DESCRIBE_TIMEOUT,
+    )
+    .is_ok()
+}
+
+/// What `show_in_editor` is told to show `file`, named from `cwd`.
+fn show_arguments(file: &crate::cli::FileArg, cwd: &Path) -> Value {
+    let mut arguments = json!({
+        "path": cwd.join(&file.path).to_string_lossy(),
+        "line": file.line.unwrap_or(1),
+    });
+    if let Some(column) = file.column {
+        arguments["column"] = json!(column);
+    }
+    arguments
+}
+
 /// Which of `instances` is the one for an agent working in `cwd`: the
 /// one whose folder holds `cwd` (the deepest such folder, should there be
 /// several); failing that, one whose folder is inside `cwd`; failing
@@ -365,6 +393,26 @@ pub(crate) fn call_editor_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_named_with_an_open_folder_is_shown_in_its_window() {
+        let file = |path: &str, line, column| crate::cli::FileArg {
+            path: PathBuf::from(path),
+            line,
+            column,
+        };
+        let cwd = Path::new("/p");
+        let shown = show_arguments(&file("src/a.rs", Some(12), Some(4)), cwd);
+        assert_eq!(
+            Path::new(shown["path"].as_str().unwrap()),
+            cwd.join("src/a.rs")
+        );
+        assert_eq!((&shown["line"], &shown["column"]), (&json!(12), &json!(4)));
+        // Without a place: at its start, and no column said.
+        let shown = show_arguments(&file("b.rs", None, None), cwd);
+        assert_eq!(shown["line"], json!(1));
+        assert!(shown.get("column").is_none());
+    }
 
     fn instance(pid: u64, root: Option<&str>, documents: &[&str]) -> Instance {
         Instance {

@@ -44,6 +44,14 @@ pub(crate) fn diff(old: &[&str], new: &[&str]) -> Vec<Line> {
     out
 }
 
+/// The most lines that may differ for the shortest edit script to be
+/// looked for. The search keeps what each round reached, to walk the path
+/// back: memory that grows with the square of the differences (32 MB at
+/// this many), and time with their number times the lines. Texts that
+/// differ by more (another file under the same name, a file formatted
+/// anew) are shown as one block removed and one added.
+const MAX_DIFFERENCES: usize = 2000;
+
 /// Myers' diff of `a` and `b`.
 fn middle(a: &[&str], b: &[&str]) -> Vec<Line> {
     let (n, m) = (a.len() as isize, b.len() as isize);
@@ -57,10 +65,14 @@ fn middle(a: &[&str], b: &[&str]) -> Vec<Line> {
     let offset = max as isize;
     // v[k + offset]: the furthest x reached on diagonal k (k = x - y).
     let mut v = vec![0isize; 2 * max + 2];
-    // The v of each round, to walk the path back.
+    // The v of each round, to walk the path back: of round d, the
+    // diagonals -d..=d, which is all that round can have reached. (The
+    // whole of v each round was gigabytes for some thousand changed
+    // lines: 6 GB for 10,000.)
     let mut trace: Vec<Vec<isize>> = Vec::new();
-    'search: for d in 0..=max as isize {
-        trace.push(v.clone());
+    let mut found = false;
+    'search: for d in 0..=max.min(MAX_DIFFERENCES) as isize {
+        trace.push(v[(offset - d) as usize..=(offset + d) as usize].to_vec());
         let mut k = -d;
         while k <= d {
             let at = (k + offset) as usize;
@@ -76,10 +88,16 @@ fn middle(a: &[&str], b: &[&str]) -> Vec<Line> {
             }
             v[at] = x;
             if x >= n && y >= m {
+                found = true;
                 break 'search;
             }
             k += 2;
         }
+    }
+
+    if !found {
+        let removed = (0..a.len()).map(Line::Removed);
+        return removed.chain((0..b.len()).map(Line::Added)).collect();
     }
 
     // Walk back from the end, round by round.
@@ -88,7 +106,9 @@ fn middle(a: &[&str], b: &[&str]) -> Vec<Line> {
     for (d, v) in trace.iter().enumerate().rev() {
         let d = d as isize;
         let k = x - y;
-        let at = |k: isize| v[(k + offset) as usize];
+        // (Outside of them nothing was reached yet: the first round
+        // starts from diagonal 1, at 0.)
+        let at = |k: isize| v.get((k + d) as usize).copied().unwrap_or(0);
         let prev_k = if k == -d || (k != d && at(k - 1) < at(k + 1)) {
             k + 1
         } else {
@@ -163,6 +183,86 @@ mod tests {
         assert_eq!(show("x\ny", ""), ["-x", "-y"]);
         assert_eq!(show("a\nb", "z\na\nb\nc"), ["+z", " a", " b", "+c"]);
         assert_eq!(show("a\nb\nc\nd", "a\nd"), [" a", "-b", "-c", " d"]);
+    }
+
+    /// Check that `lines` names every line of `old` and of `new`, in
+    /// order, and return how many are not in both.
+    fn changes_of(lines: &[Line], old: &[&str], new: &[&str]) -> usize {
+        let (mut i, mut j, mut changes) = (0, 0, 0);
+        for line in lines {
+            match *line {
+                Line::Same(a, b) => {
+                    assert_eq!((a, b), (i, j));
+                    assert_eq!(old[a], new[b]);
+                    (i, j) = (i + 1, j + 1);
+                }
+                Line::Removed(a) => {
+                    assert_eq!(a, i);
+                    (i, changes) = (i + 1, changes + 1);
+                }
+                Line::Added(b) => {
+                    assert_eq!(b, j);
+                    (j, changes) = (j + 1, changes + 1);
+                }
+            }
+        }
+        assert_eq!((i, j), (old.len(), new.len()));
+        changes
+    }
+
+    #[test]
+    fn many_changes_take_little_and_too_many_are_one_block() {
+        // Every tenth of 20,000 lines changed, 1000 lines in the middle
+        // gone and 500 new at the end: 5500 lines, 5300 of them between
+        // the first and the last that are the same... too many to look
+        // for the shortest script, which is then one block.
+        let old: Vec<String> = (0..20_000).map(|i| format!("line {i}")).collect();
+        let mut new: Vec<String> = old
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !(9000..10_000).contains(i))
+            .map(|(i, line)| {
+                if i % 10 == 5 {
+                    format!("{line}!")
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
+        new.extend((0..500).map(|i| format!("new {i}")));
+        let (old, new): (Vec<&str>, Vec<&str>) = (
+            old.iter().map(String::as_str).collect(),
+            new.iter().map(String::as_str).collect(),
+        );
+        let started = std::time::Instant::now();
+        let lines = diff(&old, &new);
+        // (It was 6 GB and most of a minute.)
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(changes_of(&lines, &old, &new) >= 5300);
+
+        // Within the limit, the shortest script still: 300 lines changed
+        // are 600 changes, among 3000 lines.
+        let old: Vec<String> = (0..3000).map(|i| format!("line {i}")).collect();
+        let new: Vec<String> = old
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                if i % 10 == 5 {
+                    format!("{line}!")
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
+        let (old, new): (Vec<&str>, Vec<&str>) = (
+            old.iter().map(String::as_str).collect(),
+            new.iter().map(String::as_str).collect(),
+        );
+        assert_eq!(changes_of(&diff(&old, &new), &old, &new), 600);
+
+        // Two texts with nothing in common.
+        let (a, b) = (vec!["a"; 5000], vec!["b"; 5000]);
+        assert_eq!(changes_of(&diff(&a, &b), &a, &b), 10_000);
     }
 
     #[test]

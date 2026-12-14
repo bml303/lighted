@@ -8,6 +8,7 @@ pub(crate) mod completion;
 pub(crate) mod doc;
 pub(crate) mod folds;
 pub(crate) mod guides;
+pub(crate) mod gutter;
 pub(crate) mod hints;
 pub(crate) mod hover;
 pub(crate) mod layout;
@@ -20,7 +21,7 @@ pub(crate) mod picture;
 pub(crate) mod preedit;
 pub(crate) mod preview;
 pub(crate) mod rects;
-mod render;
+pub(crate) mod render;
 mod scroll;
 pub(crate) mod search;
 pub(crate) mod sidebar;
@@ -120,6 +121,9 @@ pub(crate) struct WindowState {
     /// view whose minimap the mouse is held on.
     pub(crate) minimap: bool,
     pub(crate) minimap_drag: Option<usize>,
+    /// The graphics device is gone: nothing is drawn any more (see
+    /// `graphics_lost`).
+    pub(crate) graphics_lost: bool,
     /// The window cannot be seen (covered, minimized, the screen locked
     /// or asleep): nothing is drawn until it can.
     pub(crate) occluded: bool,
@@ -162,6 +166,9 @@ pub(crate) struct WindowState {
     pub(crate) git_asked: Option<crate::view::sidebar::GitAsked>,
     /// Wakes the event loop from another thread (git's answer, a PDF page).
     pub(crate) wake: Option<picture::Wake>,
+    /// The thread that asks git for the gutter's change marks, once
+    /// there was something to ask.
+    pub(crate) gutter: Option<gutter::Asker>,
     /// The folder shown in the sidebar, as a tree.
     pub(crate) sidebar_root: Option<std::path::PathBuf>,
     /// The directories of the tree that are open.
@@ -316,6 +323,15 @@ async fn graphics_adapter(
     Ok((instance, adapter))
 }
 
+/// The length to give a side of the surface for a window `side` pixels
+/// long: at least one, and not more than the device draws (`most`, 8192
+/// with the limits asked for). A window longer than that, across several
+/// large screens, was a surface the device refused, with a panic; it is
+/// now drawn `most` long and stretched.
+pub(crate) fn surface_side(side: u32, most: u32) -> u32 {
+    side.clamp(1, most.max(1))
+}
+
 impl WindowState {
     /// `folder` is the folder lighted is about to open (`lighted FOLDER`):
     /// the file tree starts there rather than where lighted was started.
@@ -351,8 +367,8 @@ impl WindowState {
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: swapchain_format,
-            width: physical.width.max(1),
-            height: physical.height.max(1),
+            width: surface_side(physical.width, device.limits().max_texture_dimension_2d),
+            height: surface_side(physical.height, device.limits().max_texture_dimension_2d),
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,
             view_formats: vec![],
@@ -483,6 +499,7 @@ impl WindowState {
             indent_guides: true,
             minimap: true,
             minimap_drag: None,
+            graphics_lost: false,
             occluded: false,
             preedit: String::new(),
             preedit_buffer,
@@ -498,6 +515,7 @@ impl WindowState {
             git_dir: None,
             sidebar_git: None,
             git_asked: None,
+            gutter: None,
             wake,
             sidebar_root,
             sidebar_expanded,
@@ -694,16 +712,6 @@ impl WindowState {
         (view.cursor, view.anchor) = (editor.cursor, editor.anchor);
     }
 
-    /// Recompute the change gutter for `editor` (Phase 3e): which lines
-    /// differ from HEAD, per `git diff`. Cheap enough to redo on tab
-    /// switches and saves; a real editor would cache per file.
-    pub(crate) fn update_gutter(&mut self, editor: &Editor) {
-        let lines = doc::changed_lines(editor);
-        for idx in self.views_of(self.active_doc()) {
-            self.views[idx].gutter_lines = lines.clone();
-        }
-    }
-
     /// Route a key press to the editor. Returns true if the editor changed.
     pub(crate) fn handle_key(
         &mut self,
@@ -830,5 +838,21 @@ impl WindowState {
             editor.anchor = editor.cursor;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::surface_side;
+
+    #[test]
+    fn the_surface_is_no_longer_than_the_device_draws() {
+        assert_eq!(surface_side(1920, 8192), 1920);
+        assert_eq!(surface_side(8192, 8192), 8192);
+        // Two 5120-pixel screens side by side.
+        assert_eq!(surface_side(10240, 8192), 8192);
+        // A window minimized, or not laid out yet.
+        assert_eq!(surface_side(0, 8192), 1);
+        assert_eq!(surface_side(0, 0), 1);
     }
 }

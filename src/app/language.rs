@@ -31,6 +31,24 @@ pub(crate) fn server_key(server: &language::Server, file: &std::path::Path) -> S
     format!("{} {}", server.program, root.display())
 }
 
+/// A server started on its thread, or not (`client` is `None`): for the
+/// workspace `key`, first needed by document `doc`.
+pub(crate) struct Started {
+    key: String,
+    program: &'static str,
+    language_id: &'static str,
+    doc: u64,
+    client: Option<lsp::LspClient>,
+}
+
+/// Is an edit worked out for version `edit_for` of a document one for its
+/// text as it is? The server was last told `told` (a version), of the
+/// text at `told_revision`; the text is now at `revision` (`None`: the
+/// document is gone).
+fn is_current(told: i64, revision: Option<u64>, told_revision: u64, edit_for: i64) -> bool {
+    edit_for == told && revision == Some(told_revision)
+}
+
 /// A document as a language server knows it.
 pub(crate) struct OpenDocument {
     /// The server it is open in (a key of `lsp_clients`) and its URI.
@@ -152,6 +170,57 @@ impl Application {
         }
     }
 
+    /// The servers that have started, or could not be (see
+    /// `open_in_server`; woken by `user_event`): their documents are
+    /// opened in them.
+    pub(crate) fn drain_lsp_started(&mut self) {
+        let mut any = false;
+        while let Ok(started) = self.lsp_started_rx.try_recv() {
+            any = true;
+            self.lsp_starting.remove(&started.key);
+            match started.client {
+                Some(client) => {
+                    self.lsp_clients.insert(started.key, client);
+                    self.lsp_unavailable.remove(started.program);
+                    self.lsp_failed_at.remove(started.program);
+                }
+                None => self.server_not_started(started.program, started.language_id, started.doc),
+            }
+        }
+        if any {
+            self.ensure_lsp();
+        }
+    }
+
+    /// The server `program` could not be started for document `doc`: it
+    /// is not tried again for it, nor for others right away, and the
+    /// status bar says how to install it.
+    fn server_not_started(&mut self, program: &'static str, language_id: &str, doc: u64) {
+        eprintln!("lighted: could not start {program}; no diagnostics for {language_id} files");
+        let tried = self.lsp_unavailable.entry(program).or_default();
+        tried.insert(doc);
+        self.lsp_failed_at
+            .insert(program, std::time::Instant::now());
+        self.hint_missing_server();
+    }
+
+    /// Is `version` of the document `uri` the text as it is now: the
+    /// version its server was last told of, with nothing changed since?
+    /// (True also for a document no server has open: there is nothing to
+    /// compare with.)
+    pub(crate) fn is_current_version(&self, uri: &str, version: i64) -> bool {
+        let Some((id, open)) = self.lsp_open.iter().find(|(_, open)| open.uri == uri) else {
+            return true;
+        };
+        let told = self.editors.iter().find(|editor| editor.id == *id);
+        is_current(
+            open.version,
+            told.map(|editor| editor.revision()),
+            open.revision,
+            version,
+        )
+    }
+
     /// Open document `doc` in the server for its language, if there is
     /// one and it is not open yet.
     fn open_in_server(&mut self, doc: usize) {
@@ -178,6 +247,9 @@ impl Application {
         // server and workspace: a file of another project gets its own.
         let root = workspace_root(std::path::Path::new(source), server.root_markers);
         let key = server_key(server, std::path::Path::new(source));
+        if self.lsp_starting.contains(&key) {
+            return; // on its way: see `drain_lsp_started`
+        }
         if !self.lsp_clients.contains_key(&key) {
             let id = editor.id;
             if self
@@ -202,34 +274,39 @@ impl Application {
             let Some(proxy) = self.lsp_wakeup.clone() else {
                 return; // window not up yet; try again on the next sync
             };
-            let client = lsp::LspClient::spawn(
-                server.program,
-                server.args,
-                &lsp::path_to_uri(&root),
-                move || {
-                    // Ignore send errors: the loop may be shutting down.
-                    let _ = proxy.send_event(());
-                },
-            );
-            match client {
-                Some(client) => {
-                    self.lsp_clients.insert(key.clone(), client);
-                    self.lsp_unavailable.remove(server.program);
-                    self.lsp_failed_at.remove(server.program);
+            // Started on a thread: the server is given up to ten
+            // seconds to answer `initialize`, and a slow one (a JVM, a
+            // cold disk, a server installed on first use) held the window
+            // for as long, at a click on a tab. The document is opened in
+            // it once it is there (`drain_lsp_started`).
+            let (tx, wake) = (self.lsp_started_tx.clone(), proxy.clone());
+            let (program, args, language_id) = (server.program, server.args, server.language_id);
+            let root_uri = lsp::path_to_uri(&root);
+            let starting = key.clone();
+            let spawned = std::thread::Builder::new()
+                .name("lsp-start".into())
+                .spawn(move || {
+                    let client = lsp::LspClient::spawn(program, args, &root_uri, move || {
+                        // Ignore send errors: the loop may be shutting down.
+                        let _ = proxy.send_event(());
+                    });
+                    let started = Started {
+                        key: starting,
+                        program,
+                        language_id,
+                        doc: id,
+                        client,
+                    };
+                    let _ = tx.send(started);
+                    let _ = wake.send_event(());
+                });
+            match spawned {
+                Ok(_) => {
+                    self.lsp_starting.insert(key);
                 }
-                None => {
-                    eprintln!(
-                        "lighted: could not start {}; no diagnostics for {} files",
-                        server.program, server.language_id
-                    );
-                    let tried = self.lsp_unavailable.entry(server.program).or_default();
-                    tried.insert(id);
-                    self.lsp_failed_at
-                        .insert(server.program, std::time::Instant::now());
-                    self.hint_missing_server();
-                    return;
-                }
+                Err(_) => self.server_not_started(program, language_id, id),
             }
+            return;
         }
         if let Some(client) = self.lsp_clients.get_mut(&key) {
             client.did_open(&uri, server.language_id, &server_text(editor));
@@ -378,6 +455,19 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_is_for_the_text_as_it_is_or_not_made() {
+        // The server was told version 4, of the text at revision 30.
+        // An edit for version 4, with nothing typed since: made.
+        assert!(is_current(4, Some(30), 30, 4));
+        // For version 3 (a change was on its way to the server): not.
+        assert!(!is_current(4, Some(30), 30, 3));
+        // For version 4, but typed on since, the server not yet told.
+        assert!(!is_current(4, Some(31), 30, 4));
+        // The document is gone.
+        assert!(!is_current(4, None, 30, 4));
+    }
 
     #[test]
     fn workspace_root_is_found_from_a_relative_path() {

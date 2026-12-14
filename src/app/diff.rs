@@ -24,7 +24,7 @@ fn diff_of(path: &Path) -> Result<Vec<DiffLine>, String> {
         return Err(format!("{name} is not in a git repository"));
     };
     if !git::is_tracked(&root, &rel) {
-        let text = std::fs::read_to_string(path).map_err(|err| format!("{name}: {err}"))?;
+        let text = crate::platform::read_text(path).map_err(|err| format!("{name}: {err}"))?;
         return Ok(text
             .lines()
             .enumerate()

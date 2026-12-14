@@ -52,6 +52,10 @@ pub(crate) struct Header {
     pub kept: bool,
     /// The folder open when it was kept: it comes back with that folder.
     pub folder: Option<PathBuf>,
+    /// Kept as a document of the session: one without a file, which is
+    /// the window's rather than a folder's, and comes back when lighted
+    /// is started without arguments.
+    pub session: bool,
 }
 
 impl Header {
@@ -62,6 +66,7 @@ impl Header {
             "disk_hash": self.disk_hash.map(|hash| hash.to_string()),
             "kept": self.kept,
             "folder": self.folder,
+            "session": self.session,
         })
         .to_string();
         line.push('\n');
@@ -75,6 +80,7 @@ impl Header {
             disk_hash: value["disk_hash"].as_str().and_then(|s| s.parse().ok()),
             kept: value["kept"].as_bool().unwrap_or(false),
             folder: value["folder"].as_str().map(PathBuf::from),
+            session: value["session"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -116,6 +122,41 @@ pub(crate) fn kept_file_name(id: u64) -> String {
     format!("kept-{}-{id}-{now}.backup", std::process::id())
 }
 
+/// Before process `pid` writes its first backup in `dir`: the backups
+/// there under its number are not its own. They are those of a lighted
+/// that ended without removing them (a crash, a power cut) and whose
+/// number the system has given out again, to this one. Left as they
+/// are, they looked like this lighted's own, so they were not restored,
+/// and its backups, numbered from the same start, were written over
+/// them. They are renamed to belong to no process: restored like any
+/// other lighted's that is gone. Returns how many there were.
+pub(crate) fn disown_previous(dir: &Path, pid: u32) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let mine = format!("{pid}-");
+    let mut disowned = 0;
+    for entry in entries.flatten() {
+        let file = entry.path();
+        let id = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".backup"))
+            .and_then(|stem| stem.strip_prefix(&mine))
+            .and_then(|id| id.parse::<u64>().ok());
+        if let Some(id) = id {
+            let left = file.with_file_name(format!("left-{pid}-{id}-{now}.backup"));
+            if std::fs::rename(&file, left).is_ok() {
+                disowned += 1;
+            }
+        }
+    }
+    disowned
+}
+
 /// Every backup in `dir`, by what its first line says; files that are not
 /// backups are passed over.
 pub(crate) fn list(dir: &Path) -> Vec<Found> {
@@ -129,7 +170,7 @@ pub(crate) fn list(dir: &Path) -> Vec<Found> {
             let file = entry.path();
             let name = file.file_stem()?.to_str()?;
             let owner = match name.split_once('-')? {
-                ("kept", _) => None,
+                ("kept" | "left", _) => None,
                 (pid, _) => Some(pid.parse().ok()?),
             };
             let mut line = String::new();
@@ -174,6 +215,19 @@ pub(crate) fn orphans(dir: &Path) -> Vec<Found> {
     found
 }
 
+/// `found` in the order it was written in, oldest first: by the time,
+/// and where that is the same (a file system may keep it to the second)
+/// by the number its name ends in, which counts up within a lighted.
+pub(crate) fn oldest_first(mut found: Vec<Found>) -> Vec<Found> {
+    let number = |found: &Found| -> u128 {
+        let stem = found.file.file_stem().and_then(|stem| stem.to_str());
+        stem.and_then(|stem| stem.rsplit('-').next()?.parse().ok())
+            .unwrap_or(0)
+    };
+    found.sort_by_key(|found| (found.modified, number(found)));
+    found
+}
+
 /// Write `bytes` to `path` whole or not at all: to a temporary file in
 /// the same folder, flushed to the disk, then renamed over `path`.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -206,11 +260,43 @@ fn temporary_beside(path: &Path) -> std::io::Result<PathBuf> {
 /// the file something else, written whole or not at all (as
 /// `write_atomically` does), so that a crash or a power cut in the middle
 /// leaves the file as it was: through a symbolic link to the file it
-/// names, with the file's permissions. Otherwise written in place, as
-/// before: a file with other names (hard links), one owned by someone
-/// else, one in a folder where no file can be made, and on Windows one
-/// that another program holds open.
+/// names, with the file's permissions, its group, and what else is
+/// attached to it (extended attributes, such as the Finder's tags, and
+/// access lists). Otherwise written in place, as before: a file with
+/// other names (hard links), one owned by someone else, one that may not
+/// be written (it is then not, and that is the error), one whose group
+/// or attributes cannot be given to a new file, one in a folder where no
+/// file can be made, and on Windows a hidden or system file and one that
+/// another program holds open.
+///
+/// If the new file cannot be written (the disk is full, say), that is the
+/// error, and the file stays as it was: writing it in place then would
+/// empty it first, for a text there is no room for.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_file_with(path, bytes, |file, bytes| {
+        file.write_all(bytes)?;
+        match file.sync_all() {
+            // (A file system that cannot flush: the file is written all
+            // the same, and replaces the old one whole.)
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                ) =>
+            {
+                Ok(())
+            }
+            flushed => flushed,
+        }
+    })
+}
+
+/// `write_file`, with `write` to put the bytes into the new file.
+fn write_file_with(
+    path: &Path,
+    bytes: &[u8],
+    write: impl Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     // The file itself, not a link to it.
     let target = crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let existing = std::fs::metadata(&target).ok();
@@ -221,17 +307,26 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return std::fs::write(&target, bytes);
     };
     let made = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
+        let file = std::fs::File::create(&temporary)?;
         if let Some(meta) = &existing {
             file.set_permissions(meta.permissions())?;
+            if !carry_over(&target, meta, &file) {
+                return Err(std::io::Error::other("not all of the file can be kept"));
+            }
         }
-        file.write_all(bytes)?;
-        file.sync_all()
+        Ok::<_, std::io::Error>(file)
     })();
-    if made.is_err() {
+    let Ok(mut file) = made else {
+        // (No file can be made here, or not one like it.)
         let _ = std::fs::remove_file(&temporary);
         return std::fs::write(&target, bytes);
+    };
+    if let Err(err) = write(&mut file, bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&temporary);
+        return Err(err);
     }
+    drop(file);
     if std::fs::rename(&temporary, &target).is_err() {
         let _ = std::fs::remove_file(&temporary);
         return std::fs::write(&target, bytes);
@@ -251,18 +346,150 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Can the file `meta` describes be replaced by a new one without
-/// becoming something else?
+/// becoming something else? (And may it be written at all: a new file
+/// in its place would get around its permissions.)
 #[cfg(unix)]
 fn replaceable(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: no arguments, no failure.
     let me = unsafe { libc::geteuid() };
-    meta.is_file() && meta.nlink() == 1 && meta.uid() == me
+    meta.is_file() && meta.nlink() == 1 && meta.uid() == me && meta.mode() & 0o200 != 0
+}
+
+#[cfg(windows)]
+fn replaceable(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // (Read-only, hidden, system: a new file would be none of them.)
+    const NOT_PLAIN: u32 = 0x1 | 0x2 | 0x4;
+    meta.is_file() && meta.file_attributes() & NOT_PLAIN == 0
+}
+
+#[cfg(not(any(unix, windows)))]
+fn replaceable(meta: &std::fs::Metadata) -> bool {
+    meta.is_file()
+}
+
+/// Give the new file `new`, which is to replace the one at `old` (`meta`
+/// describes it), what the old one has besides its text and permissions:
+/// its group, its extended attributes (the Finder's tags and comments,
+/// the mark of a downloaded file), its access list. False if it could not
+/// be given all of it: the old file is then written in place.
+#[cfg(unix)]
+fn carry_over(old: &Path, meta: &std::fs::Metadata, new: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let group = meta.gid();
+    if new.metadata().map(|now| now.gid()).ok() != Some(group) {
+        // SAFETY: an open file, and ids as the call takes them (the
+        // owner, all bits set, is left as it is).
+        let changed = unsafe { libc::fchown(new.as_raw_fd(), u32::MAX, group) };
+        if changed != 0 {
+            return false;
+        }
+    }
+    carry_attributes(old, new)
 }
 
 #[cfg(not(unix))]
-fn replaceable(meta: &std::fs::Metadata) -> bool {
-    meta.is_file()
+fn carry_over(_old: &Path, _meta: &std::fs::Metadata, _new: &std::fs::File) -> bool {
+    true
+}
+
+/// The extended attributes and the access list of `old`, given to `new`.
+#[cfg(target_vendor = "apple")]
+fn carry_attributes(old: &Path, new: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(old) = std::fs::File::open(old) else {
+        return false;
+    };
+    // SAFETY: two open files; no state is asked for.
+    let copied = unsafe {
+        libc::fcopyfile(
+            old.as_raw_fd(),
+            new.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
+        )
+    };
+    copied == 0
+}
+
+/// The extended attributes of `old`, given to `new`. (An access list is
+/// one of them here.) The system's own (`security.`) it gives a new file
+/// itself.
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    any(target_os = "linux", target_os = "android")
+))]
+fn carry_attributes(old: &Path, new: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(old.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY (all three calls): a path that ends in NUL, buffers of the
+    // sizes given, and the sizes the calls return checked before use.
+    let size = unsafe { libc::listxattr(path.as_ptr(), std::ptr::null_mut(), 0) };
+    if size <= 0 {
+        // (None, or a file system that has none.)
+        return true;
+    }
+    let mut names = vec![0u8; size as usize];
+    let size = unsafe { libc::listxattr(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+    if size < 0 {
+        return false;
+    }
+    names.truncate(size as usize);
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        if name.starts_with(b"security.") {
+            continue;
+        }
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        let size = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            return false;
+        }
+        let mut value = vec![0u8; size as usize];
+        let size = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if size < 0 {
+            return false;
+        }
+        let set = unsafe {
+            libc::fsetxattr(
+                new.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                size as usize,
+                0,
+            )
+        };
+        if set != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(any(target_os = "linux", target_os = "android"))
+))]
+fn carry_attributes(_old: &Path, _new: &std::fs::File) -> bool {
+    true
 }
 
 /// What the writer thread is asked to do.
@@ -373,6 +600,7 @@ mod tests {
             disk_hash: Some(u64::MAX - 3),
             kept: false,
             folder: None,
+            session: false,
         };
         let mut writer = Writer::start();
         writer.write(
@@ -385,6 +613,7 @@ mod tests {
             disk_hash: None,
             kept: false,
             folder: None,
+            session: false,
         };
         writer.write(dir.join(file_name(pid, 8)), &untitled, String::new());
         std::fs::write(dir.join("other.txt"), "not a backup").unwrap();
@@ -410,6 +639,38 @@ mod tests {
     }
 
     #[test]
+    fn backups_under_this_number_from_before_are_another_lighted_s() {
+        let dir = temp_dir("backup-number");
+        let me = std::process::id();
+        let header = Header {
+            path: None,
+            disk_hash: None,
+            kept: false,
+            folder: None,
+            session: false,
+        };
+        // A lighted that crashed had this number, and two documents;
+        // another, which runs (it has ours here), has one of its own.
+        let text = |text: &str| format!("{}{text}", header.to_line());
+        write_atomically(&dir.join(file_name(me, 1)), text("first").as_bytes()).unwrap();
+        write_atomically(&dir.join(file_name(me, 2)), text("second").as_bytes()).unwrap();
+        std::fs::write(dir.join(format!("{me}-notes.txt")), "not a backup").unwrap();
+        // Under our number they are taken for ours: not restored...
+        assert!(orphans(&dir).is_empty());
+
+        // ...until, starting, we say they are not: then they are anyone's
+        // to restore, and our own first backup does not write over them.
+        assert_eq!(disown_previous(&dir, me), 2);
+        assert_eq!(disown_previous(&dir, me), 0);
+        write_atomically(&dir.join(file_name(me, 1)), text("mine").as_bytes()).unwrap();
+        let mut left: Vec<String> = orphans(&dir).iter().map(|f| f.text().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["first", "second"]);
+        assert!(dir.join(format!("{me}-notes.txt")).exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_stopped_lighteds_backups_are_orphans() {
         let dir = temp_dir("backup-orphans");
         // A process number nothing runs as (above Linux's highest).
@@ -419,6 +680,7 @@ mod tests {
             disk_hash: None,
             kept: false,
             folder: None,
+            session: false,
         };
         write_atomically(&dir.join(file_name(gone, 1)), header.to_line().as_bytes()).unwrap();
         assert!(!lighted_running(gone));
@@ -440,12 +702,40 @@ mod tests {
             disk_hash: Some(5),
             kept: true,
             folder: Some(PathBuf::from("/p")),
+            session: false,
         };
         write_atomically(&dir.join(kept_file_name(3)), kept.to_line().as_bytes()).unwrap();
         let found = orphans(&dir);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].owner, None);
         assert_eq!(found[0].header, kept);
+        // (One written before a backup said whether it is the session's
+        // is not.)
+        let before = r#"{"path":null,"disk_hash":null,"kept":true,"folder":null}"#;
+        assert!(!Header::from_line(before).unwrap().session);
+
+        // The session's documents come back in the order they were kept
+        // in, also where the file system gives them all the same time:
+        // then by the number their names end in.
+        let note = Header {
+            path: None,
+            disk_hash: None,
+            kept: true,
+            folder: None,
+            session: true,
+        };
+        std::fs::remove_file(&found[0].file).unwrap();
+        for id in [2, 10, 9] {
+            let file = dir.join(format!("kept-1-{id}-{}.backup", 1000 + id));
+            write_backup(&file, note.to_line(), &format!("{id}\n")).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(at).unwrap();
+        }
+        let found = oldest_first(orphans(&dir));
+        assert!(found.iter().all(|found| found.header == note));
+        let texts: Vec<String> = found.iter().map(|f| f.text().unwrap()).collect();
+        assert_eq!(texts, ["2\n", "9\n", "10\n"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -473,6 +763,78 @@ mod tests {
         // A new file is made.
         write_file(&dir.join("b.txt"), b"b").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+
+        // When the new text cannot be written (a full disk), the file
+        // stays as it was, whole: it was written in place then, which
+        // emptied it first. Nothing is left beside it.
+        let full = |file: &mut std::fs::File, bytes: &[u8]| {
+            file.write_all(&bytes[..2])?;
+            Err(std::io::Error::other("no space left on device"))
+        };
+        let err = write_file_with(&file, b"newer", full).unwrap_err();
+        assert_eq!(err.to_string(), "no space left on device");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_what_is_attached_to_the_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = temp_dir("backup-attached");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+
+        // Another of my groups, if I have one.
+        let mine = std::process::Command::new("id").arg("-G").output().unwrap();
+        let mine = String::from_utf8_lossy(&mine.stdout).into_owned();
+        let was = std::fs::metadata(&file).unwrap().gid();
+        let other = mine
+            .split_whitespace()
+            .filter_map(|group| group.parse::<u32>().ok())
+            .find(|group| *group != was);
+        if let Some(other) = other {
+            let changed = std::process::Command::new("chgrp")
+                .arg(other.to_string())
+                .arg(&file)
+                .status();
+            assert!(changed.is_ok_and(|status| status.success()));
+        }
+        // An extended attribute, as the Finder's tags are.
+        let tagged = if cfg!(target_vendor = "apple") {
+            let set = std::process::Command::new("xattr")
+                .args(["-w", "com.example.tag", "red"])
+                .arg(&file)
+                .status();
+            set.is_ok_and(|status| status.success())
+        } else {
+            false
+        };
+
+        write_file(&file, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        if let Some(other) = other {
+            assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
+        }
+        if tagged {
+            let tag = std::process::Command::new("xattr")
+                .args(["-p", "com.example.tag"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&tag.stdout).trim(), "red");
+        }
+
+        // A file that may not be written is not: a new one in its place
+        // got around that, without a word.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // (Whoever may write everything is not held back by it.)
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(write_file(&file, b"newer").is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 

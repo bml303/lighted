@@ -4,8 +4,6 @@
 //! in `WindowState` is a *rendering* mirror that gets synced from this model
 //! whenever the document changes.
 
-use std::fs;
-
 use glyphon::Cursor;
 
 /// Padding around the text area, in physical pixels.
@@ -572,7 +570,20 @@ impl Editor {
         let mut disk_hash = None;
         let mut large = false;
         let (source, mut text) = match path {
-            Some(p) => match fs::read(p) {
+            // A name that is not Unicode text (Linux allows any bytes):
+            // lighted keeps names as text, and this one would be kept as
+            // another. Saved, the file went under that other name, a new
+            // file, and the save said all was well. It is not opened.
+            Some(p) if p.to_str().is_none() => {
+                unreadable = true;
+                let said = format!(
+                    "Could not open {}: its name is not Unicode text, which lighted keeps names as. \
+                     Rename the file to open it.\n",
+                    p.display()
+                );
+                (None, said)
+            }
+            Some(p) => match crate::platform::read_file(p) {
                 Ok(bytes) => {
                     disk_hash = Some(content_hash(&bytes));
                     large = bytes.len() > LARGE_FILE;
@@ -786,6 +797,13 @@ impl Editor {
         let changed = self.disk_hash != hash;
         self.disk_hash = hash;
         changed
+    }
+
+    /// Is the file's content, just read as `bytes`, other than what was
+    /// last read or written here? (`disk_changed` without remembering
+    /// it: for looking before a save.)
+    pub fn disk_differs(&self, bytes: impl AsRef<[u8]>) -> bool {
+        self.disk_hash != Some(content_hash(bytes.as_ref()))
     }
 
     /// Make the document's text that of `text` (its file's new content),
@@ -1808,19 +1826,36 @@ impl Editor {
 
     /// Replace each `(start, end)` range with its text, as a single undo
     /// step. The ranges are positions in the text as it is now, in any
-    /// order, and must not overlap. The cursor stays with the text it is
-    /// in. Returns the number of ranges.
+    /// order, and must not overlap. Where several start at the same place
+    /// (two insertions, say), their texts come in the order of the list,
+    /// as a language server means them. A text's line breaks may be of
+    /// any kind. The cursor stays with the text it is in. Returns the
+    /// number of ranges.
     pub fn apply_edits(&mut self, edits: &[(Pos, Pos, String)]) -> usize {
         if edits.is_empty() {
             return 0;
         }
-        let mut order: Vec<&(Pos, Pos, String)> = edits.iter().collect();
-        // Back to front, so earlier ranges keep their positions.
-        order.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+        let mut sorted: Vec<&(Pos, Pos, String)> = edits.iter().collect();
+        // (The sort keeps the order of those with the same start.)
+        sorted.sort_by_key(|(start, _, _)| *start);
+        // Those with the same start become one: made one after the other,
+        // each would be put before the text of the one made before it.
+        let mut order: Vec<(Pos, Pos, String)> = Vec::new();
+        for (start, end, text) in sorted {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            match order.last_mut() {
+                Some(last) if last.0 == *start => {
+                    last.1 = last.1.max(*end);
+                    last.2.push_str(&text);
+                }
+                _ => order.push((*start, *end, text)),
+            }
+        }
         self.push_undo(None);
         // The cursor follows the edits the way extra cursors do.
         self.extras = vec![(self.cursor, self.anchor)];
-        for (start, end, text) in order {
+        // Back to front, so earlier ranges keep their positions.
+        for (start, end, text) in order.iter().rev() {
             self.splice(*start, *end, text);
         }
         if let Some(cursor) = self.extras.pop() {
@@ -1872,9 +1907,12 @@ impl Editor {
         if rows.is_empty() {
             rows.push(*range.start());
         }
-        let indent = |line: &str| line.len() - line.trim_start().len();
+        // (Spaces and tabs only: the least indentation, counted in bytes,
+        // is then a place between two characters in every line. Counting
+        // a wider space of another line, it was not.)
+        let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
         let is_comment = |line: &str| {
-            let text = line.trim();
+            let text = line.trim_end().trim_start_matches([' ', '\t']);
             text.len() >= open.len() + close.len()
                 && text.starts_with(open)
                 && text.ends_with(close)
@@ -1909,10 +1947,12 @@ impl Editor {
                 }
                 self.splice(Pos::new(i, from), Pos::new(i, to), "");
             } else {
+                let at = Pos::new(i, column.min(indent(&line)));
                 if !close.is_empty() {
+                    // (After the opening mark, also in a line of spaces.)
+                    let end = end.max(at.index);
                     self.splice(Pos::new(i, end), Pos::new(i, end), &format!(" {close}"));
                 }
-                let at = Pos::new(i, column.min(indent(&line)));
                 self.splice(at, at, &format!("{open} "));
             }
         }
@@ -2720,6 +2760,60 @@ mod tests {
     }
 
     #[test]
+    fn comments_go_where_lines_are_indented_by_spaces_of_other_widths() {
+        // A space in one line, a wide one (three bytes) in the next: the
+        // least indentation, one byte, was a place inside the wide space,
+        // and commenting the two lines panicked.
+        let mut e = Editor::new_empty();
+        e.paste(" one\n\u{3000}two\n\u{a0}three");
+        e.anchor = Cursor::new(0, 0);
+        e.cursor = Cursor::new(2, 3);
+        e.toggle_comment("#", "");
+        // (The marks line up at the least indentation: none.)
+        assert_eq!(e.lines(), &["#  one", "# \u{3000}two", "# \u{a0}three"]);
+        e.toggle_comment("#", "");
+        assert_eq!(e.lines(), &[" one", "\u{3000}two", "\u{a0}three"]);
+        // With a mark to end the comment too.
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines()[1], "/* \u{3000}two */");
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines()[1], "\u{3000}two");
+
+        // A line of spaces alone: the closing mark went to its start,
+        // before the opening one.
+        let mut e = Editor::new_empty();
+        e.paste("    ");
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines(), &["    /*  */"]);
+    }
+
+    #[test]
+    fn edits_at_the_same_place_keep_the_order_of_the_list() {
+        let at = |line, from, to, text: &str| {
+            (Pos::new(line, from), Pos::new(line, to), text.to_string())
+        };
+        // Two insertions at one place (two imports a server adds): made
+        // back to front, the second came before the first.
+        let mut e = Editor::new_empty();
+        e.paste("use x;");
+        e.apply_edits(&[at(0, 4, 4, "A"), at(0, 4, 4, "B"), at(0, 0, 0, "// ")]);
+        assert_eq!(e.lines(), &["// use ABx;"]);
+        assert!(e.undo());
+        assert_eq!(e.lines(), &["use x;"]);
+        // An insertion, then a replacement from the same place: the
+        // replacement took the inserted text for part of its range.
+        let mut e = Editor::new_empty();
+        e.paste("foo");
+        e.apply_edits(&[at(0, 0, 0, "x"), at(0, 0, 3, "bar")]);
+        assert_eq!(e.lines(), &["xbar"]);
+        // A server's line breaks become the document's.
+        let mut e = Editor::new_empty();
+        e.paste("a");
+        e.apply_edits(&[at(0, 1, 1, "\r\nb\rc")]);
+        assert_eq!(e.lines(), &["a", "b", "c"]);
+    }
+
+    #[test]
     fn comments_that_have_to_end_get_both_marks() {
         let mut e = Editor::new_empty();
         e.paste("  <p>hi</p>\n");
@@ -3077,6 +3171,34 @@ mod tests {
         assert!(!e.dirty);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_is_not_text_is_not_opened_under_another() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("lighted-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // "café" as Latin-1 has it: no Unicode text.
+        let path = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+        // (Not every file system takes such a name: macOS's does not.)
+        if std::fs::write(&path, "one\n").is_ok() {
+            let e = Editor::load(Some(&path));
+            // It belongs to no file, so that no save can go elsewhere,
+            // and says why; the file is as it was.
+            assert_eq!(e.source, None);
+            assert!(e.read_only);
+            assert!(e.text().contains("its name is not Unicode text"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        }
+        // The same without the file: the name alone decides.
+        let e = Editor::load(Some(std::path::Path::new(std::ffi::OsStr::from_bytes(
+            b"/nowhere/caf\xe9.txt",
+        ))));
+        assert_eq!(e.source, None);
+        assert!(e.read_only);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn only_outside_changes_to_the_file_count_as_changed() {
         let path = std::env::temp_dir().join(format!("lighted-disk-{}.txt", std::process::id()));
@@ -3090,7 +3212,11 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert!(!e.disk_changed(&saved));
         // Someone else's content is — once.
+        // Looking does not remember: it differs until it is taken note of.
+        assert!(e.disk_differs("two\n"));
+        assert!(e.disk_differs("two\n"));
         assert!(e.disk_changed("two\n"));
+        assert!(!e.disk_differs("two\n"));
         assert!(!e.disk_changed("two\n"));
     }
 

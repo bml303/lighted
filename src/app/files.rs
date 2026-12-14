@@ -14,6 +14,9 @@ impl Application {
             self.request_dialog(DialogKind::SaveAs);
             return;
         };
+        if self.changed_under(doc) {
+            return;
+        }
         if self.settings.format_on_save {
             self.format_active(false);
         }
@@ -24,7 +27,7 @@ impl Application {
         if let Some(state) = self.window_state.as_mut() {
             state.rebuild_tabs(&self.editors);
             state.update_title(&self.editors[doc]);
-            state.update_gutter(&self.editors[doc]);
+            state.ask_gutter(doc, &self.editors[doc]);
             state.window.request_redraw();
         }
         self.notify_doc_change(); // servers hear of the save
@@ -56,6 +59,12 @@ impl Application {
                 untitled += 1;
                 continue;
             };
+            if self.changed_under(doc) {
+                failed = Some(format!(
+                    "{source} was changed on disk and is not saved: save again to overwrite that change"
+                ));
+                continue;
+            }
             if Some(doc) == active && self.settings.format_on_save {
                 self.format_active(false);
             }
@@ -67,10 +76,7 @@ impl Application {
                 Err(err) => failed = Some(format!("Could not save {source}: {err}")),
             }
             if let Some(state) = self.window_state.as_mut() {
-                let lines = crate::view::doc::changed_lines(&self.editors[doc]);
-                for view in state.views_of(doc) {
-                    state.views[view].gutter_lines = lines.clone();
-                }
+                state.ask_gutter(doc, &self.editors[doc]);
             }
         }
         if let (Some(state), Some(active)) = (self.window_state.as_mut(), active) {

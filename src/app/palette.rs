@@ -52,8 +52,79 @@ impl Application {
             self.notify(NO_FOLDER.to_string());
             return;
         };
-        let files = project::list_files(&root);
-        state.open_palette(PaletteMode::Files { root, files }, String::new());
+        // (Listed on a thread: `load_project`.)
+        let mode = PaletteMode::Files {
+            root: root.clone(),
+            files: Vec::new(),
+            loading: true,
+        };
+        state.open_palette(mode, String::new());
+        self.load_project(move || project::Loaded::Files {
+            files: project::list_files(&root),
+            root,
+        });
+    }
+
+    /// Have `load` get the project's files ready for the palette on a
+    /// thread; `drain_project` gives them to it. Listing them asks git,
+    /// and reading them for a search is up to 64 MB off the disk: on the
+    /// event loop, Go to File and Find in Files opened that much later,
+    /// with the window not answering until then.
+    fn load_project(&mut self, load: impl FnOnce() -> project::Loaded + Send + 'static) {
+        let (tx, wake) = (self.project_tx.clone(), self.lsp_wakeup.clone());
+        // (Without a thread to be had, the palette stays as it is.)
+        let _ = std::thread::Builder::new()
+            .name("project".into())
+            .spawn(move || {
+                let _ = tx.send(load());
+                if let Some(wake) = wake {
+                    let _ = wake.send_event(());
+                }
+            });
+    }
+
+    /// The project's files, listed or read by their thread (see
+    /// `load_project`; woken by `user_event`): the palette takes them, if
+    /// it is still open on them.
+    pub(crate) fn drain_project(&mut self) {
+        while let Ok(mut loaded) = self.project_rx.try_recv() {
+            // Open documents are searched as they are in their tabs.
+            if let project::Loaded::Texts { root, files } = &mut loaded {
+                self.search_open_documents(root, files);
+            }
+            let Some(state) = self.window_state.as_mut() else {
+                continue;
+            };
+            if state
+                .palette
+                .as_mut()
+                .is_some_and(|palette| palette.mode.take(loaded))
+            {
+                state.palette_refresh();
+                state.window.request_redraw();
+            }
+        }
+    }
+
+    /// Give `files`, read from the project at `root`, the text of those
+    /// that are open, unsaved changes included.
+    fn search_open_documents(&self, root: &std::path::Path, files: &mut [project::SearchFile]) {
+        let canonical_root =
+            crate::platform::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        for editor in &self.editors {
+            let relative = editor
+                .source
+                .as_deref()
+                .and_then(|source| crate::platform::canonicalize(source).ok())
+                .and_then(|path| Some(path.strip_prefix(&canonical_root).ok()?.to_owned()));
+            if let Some(relative) = relative
+                && let Some(file) = files
+                    .iter_mut()
+                    .find(|file| std::path::Path::new(&file.path) == relative)
+            {
+                file.text = editor.text();
+            }
+        }
     }
 
     /// Ctrl+Shift+F: open the project search, or close it if it is open.
@@ -73,22 +144,6 @@ impl Application {
             self.notify(NO_FOLDER.to_string());
             return;
         };
-        let mut files = project::load_texts(&root, &project::list_files(&root));
-        let canonical_root = crate::platform::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        for editor in &self.editors {
-            let relative = editor
-                .source
-                .as_deref()
-                .and_then(|source| crate::platform::canonicalize(source).ok())
-                .and_then(|path| Some(path.strip_prefix(&canonical_root).ok()?.to_owned()));
-            if let Some(relative) = relative
-                && let Some(file) = files
-                    .iter_mut()
-                    .find(|file| std::path::Path::new(&file.path) == relative)
-            {
-                file.text = editor.text();
-            }
-        }
         let query = self
             .editors
             .get(state.active_doc())
@@ -97,12 +152,17 @@ impl Application {
             .unwrap_or_default();
         state.open_palette(
             PaletteMode::Search {
-                root,
-                files,
+                root: root.clone(),
+                files: Vec::new(),
                 hits: Vec::new(),
+                loading: true,
             },
             query,
         );
+        self.load_project(move || project::Loaded::Texts {
+            files: project::load_texts(&root, &project::list_files(&root)),
+            root,
+        });
     }
 
     /// Select `start..end` on `line` of the active document and scroll it

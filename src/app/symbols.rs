@@ -18,12 +18,13 @@ use crate::app::preview::render_markdown;
 use crate::editor::Pos;
 use crate::lsp::{self, TextEdit};
 use crate::markdown::{Style, Tone};
-use crate::view::doc::changed_lines;
 use crate::view::palette::{PaletteMode, Place};
 use crate::view::style::lsp_char_to_byte;
 
 /// `text` with `edits` made to it. The edits are positions in `text` as
-/// it is, in any order.
+/// it is, in any order. Where several start at the same place, their
+/// texts come in the order of the list, as the protocol has it: two
+/// insertions `A`, `B` there give `AB`.
 pub(super) fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
     // Where each line starts.
     let starts: Vec<usize> = std::iter::once(0)
@@ -42,12 +43,21 @@ pub(super) fn apply_text_edits(text: &str, edits: &[TextEdit]) -> String {
         .iter()
         .map(|edit| (offset(edit.start), offset(edit.end), edit.new_text.as_str()))
         .collect();
-    // Back to front, so earlier ranges keep their offsets.
-    ranges.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
-    let mut out = text.to_string();
+    // Front to back, those with the same start in the order of the list
+    // (the sort keeps it): what is between the ranges is copied.
+    ranges.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
     for (start, end, new_text) in ranges {
-        out.replace_range(start..end.max(start), new_text);
+        // (A range that starts inside the one before, which a server must
+        // not send, adds its text and takes only what is still there.)
+        if start > done {
+            out.push_str(&text[done..start]);
+        }
+        out.push_str(new_text);
+        done = done.max(end).max(start);
     }
+    out.push_str(&text[done..]);
     out
 }
 
@@ -167,7 +177,7 @@ impl Application {
                 None => {
                     let lines = match self.editor_of(&path) {
                         Some(doc) => self.editors[doc].lines().to_vec(),
-                        None => std::fs::read_to_string(&path)
+                        None => crate::platform::read_text(&path)
                             .map(|text| text.lines().map(String::from).collect())
                             .unwrap_or_default(),
                     };
@@ -315,7 +325,6 @@ impl Application {
         files: Vec<(String, Vec<TextEdit>)>,
         save_clean: bool,
     ) -> Result<(usize, usize), String> {
-        let active = self.window_state.as_ref().map(|s| s.active_doc());
         // First see that every change can be made; then make them all.
         enum Target {
             Open(usize),
@@ -337,7 +346,7 @@ impl Application {
                     return Err(format!("Save {name} first: it would be changed, too"));
                 }
                 Some(doc) => Target::Open(doc),
-                None => match std::fs::read_to_string(&path) {
+                None => match crate::platform::read_text(&path) {
                     Ok(text) => Target::OnDisk(path, text),
                     Err(err) => {
                         return Err(format!("Nothing changed: {}: {err}", path.display()));
@@ -364,14 +373,8 @@ impl Application {
                     {
                         failed.push(format!("{source}: {err}"));
                     }
-                    if Some(doc) != active
-                        && let Some(state) = self.window_state.as_mut()
-                    {
-                        // (Its views catch up in `sync_background_views`.)
-                        let lines = changed_lines(&self.editors[doc]);
-                        for view in state.views_of(doc) {
-                            state.views[view].gutter_lines = lines.clone();
-                        }
+                    if let Some(state) = self.window_state.as_mut() {
+                        state.ask_gutter(doc, &self.editors[doc]);
                     }
                 }
                 Target::OnDisk(path, text) => {
@@ -478,6 +481,18 @@ impl Application {
         let edits = lsp::parse_workspace_edit(&params["edit"]);
         if edits.is_empty() {
             return serde_json::json!({ "applied": true });
+        }
+        // The edit says which version of each document it was worked out
+        // for. Typed on since, its places are no longer those of the
+        // text: made all the same, it changed what stands there now. The
+        // server is told it was not applied, and why.
+        let stale = lsp::workspace_edit_versions(&params["edit"])
+            .iter()
+            .any(|(uri, version)| !self.is_current_version(uri, *version));
+        if stale {
+            let problem = "Nothing changed: the text was edited meanwhile".to_string();
+            self.notify(problem.clone());
+            return serde_json::json!({ "applied": false, "failureReason": problem });
         }
         match self.apply_workspace_edit(edits, false) {
             Ok(_) => serde_json::json!({ "applied": true }),
@@ -627,6 +642,25 @@ mod tests {
             "a\nb"
         );
         assert_eq!(apply_text_edits("a", &[]), "a");
+    }
+
+    #[test]
+    fn edits_at_the_same_place_keep_the_order_of_the_list() {
+        // Two insertions: they were made back to front, each before the
+        // other's text, which gave "BA".
+        let at = |text| edit((0, 4), (0, 4), text);
+        assert_eq!(
+            apply_text_edits("use x;\n", &[at("A"), at("B")]),
+            "use ABx;\n"
+        );
+        // An insertion, then a replacement from the same place: the
+        // replacement took the inserted text for part of its range.
+        let edits = [edit((0, 0), (0, 0), "x"), edit((0, 0), (0, 3), "bar")];
+        assert_eq!(apply_text_edits("foo\n", &edits), "xbar\n");
+        // Ranges that overlap, which no server should send, do not take
+        // the text apart (they were an index out of range).
+        let edits = [edit((0, 1), (0, 3), "X"), edit((0, 2), (0, 5), "Y")];
+        assert_eq!(apply_text_edits("abcdefg\n", &edits), "aXYfg\n");
     }
 
     /// `signature_response` finds the label's lines among the rendered

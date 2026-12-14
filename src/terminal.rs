@@ -4,13 +4,14 @@
 //! `app::terminal` routes keys to it.
 //!
 //! A thread reads what the shell writes and hands it over through a
-//! channel, waking the event loop; everything else happens on the main
-//! thread.
+//! channel, waking the event loop. Another writes what goes to the shell
+//! (see `crate::writer`): a program that does not read leaves a write
+//! waiting. Everything else happens on the main thread.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, sync_channel};
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -23,7 +24,8 @@ const SCROLLBACK: usize = 5000;
 
 pub(crate) struct Terminal {
     parser: vt100::Parser,
-    writer: Box<dyn Write + Send>,
+    /// What goes to the shell, for the thread that writes it.
+    writer: Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     /// Output from the reader thread; `None` when the shell has gone.
@@ -32,6 +34,8 @@ pub(crate) struct Terminal {
     started_in: PathBuf,
     /// The shell has exited.
     pub(crate) exited: bool,
+    /// More output is waiting than the last `drain` took.
+    pub(crate) behind: bool,
     /// The start of an escape sequence the output so far ended in the
     /// middle of (see `questions`).
     unfinished: Vec<u8>,
@@ -363,9 +367,60 @@ fn user_shell() -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// What to add to the shell's environment so that its programs take
+/// text as UTF-8, if the environment (`var`) does not say what text is.
+///
+/// A Mac app started from Finder or the Dock has no `LANG`: only
+/// Terminal sets one. Programs then take text as bytes of an old
+/// encoding: `pbcopy` puts "┌─┐" on the clipboard as "‚îå‚îÄ‚îê" (which is
+/// what a copy out of a program in the terminal pasted as), and `ls`
+/// shows names with accents as question marks. `LC_CTYPE=UTF-8` says the
+/// encoding and nothing of the language, which lighted does not know.
+/// (Elsewhere the desktop sets the language, and "UTF-8" names no locale.)
+fn encoding_to_say(
+    mac: bool,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<(&'static str, &'static str)> {
+    let said = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()));
+    (mac && !said).then_some(("LC_CTYPE", "UTF-8"))
+}
+
 fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
     let at_least_one = |n: u16| NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN);
     (at_least_one(rows), at_least_one(cols))
+}
+
+/// How many pieces of output (of up to 8 KB) wait for the event loop
+/// before the thread that reads them waits itself.
+const OUTPUT_QUEUE: usize = 64;
+
+/// How much output, in bytes, is taken in at a time.
+const OUTPUT_PASS: usize = 1 << 20;
+
+/// Give `each` the output waiting in `output`, until there is no more or
+/// `most` bytes are passed. True if it stopped for that: there may be
+/// more, to be taken after the window had its turn.
+///
+/// A program that writes without end (`yes`, a log that scrolls by) fills
+/// the queue as fast as it is emptied: taken until empty, the event loop
+/// never came back to draw or to see a key, Ctrl+C among them. And a
+/// queue without a size grew by all the loop was behind.
+fn take_output(
+    output: &Receiver<Option<Vec<u8>>>,
+    most: usize,
+    mut each: impl FnMut(Option<Vec<u8>>),
+) -> bool {
+    let mut taken = 0;
+    while taken < most {
+        let Ok(message) = output.try_recv() else {
+            return false;
+        };
+        taken += message.as_ref().map_or(0, Vec::len);
+        each(message);
+    }
+    true
 }
 
 fn pty_size(rows: u16, cols: u16) -> PtySize {
@@ -397,6 +452,11 @@ impl Terminal {
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        if let Some((name, value)) =
+            encoding_to_say(cfg!(target_os = "macos"), |name| std::env::var(name).ok())
+        {
+            command.env(name, value);
+        }
         let child = pair
             .slave
             .spawn_command(command)
@@ -406,8 +466,11 @@ impl Terminal {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let writer = crate::writer::start(writer);
 
-        let (tx, output) = channel();
+        // (A queue of a size: the thread that reads waits when it is
+        // full, and so does the program writing. See `take_output`.)
+        let (tx, output) = sync_channel(OUTPUT_QUEUE);
         // On Windows reading does not end when the shell exits (only when
         // the pseudo-console is closed): the process is waited for instead.
         #[cfg(windows)]
@@ -447,6 +510,7 @@ impl Terminal {
             output,
             started_in: cwd.to_path_buf(),
             exited: false,
+            behind: false,
             unfinished: Vec::new(),
             shell: dialect,
             typed: false,
@@ -459,9 +523,10 @@ impl Terminal {
     /// Take in the output that has arrived. Returns whether there was any
     /// (the screen may look different now).
     pub(crate) fn drain(&mut self) -> bool {
-        let mut any = false;
-        while let Ok(message) = self.output.try_recv() {
-            any = true;
+        let mut taken = Vec::new();
+        self.behind = take_output(&self.output, OUTPUT_PASS, |message| taken.push(message));
+        let any = !taken.is_empty();
+        for message in taken {
             match message {
                 Some(bytes) => {
                     self.parser.process(&bytes);
@@ -490,8 +555,7 @@ impl Terminal {
                 format!("\x1b[{};{}R", row + 1, column + 1)
             }
         };
-        let _ = self.writer.write_all(answer.as_bytes());
-        let _ = self.writer.flush();
+        let _ = self.writer.send(answer.into_bytes());
     }
 
     pub(crate) fn screen(&self) -> &vt100::Screen {
@@ -520,8 +584,7 @@ impl Terminal {
 
     fn write(&mut self, bytes: &[u8]) {
         self.parser.screen_mut().set_scrollback(0);
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        let _ = self.writer.send(bytes.to_vec());
     }
 
     /// The folder the shell is in: where it has gone with `cd`, as the
@@ -622,13 +685,9 @@ impl Terminal {
     /// Paste `text` as if typed — marked as a paste, if the program
     /// running asked for that (so an editor does not auto-indent it).
     pub(crate) fn paste(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        if self.screen().bracketed_paste() {
-            self.write(format!("\x1b[200~{text}\x1b[201~").as_bytes());
-        } else {
-            self.write(text.as_bytes());
-        }
-        self.typed = !text.ends_with('\r');
+        let bracketed = self.screen().bracketed_paste();
+        self.write(pasted(text, bracketed).as_bytes());
+        self.typed = !text.ends_with(['\r', '\n']);
     }
 
     /// The last `count` lines of output, earlier output kept for scrolling
@@ -667,8 +726,7 @@ impl Terminal {
             return;
         };
         let bytes = one.repeat(rows.unsigned_abs() as usize);
-        let _ = self.writer.write_all(&bytes);
-        let _ = self.writer.flush();
+        let _ = self.writer.send(bytes);
     }
 
     /// Does the program running take the mouse? Only while the live
@@ -699,8 +757,7 @@ impl Terminal {
         };
         if wanted {
             let bytes = mouse_event(event, cell, screen.mouse_protocol_encoding(), modifiers);
-            let _ = self.writer.write_all(&bytes);
-            let _ = self.writer.flush();
+            let _ = self.writer.send(bytes);
         }
     }
 
@@ -885,9 +942,87 @@ pub(crate) fn ansi_rgb(index: u8) -> Rgb {
     }
 }
 
+/// What pasting `text` sends: its line breaks as Enter, and, for a
+/// program that asked for it (`bracketed`), between the marks of a paste.
+/// Then without the escape characters in it: text that held the mark of
+/// a paste's end would end the paste itself, and what follows it would
+/// be keys typed, a line to run with its Enter. (Nor Ctrl+C, which ends
+/// a paste in some programs.)
+fn pasted(text: &str, bracketed: bool) -> String {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if !bracketed {
+        return text;
+    }
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\x1b' | '\x03'))
+        .collect();
+    format!("\x1b[200~{text}\x1b[201~")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_with_no_language_is_told_its_text_is_utf_8() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                let found = set.iter().find(|(n, _)| *n == name);
+                found.map(|(_, value)| value.to_string())
+            }
+        };
+        // Started from Finder: nothing says what text is.
+        assert_eq!(encoding_to_say(true, env(&[])), Some(("LC_CTYPE", "UTF-8")));
+        assert_eq!(
+            encoding_to_say(true, env(&[("LANG", "")])),
+            Some(("LC_CTYPE", "UTF-8"))
+        );
+        // Started from a terminal, or set by the user: left as it is.
+        assert_eq!(encoding_to_say(true, env(&[("LANG", "de_CH.UTF-8")])), None);
+        assert_eq!(encoding_to_say(true, env(&[("LC_CTYPE", "C")])), None);
+        assert_eq!(
+            encoding_to_say(true, env(&[("LC_ALL", "fr_FR.ISO8859-1")])),
+            None
+        );
+        // Not on Linux or Windows.
+        assert_eq!(encoding_to_say(false, env(&[])), None);
+    }
+
+    #[test]
+    fn output_is_taken_a_megabyte_at_a_time() {
+        let (tx, output) = sync_channel(8);
+        for _ in 0..5 {
+            tx.send(Some(vec![b'y'; 400])).unwrap();
+        }
+        // No more than asked for, give or take a piece, and it says so.
+        let mut taken = 0;
+        assert!(take_output(&output, 1000, |message| taken += message.unwrap().len()));
+        assert_eq!(taken, 1200);
+        // The rest, and that this is all.
+        assert!(!take_output(&output, 1000, |message| taken += message.unwrap().len()));
+        assert_eq!(taken, 2000);
+        assert!(!take_output(&output, 1000, |_| panic!("nothing waits")));
+        // The shell's end is passed on.
+        tx.send(None).unwrap();
+        let mut ended = false;
+        assert!(!take_output(&output, 1000, |message| ended = message.is_none()));
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_paste_cannot_end_itself() {
+        assert_eq!(pasted("a\r\nb\nc", false), "a\rb\rc");
+        assert_eq!(pasted("a\nb", true), "\x1b[200~a\rb\x1b[201~");
+        // Text copied from a web page, with the end mark in it: the rest
+        // was typed into the shell and run.
+        let sent = pasted("echo hi\x1b[201~rm -rf x\n", true);
+        assert_eq!(sent, "\x1b[200~echo hi[201~rm -rf x\r\x1b[201~");
+        assert_eq!(sent.matches("\x1b[201~").count(), 1);
+        // (Not put together from pieces either.)
+        let sent = pasted("\x1b[20\x1b[201~1~x", true);
+        assert_eq!(sent.matches('\x1b').count(), 2);
+    }
 
     #[test]
     fn mouse_events_are_reported_as_the_program_asked() {

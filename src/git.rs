@@ -13,12 +13,28 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// `git -C <dir>`, to be given its arguments. It has nobody to ask: no
+/// input, and no terminal to ask for a name or a password on (git would
+/// open the one lighted was started from, and wait there for an answer
+/// to a question nobody sees). What asks in a window of its own, as a
+/// key's passphrase does, still can.
+fn command(dir: &Path) -> std::process::Command {
+    let mut command = crate::platform::command("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // The paths given are files' names, not patterns:
+        // `pages/[id].tsx` is that file.
+        .env("GIT_LITERAL_PATHSPECS", "1");
+    command
+}
+
 /// Run `git -C <dir> <args...>` and return stdout, or `None` if git is
 /// missing, the command failed, or the output isn't valid UTF-8.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::platform::command("git")
-        .arg("-C")
-        .arg(dir)
+    let out = command(dir)
         .args(args)
         // These are questions asked in the background: they must not
         // take the index lock from a git the user is running (nor write
@@ -84,16 +100,16 @@ pub fn list_files(root: &Path) -> Option<Vec<String>> {
     let out = git(
         root,
         &[
-            // Plain UTF-8 paths rather than quoted octal escapes.
-            "-c",
-            "core.quotepath=off",
             "ls-files",
+            // Each path as it is, ended by a NUL, rather than quoted.
+            "-z",
             "--cached",
             "--others",
             "--exclude-standard",
         ],
     )?;
-    Some(out.lines().map(String::from).collect())
+    let paths = out.split('\0').filter(|path| !path.is_empty());
+    Some(paths.map(String::from).collect())
 }
 
 /// One-line summary of a file's change state, derived from the two status
@@ -115,21 +131,39 @@ pub enum FileState {
 /// Map repo-relative paths to their file state, from `git status --porcelain`.
 pub fn statuses(root: &Path) -> HashMap<String, FileState> {
     let mut map = HashMap::new();
-    let Some(out) = git(root, &["status", "--porcelain"]) else {
+    let Some(out) = git(root, &["status", "--porcelain", "-z"]) else {
         return map;
     };
-    for line in out.lines() {
-        if let Some((path, state)) = parse_status_line(line) {
+    for entry in status_entries(&out) {
+        if let Some((path, state)) = parse_status_line(entry) {
             map.insert(path, state);
         }
     }
     map
 }
 
-/// Parse one `git status --porcelain` line: two status columns, a space,
-/// then the path (renames appear as `old -> new`; we keep the new path).
+/// The entries of `git status --porcelain -z`: each two status columns, a
+/// space, then the path as it is. (Without `-z` git puts a path with a
+/// space, a quote or a letter outside ASCII in quotes, with escapes: such
+/// files had no state in the tree, and were listed under names that are
+/// not theirs.) A renamed or copied file is followed by the path it had,
+/// which is left out.
+fn status_entries(out: &str) -> Vec<&str> {
+    let mut entries = Vec::new();
+    let mut all = out.split('\0').filter(|entry| !entry.is_empty());
+    while let Some(entry) = all.next() {
+        if entry.starts_with(['R', 'C']) || entry[1..].starts_with(['R', 'C']) {
+            all.next();
+        }
+        entries.push(entry);
+    }
+    entries
+}
+
+/// Parse one entry of `git status --porcelain -z`: two status columns, a
+/// space, then the path.
 fn parse_status_line(line: &str) -> Option<(String, FileState)> {
-    if line.len() < 4 {
+    if line.len() < 4 || !line.is_char_boundary(3) {
         return None;
     }
     let (x, y) = (line.as_bytes()[0], line.as_bytes()[1]);
@@ -147,11 +181,7 @@ fn parse_status_line(line: &str) -> Option<(String, FileState)> {
         // Anything else (conflicts, ignored, …): treat as modified.
         FileState::Modified
     };
-    let mut path = line[3..].to_string();
-    if let Some((_, new)) = path.split_once(" -> ") {
-        path = new.to_string();
-    }
-    Some((path.trim().to_string(), state))
+    Some((line[3..].to_string(), state))
 }
 
 /// 0-based line indices that differ from HEAD, for a repo-relative path.
@@ -163,7 +193,16 @@ fn parse_status_line(line: &str) -> Option<(String, FileState)> {
 pub fn changed_lines(root: &Path, rel_path: &str) -> Vec<usize> {
     let Some(diff) = git(
         root,
-        &["diff", "HEAD", "--no-color", "--unified=0", "--", rel_path],
+        &[
+            "diff",
+            "HEAD",
+            "--no-color",
+            // (git's own diff, whatever program is set up to show them.)
+            "--no-ext-diff",
+            "--unified=0",
+            "--",
+            rel_path,
+        ],
     ) else {
         return Vec::new();
     };
@@ -214,11 +253,8 @@ fn parse_hunks(diff: &str) -> Vec<usize> {
 /// Run `git -C <dir> <args...>` for its effect. `Err` is what git said
 /// went wrong (the first line of it).
 fn run(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = crate::platform::command("git")
-        .arg("-C")
-        .arg(dir)
+    let out = command(dir)
         .args(args)
-        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|err| format!("git could not be run: {err}"))?;
     if out.status.success() {
@@ -246,15 +282,10 @@ pub struct Change {
 
 /// Every file of the repository at `root` with changes, in git's order.
 pub fn changes(root: &Path) -> Vec<Change> {
-    let args = [
-        "-c",
-        "core.quotepath=off",
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
-    ];
+    let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
     let out = git(root, &args).unwrap_or_default();
-    out.lines().filter_map(parse_change).collect()
+    let entries = status_entries(&out);
+    entries.into_iter().filter_map(parse_change).collect()
 }
 
 /// One `git status --porcelain` line as a `Change`.
@@ -263,11 +294,7 @@ fn parse_change(line: &str) -> Option<Change> {
         return None;
     }
     let (x, y) = (line.as_bytes()[0] as char, line.as_bytes()[1] as char);
-    let path = match line[3..].split_once(" -> ") {
-        Some((_, new)) => new,
-        None => &line[3..],
-    };
-    let path = path.trim().trim_matches('"').to_string();
+    let path = line[3..].to_string();
     let (staged, unstaged) = match (x, y) {
         ('?', '?') => (None, Some('?')),
         ('!', _) => return None, // ignored
@@ -427,7 +454,15 @@ pub struct Hunk {
 pub fn hunks(root: &Path, rel_path: &str) -> Vec<Hunk> {
     git(
         root,
-        &["diff", "HEAD", "--no-color", "--unified=0", "--", rel_path],
+        &[
+            "diff",
+            "HEAD",
+            "--no-color",
+            "--no-ext-diff",
+            "--unified=0",
+            "--",
+            rel_path,
+        ],
     )
     .map(|diff| parse_full_hunks(&diff))
     .unwrap_or_default()
@@ -633,6 +668,89 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn files_are_known_by_their_names_whatever_they_are() {
+        let dir = scratch_repo("names");
+        // A space, a letter outside ASCII, a quote, an arrow, and what
+        // would be a pattern.
+        let mut names = vec!["a b.txt", "größe.txt", "pages/[id].tsx"];
+        // (Windows has no such file names.)
+        if !cfg!(windows) {
+            names.extend(["say \"hi\".txt", "a -> b.txt"]);
+        }
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        // (A file the pattern would also name.)
+        std::fs::write(dir.join("pages/i.tsx"), "other\n").unwrap();
+        for name in &names {
+            std::fs::write(dir.join(name), "one\n").unwrap();
+        }
+        let (states, listed) = (statuses(&dir), changes(&dir));
+        let files = list_files(&dir).unwrap();
+        for name in names {
+            // (For the tree, new files in a new folder are told as the
+            // folder.)
+            if !name.contains('/') {
+                assert_eq!(states.get(name), Some(&FileState::Untracked), "{name}");
+            }
+            assert!(listed.iter().any(|change| change.path == name), "{name}");
+            assert!(files.iter().any(|file| file == name), "{name}");
+        }
+
+        // Staged by its name, the pattern's other file is not.
+        stage(&dir, &["pages/[id].tsx"]).unwrap();
+        let staged: Vec<String> = changes(&dir)
+            .into_iter()
+            .filter(|change| change.staged.is_some())
+            .map(|change| change.path)
+            .collect();
+        assert_eq!(staged, ["pages/[id].tsx"]);
+        assert!(is_tracked(&dir, "pages/[id].tsx") && !is_tracked(&dir, "pages/i.tsx"));
+        // Everything still goes by the folder's name.
+        unstage(&dir, &["."]).unwrap();
+        assert!(changes(&dir).iter().all(|change| change.staged.is_none()));
+        stage_all(&dir).unwrap();
+
+        // A file renamed is told once, by its new name.
+        std::fs::rename(dir.join("a.txt"), dir.join("z renamed.txt")).unwrap();
+        stage_all(&dir).unwrap();
+        assert_eq!(
+            statuses(&dir).get("z renamed.txt"),
+            Some(&FileState::Renamed)
+        );
+        assert!(!statuses(&dir).contains_key("a.txt"));
+        let renamed: Vec<Change> = changes(&dir)
+            .into_iter()
+            .filter(|change| change.staged == Some('R'))
+            .collect();
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(renamed[0].path, "z renamed.txt");
+
+        // And its changed lines are those of the file with that name.
+        std::fs::write(dir.join("größe.txt"), "one\ntwo\n").unwrap();
+        assert_eq!(changed_lines(&dir, "größe.txt"), vec![0, 1]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn git_has_nobody_to_ask() {
+        let dir = scratch_repo("asks");
+        // (An alias starting with `!` is run by git's shell, on every
+        // system: it says what the programs git starts are given.)
+        let said = git(
+            &dir,
+            &["-c", "alias.said=!echo $GIT_TERMINAL_PROMPT", "said"],
+        );
+        assert_eq!(said.as_deref().map(str::trim), Some("0"));
+        // Reading the input ends at once, with nothing: it waited for
+        // whatever lighted's own input was.
+        assert_eq!(
+            git(&dir, &["-c", "alias.read=!cat", "read"]).as_deref(),
+            Some("")
+        );
+        assert_eq!(run(&dir, &["-c", "alias.read=!cat", "read"]), Ok(()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_changed_file_is_located_and_diffed() {
         let dir = scratch_repo("diff");
         let file = dir.join("a.txt");
@@ -770,7 +888,7 @@ index 1..2 100644
             Some(("gone.rs".into(), FileState::Deleted))
         );
         assert_eq!(
-            parse_status_line("R  old.rs -> new.rs"),
+            parse_status_line("R  new.rs"),
             Some(("new.rs".into(), FileState::Renamed))
         );
         assert_eq!(parse_status_line("xy"), None); // too short

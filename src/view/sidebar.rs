@@ -41,31 +41,44 @@ pub(crate) struct SidebarGit {
     at: Instant,
     repo: Option<PathBuf>,
     branch: String,
-    /// The files' states, by their path in the repository.
+    /// The files' states, by their path in the repository (asked for the
+    /// file tree, which colors its rows by them).
     statuses: HashMap<String, git::FileState>,
+    /// The files with changes (asked for the source-control list, which
+    /// lists them): `None` if git was asked for the tree.
+    changes: Option<Vec<git::Change>>,
 }
 
-/// Ask git about `root`: its repository, the branch, and (if `statuses`)
-/// the files' states. Three programs started, a tenth of a second each on
-/// Windows: the file tree asks on a thread of its own (`ask_git_aside`).
-fn ask_git(root: PathBuf, statuses: bool) -> SidebarGit {
+/// Ask git about `root`: its repository, the branch, and the files'
+/// states for the file tree, or with `changes` the files with changes for
+/// the source-control list. Three programs started, a tenth of a second
+/// each on Windows, and `git status` takes as long as the repository is
+/// large: asked on a thread of its own (`ask_git_aside`).
+fn ask_git(root: PathBuf, changes: bool) -> SidebarGit {
     let repo = git::repo_root(&root);
     SidebarGit {
         branch: repo.as_deref().and_then(git::branch).unwrap_or_default(),
         statuses: match repo.as_deref() {
-            Some(repo) if statuses => git::statuses(repo),
+            Some(repo) if !changes => git::statuses(repo),
             _ => HashMap::new(),
         },
+        changes: changes.then(|| repo.as_deref().map(git::changes).unwrap_or_default()),
         repo,
         root,
         at: Instant::now(),
     }
 }
 
+/// A question to git that has no answer yet, and the one to ask when it
+/// has (the folder, and whether for the source-control list): something
+/// changed again meanwhile. One git at a time: a rebase or a build
+/// changes files by the hundred, and each change started another.
 /// An answer of git's on its way (see `ask_git_aside`), for `root`.
 pub(crate) struct GitAsked {
     root: PathBuf,
+    changes: bool,
     answer: std::sync::mpsc::Receiver<SidebarGit>,
+    again: Option<(PathBuf, bool)>,
 }
 
 /// One row in the file-tree sidebar.
@@ -99,8 +112,8 @@ pub(crate) enum ChangeRow {
 }
 
 /// The rows of the source-control list for the repository at `repo`, on
-/// `branch`: the staged changes, then the others.
-fn change_rows(repo: &Path, branch: &str) -> Vec<SidebarEntry> {
+/// `branch`, with the files `changes`: the staged ones, then the others.
+fn change_rows(repo: &Path, branch: &str, changes: &[git::Change]) -> Vec<SidebarEntry> {
     let row = |name: String, path: PathBuf, change| SidebarEntry {
         name,
         path,
@@ -109,7 +122,6 @@ fn change_rows(repo: &Path, branch: &str) -> Vec<SidebarEntry> {
         state: None,
         change: Some(change),
     };
-    let changes = git::changes(repo);
     let mut rows = vec![row(
         format!("⎇ {branch}"),
         repo.to_path_buf(),
@@ -356,27 +368,37 @@ impl WindowState {
         self.rebuild_sidebar_with(true);
     }
 
-    /// Ask git about `root` for the file tree on a thread of its own; the
-    /// answer wakes the event loop, which takes it (`drain_git`). An answer
-    /// still on its way for an earlier question is no longer waited for.
-    fn ask_git_aside(&mut self, root: PathBuf) {
+    /// Ask git about `root` on a thread of its own, for the file tree or
+    /// (`changes`) the source-control list; the answer wakes the event
+    /// loop, which takes it (`drain_git`). While an answer is on its way,
+    /// the question is kept, and asked when it has come.
+    fn ask_git_aside(&mut self, root: PathBuf, changes: bool) {
+        if let Some(asked) = self.git_asked.as_mut() {
+            asked.again = Some((root, changes));
+            return;
+        }
         let (tell, answer) = std::sync::mpsc::channel();
         let wake = self.wake.clone();
         let asked = root.clone();
         let started = std::thread::Builder::new()
             .name("git".into())
             .spawn(move || {
-                if tell.send(ask_git(asked, true)).is_ok()
+                if tell.send(ask_git(asked, changes)).is_ok()
                     && let Some(wake) = wake
                 {
                     wake();
                 }
             });
         self.git_asked = match started {
-            Ok(_) => Some(GitAsked { root, answer }),
+            Ok(_) => Some(GitAsked {
+                root,
+                changes,
+                answer,
+                again: None,
+            }),
             // (No thread to be had: asked here, then.)
             Err(_) => {
-                self.sidebar_git = Some(ask_git(root, true));
+                self.sidebar_git = Some(ask_git(root, changes));
                 None
             }
         };
@@ -392,18 +414,34 @@ impl WindowState {
             Ok(git) => git,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.git_asked = None; // (the thread went without answering)
+                // (The thread went without answering.)
+                let again = self.git_asked.take().and_then(|asked| asked.again);
+                if let Some((root, changes)) = again {
+                    self.ask_git_aside(root, changes);
+                }
                 return false;
             }
         };
-        self.git_asked = None;
-        // (The tree may have moved on to another folder meanwhile.)
-        if Some(&git.root) != self.sidebar_root.as_ref() {
-            return false;
+        let again = self.git_asked.take().and_then(|asked| asked.again);
+        // (The sidebar may have moved on to another folder meanwhile, or
+        // from the tree to the list of changes.)
+        let wanted = Some(&git.root) == self.sidebar_root.as_ref()
+            && git.changes.is_some() == self.sidebar_changes;
+        if wanted {
+            self.sidebar_git = Some(git);
         }
-        self.sidebar_git = Some(git);
-        self.rebuild_sidebar_with(false);
-        true
+        // What changed while git was answering: asked now, if it is
+        // still what the sidebar shows.
+        if let Some((root, changes)) = again
+            && Some(&root) == self.sidebar_root.as_ref()
+            && changes == self.sidebar_changes
+        {
+            self.ask_git_aside(root, changes);
+        }
+        if wanted {
+            self.rebuild_sidebar_with(false);
+        }
+        wanted
     }
 
     /// `rebuild_sidebar` with what git said of the same folder a moment
@@ -419,8 +457,9 @@ impl WindowState {
     ///
     /// The file tree does not wait for git: it is listed at once, with the
     /// colors git gave its folder before (none for another folder), and
-    /// again when git's answer comes (`drain_git`). The source-control list
-    /// is what git says, and waits for it.
+    /// again when git's answer comes (`drain_git`). So is the
+    /// source-control list, with the changes git named last (it waited for
+    /// git here, at every change of a file while it showed).
     fn rebuild_sidebar_with(&mut self, fresh: bool) {
         let selected = self
             .sidebar_entries
@@ -429,30 +468,33 @@ impl WindowState {
 
         let mut entries = Vec::new();
         let root = self.sidebar_root.clone();
+        let changes = self.sidebar_changes;
+        if self
+            .sidebar_git
+            .as_ref()
+            .is_some_and(|git| Some(&git.root) != root.as_ref())
+        {
+            self.sidebar_git = None;
+        }
+        let asking = self
+            .git_asked
+            .as_ref()
+            .is_some_and(|asked| Some(&asked.root) == root.as_ref() && asked.changes == changes);
         let reuse = !fresh
-            && (self.sidebar_git.as_ref().is_some_and(|git| {
-                Some(&git.root) == root.as_ref() && git.at.elapsed() < GIT_REUSE
-            }) || self
-                .git_asked
-                .as_ref()
-                .is_some_and(|asked| Some(&asked.root) == root.as_ref()));
+            && (asking
+                || self
+                    .sidebar_git
+                    .as_ref()
+                    // (What git said for the tree does not list the
+                    // changes, nor the other way around: but it has the
+                    // repository and the branch, until the answer comes.)
+                    .is_some_and(|git| {
+                        git.changes.is_some() == changes && git.at.elapsed() < GIT_REUSE
+                    }));
         if !reuse {
             match root {
-                Some(root) if !self.sidebar_changes => {
-                    if self
-                        .sidebar_git
-                        .as_ref()
-                        .is_some_and(|git| git.root != root)
-                    {
-                        self.sidebar_git = None;
-                    }
-                    self.ask_git_aside(root);
-                }
-                root => {
-                    self.git_asked = None;
-                    // (Only the tree colors its rows by the files' states.)
-                    self.sidebar_git = root.map(|root| ask_git(root, false));
-                }
+                Some(root) => self.ask_git_aside(root, changes),
+                None => self.git_asked = None,
             }
         }
         let repo = self.sidebar_git.as_ref().and_then(|git| git.repo.clone());
@@ -468,17 +510,38 @@ impl WindowState {
             .map(|repo| repo.join(".git"))
             .filter(|dir| dir.is_dir());
         if self.sidebar_changes {
-            entries = match repo.as_deref() {
-                Some(repo) => change_rows(repo, &self.branch),
-                None => vec![SidebarEntry {
-                    name: "Not a git repository".into(),
+            let git = self.sidebar_git.as_ref();
+            let note = match (git, repo.as_deref()) {
+                (
+                    Some(SidebarGit {
+                        changes: Some(changes),
+                        ..
+                    }),
+                    Some(repo),
+                ) => {
+                    entries = change_rows(repo, &self.branch, changes);
+                    None
+                }
+                (
+                    Some(SidebarGit {
+                        changes: Some(_), ..
+                    }),
+                    None,
+                ) => Some("Not a git repository"),
+                (None, _) if self.sidebar_root.is_none() => Some("Not a git repository"),
+                // (No answer yet: it is on its way.)
+                _ => Some("Asking git…"),
+            };
+            if let Some(note) = note {
+                entries = vec![SidebarEntry {
+                    name: note.into(),
                     path: PathBuf::new(),
                     is_dir: false,
                     depth: 0,
                     state: None,
                     change: Some(ChangeRow::Note),
-                }],
-            };
+                }];
+            }
         } else if self.sidebar_root.is_none() {
             entries = vec![SidebarEntry {
                 name: "No folder open".into(),
@@ -600,18 +663,23 @@ mod tests {
         if git::repo_root(Path::new(env!("CARGO_MANIFEST_DIR"))).is_none() {
             return;
         }
-        let here = ask_git(PathBuf::from(env!("CARGO_MANIFEST_DIR")), true);
+        let here = ask_git(PathBuf::from(env!("CARGO_MANIFEST_DIR")), false);
         assert!(here.repo.is_some());
         assert!(!here.branch.is_empty());
 
         let outside = std::env::temp_dir().join(format!("lighted-no-git-{}", std::process::id()));
         std::fs::create_dir_all(&outside).unwrap();
-        let none = ask_git(outside.clone(), true);
+        let none = ask_git(outside.clone(), false);
         let _ = std::fs::remove_dir_all(&outside);
         // (The temporary folder may itself be inside a repository.)
         if none.repo.is_none() {
             assert!(none.branch.is_empty() && none.statuses.is_empty());
         }
+        // For the tree, the files' states; for the source-control list,
+        // the files with changes.
+        assert!(here.changes.is_none());
+        let listed = ask_git(PathBuf::from(env!("CARGO_MANIFEST_DIR")), true);
+        assert!(listed.changes.is_some() && listed.statuses.is_empty());
     }
 
     #[test]
@@ -665,7 +733,7 @@ mod tests {
     fn the_source_control_list_has_staged_changes_first() {
         let repo = crate::git::tests::scratch_repo("rows");
         let listed = |repo: &Path| -> Vec<(String, ChangeRow)> {
-            change_rows(repo, "main")
+            change_rows(repo, "main", &git::changes(repo))
                 .into_iter()
                 .map(|row| (row.name, row.change.unwrap()))
                 .collect()

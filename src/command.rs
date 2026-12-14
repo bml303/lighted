@@ -431,6 +431,15 @@ impl Mods {
     }
 }
 
+/// The key `code` stands for: the numpad's Enter is Enter, in a binding
+/// and in a document alike.
+pub(crate) fn main_key(code: KeyCode) -> KeyCode {
+    match code {
+        KeyCode::NumpadEnter => KeyCode::Enter,
+        code => code,
+    }
+}
+
 /// Named (non-character) keys: the name used in binding strings, the name
 /// shown to the user, and the physical key.
 const NAMED_KEYS: &[(&str, &str, KeyCode)] = &[
@@ -536,6 +545,7 @@ impl Chord {
         let PhysicalKey::Code(code) = physical else {
             return None;
         };
+        let code = main_key(code);
         // Named keys first, by physical key. Otherwise the character the
         // layout produces — except Space, which is a named key above.
         let key = if NAMED_KEYS.iter().any(|k| k.2 == code) {
@@ -1189,6 +1199,16 @@ mod tests {
             mods(true, false, false),
         );
         assert_eq!(keymap.lookup(&enter.unwrap()), Some(Command::ReplaceAll));
+
+        // The numpad's Enter is Enter.
+        assert_eq!(main_key(KeyCode::NumpadEnter), KeyCode::Enter);
+        assert_eq!(main_key(KeyCode::KeyA), KeyCode::KeyA);
+        let numpad = Chord::from_key(
+            &Key::Named(winit::keyboard::NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::NumpadEnter),
+            mods(true, false, false),
+        );
+        assert_eq!(keymap.lookup(&numpad.unwrap()), Some(Command::ReplaceAll));
 
         // Plain typing is not bound.
         let a = Chord::from_key(

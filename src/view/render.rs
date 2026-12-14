@@ -8,6 +8,7 @@ use crate::view::bars::BarButton;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
     STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabHit,
+    tab_strip,
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
@@ -29,7 +30,73 @@ fn zoom_area(area: &mut TextArea, scale: f32) {
 /// How many shaped words are kept at most, about: some tens of MB.
 const SHAPED_WORDS_KEPT: usize = 100_000;
 
+/// Prepare text with `prepare`. If the glyph atlas is full, `trim` it
+/// and prepare once more: trimming lets the glyphs go that nothing has
+/// used since it was last trimmed, as room is needed. (Without that the
+/// atlas only grew, to its largest size, and a glyph more was a panic.)
+fn prepare_making_room<S>(
+    state: &mut S,
+    mut prepare: impl FnMut(&mut S) -> Result<(), glyphon::PrepareError>,
+    mut trim: impl FnMut(&mut S),
+) -> Result<(), glyphon::PrepareError> {
+    match prepare(state) {
+        Err(glyphon::PrepareError::AtlasFull) => {
+            trim(state);
+            prepare(state)
+        }
+        prepared => prepared,
+    }
+}
+
+/// The window's title once nothing more can be drawn in it.
+const GRAPHICS_LOST: &str =
+    "lighted cannot draw any more (the graphics device was lost) — save, quit and start it again";
+
+/// Set when it is time to lose the graphics device (see `lose_device_later`).
+static LOSE_DEVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For trying what a lost graphics device does, which is hard to come by:
+/// with `LIGHTED_LOSE_DEVICE=10` in the environment, the device is
+/// destroyed ten seconds after the window is made.
+pub(crate) fn lose_device_later(wake: Option<crate::view::picture::Wake>) {
+    let Some(seconds) = std::env::var("LIGHTED_LOSE_DEVICE")
+        .ok()
+        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        LOSE_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+}
+
 impl WindowState {
+    /// Lose the graphics device, if it is time to (see
+    /// `lose_device_later`; woken by `user_event`).
+    pub(crate) fn lose_device_if_asked(&mut self) {
+        if LOSE_DEVICE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("lighted: destroying the graphics device, as LIGHTED_LOSE_DEVICE asks");
+            self.device.destroy();
+            self.window.request_redraw();
+        }
+    }
+
+    /// The graphics device is gone, and nothing more can be drawn. That
+    /// was a panic, which took what was unsaved in the last seconds with
+    /// it; now lighted goes on undrawn, the documents and their keys as
+    /// they were (Save saves, Quit quits), and the window's title, which
+    /// the system draws, says so.
+    fn graphics_lost(&mut self) {
+        if !std::mem::replace(&mut self.graphics_lost, true) {
+            eprintln!("lighted: the graphics device was lost");
+            self.window.set_title(GRAPHICS_LOST);
+        }
+    }
+
     /// Grow the vertex buffer if this frame needs more capacity.
     pub(crate) fn ensure_vertex_capacity(&mut self, vertex_count: usize) {
         let needed = (vertex_count * std::mem::size_of::<RectVertex>()) as u64;
@@ -71,22 +138,27 @@ impl WindowState {
         );
 
         // --- tab bar layout (also stored for click hit-testing) --------------
-        // Every pane has its tabs above it; those that don't fit are cut
-        // off at the pane's edge.
+        // Every pane has its tabs above it; when they do not all fit,
+        // the one it shows is in view (see `tab_strip`), and the others
+        // are cut off at the pane's edges.
         self.tab_hit_rects.clear();
         for (p, pane) in self.panes.list.iter().enumerate() {
             let (pane_x, pane_w) = self.pane_rect(p);
-            let mut x = pane_x;
-            for &index in &pane.tabs {
-                let Some(tw) = self.tab_widths.get(index) else {
-                    continue;
-                };
-                if x >= pane_x + pane_w {
-                    break;
-                }
-                let w = tw.min(pane_x + pane_w - x);
-                self.tab_hit_rects.push(TabHit { index, x, w });
-                x += w;
+            let tabs: Vec<(usize, f32)> = pane
+                .tabs
+                .iter()
+                .filter_map(|&index| Some((index, *self.tab_widths.get(index)?)))
+                .collect();
+            let widths: Vec<f32> = tabs.iter().map(|(_, width)| *width).collect();
+            let current = tabs.iter().position(|(index, _)| *index == pane.current);
+            for (place, x, w, whole, cut) in tab_strip(&widths, current, pane_w) {
+                self.tab_hit_rects.push(TabHit {
+                    index: tabs[place].0,
+                    x: pane_x + x,
+                    w,
+                    label_x: pane_x + whole,
+                    cut,
+                });
             }
         }
         // The documents on screen: (pane, view) for each pane.
@@ -218,7 +290,7 @@ impl WindowState {
             let current = shown.iter().any(|(_, v)| *v == hit.index);
             areas.push(TextArea {
                 buffer: buf,
-                left: hit.x + TAB_PADDING_X,
+                left: hit.label_x + TAB_PADDING_X,
                 top: label_top,
                 scale: 1.0,
                 bounds: TextBounds {
@@ -398,17 +470,28 @@ impl WindowState {
         }
 
         // Shape + rasterize any dirty glyphs into the atlas.
-        self.text_renderer
-            .prepare(
-                &self.device,
-                &self.queue,
+        let prepared = {
+            let (device, queue, viewport) = (&self.device, &self.queue, &self.viewport);
+            let mut parts = (
+                &mut self.text_renderer,
                 &mut self.font_system,
                 &mut self.atlas,
-                &self.viewport,
-                areas,
                 &mut self.swash_cache,
+            );
+            prepare_making_room(
+                &mut parts,
+                |(renderer, fonts, atlas, cache)| {
+                    let areas = areas.iter().cloned();
+                    renderer.prepare(device, queue, fonts, atlas, viewport, areas, cache)
+                },
+                |(_, _, atlas, _)| atlas.trim(),
             )
-            .expect("failed to prepare text");
+        };
+        if prepared.is_err() {
+            // (More glyphs in one frame than the atlas holds: the text
+            // stays as the last frame had it.)
+            eprintln!("lighted: the glyph atlas is full");
+        }
 
         // --- geometry: cursor + selection, in screen space -------------------
         let cursor_pos = self.views[self.active]
@@ -998,6 +1081,9 @@ impl WindowState {
             bytemuck::bytes_of(&viewport_uniforms),
         );
 
+        if self.graphics_lost {
+            return;
+        }
         // Acquire the next swapchain image.
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
@@ -1005,22 +1091,35 @@ impl WindowState {
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.surface_config);
+                self.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                // (Given back first: configuring the surface while its
+                // frame is out is an error, which wgpu makes a panic.)
+                drop(frame);
                 self.surface.configure(&self.device, &self.surface_config);
                 self.window.request_redraw();
                 return;
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface = self
-                    .instance
-                    .create_surface(self.window.clone())
-                    .expect("recreate surface");
-                self.surface.configure(&self.device, &self.surface_config);
-                self.window.request_redraw();
+                match self.instance.create_surface(self.window.clone()) {
+                    Ok(surface) => {
+                        self.surface = surface;
+                        self.surface.configure(&self.device, &self.surface_config);
+                        self.window.request_redraw();
+                    }
+                    Err(_) => self.graphics_lost(),
+                }
                 return;
             }
+            // (What a lost device comes as: a driver updated or reset, a
+            // remote session taking the display, a GPU unplugged.)
             wgpu::CurrentSurfaceTexture::Validation => {
-                panic!("surface validation error");
+                self.graphics_lost();
+                return;
             }
         };
 
@@ -1068,18 +1167,32 @@ impl WindowState {
                 custom_glyphs: &[],
             }];
             zoom_area(&mut overlay_areas[0], self.scale());
-            self.overlay_renderer
-                .prepare(
-                    &self.device,
-                    &self.queue,
-                    &mut self.font_system,
-                    &mut self.atlas,
-                    &self.viewport,
-                    overlay_areas,
-                    &mut self.swash_cache,
-                )
-                .expect("failed to prepare overlay text");
-            true
+            let (device, queue, viewport) = (&self.device, &self.queue, &self.viewport);
+            let mut parts = (
+                &mut self.overlay_renderer,
+                &mut self.font_system,
+                &mut self.atlas,
+                &mut self.swash_cache,
+            );
+            let mut trimmed = false;
+            let prepared = prepare_making_room(
+                &mut parts,
+                |(renderer, fonts, atlas, cache)| {
+                    let areas = overlay_areas.iter().cloned();
+                    renderer.prepare(device, queue, fonts, atlas, viewport, areas, cache)
+                },
+                |(_, _, atlas, _)| {
+                    atlas.trim();
+                    trimmed = true;
+                },
+            );
+            // (Room was made after the document's text was prepared: its
+            // glyphs are the last to go, but the next frame prepares them
+            // again, as in use.)
+            if trimmed {
+                self.window.request_redraw();
+            }
+            prepared.is_ok()
         } else {
             false
         };
@@ -1156,8 +1269,10 @@ impl WindowState {
         // counter, making this frame's glyphs eviction candidates while the
         // submitted commands may still be in flight on the GPU; a later frame
         // needing atlas space would then overwrite rects those draws sample
-        // (solid black boxes over text). Atlas growth is bounded by the
-        // glyph/color variants we actually use, so not trimming is safe here.
+        // (solid black boxes over text). So the atlas only grows, by the
+        // glyphs of every zoom step, display scale and font size used, and
+        // of CJK text many: it is trimmed when it is full, and only then
+        // (see `prepare_making_room`), rather than that being a panic.
     }
 
     /// Selection highlight rectangles of view `idx` in screen space, for a
@@ -1368,5 +1483,38 @@ impl WindowState {
             self.status_buffer
                 .shape_until_scroll(&mut self.font_system, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glyphon::PrepareError::AtlasFull;
+
+    #[test]
+    fn a_full_atlas_is_trimmed_and_the_text_prepared_again() {
+        // (The state: how often it was prepared, and trimmed.)
+        let prepare_with = |room_after_trims: usize| {
+            let mut counts = (0, 0);
+            let prepared = prepare_making_room(
+                &mut counts,
+                |(prepared, trimmed)| {
+                    *prepared += 1;
+                    if *trimmed >= room_after_trims {
+                        Ok(())
+                    } else {
+                        Err(AtlasFull)
+                    }
+                },
+                |(_, trimmed)| *trimmed += 1,
+            );
+            (prepared, counts)
+        };
+        // Room: prepared once, nothing trimmed.
+        assert_eq!(prepare_with(0), (Ok(()), (1, 0)));
+        // Full (it was a panic): trimmed, and prepared again.
+        assert_eq!(prepare_with(1), (Ok(()), (2, 1)));
+        // Full even so: an error to go on from, after one more try.
+        assert_eq!(prepare_with(2), (Err(AtlasFull), (2, 1)));
     }
 }

@@ -203,10 +203,13 @@ impl WindowState {
         let Some(idx) = self.minimap_drag else {
             return;
         };
-        let (Some((_, my, _, mh)), Some(editor)) = (
-            self.minimap_rect(idx),
-            self.views.get(idx).and_then(|view| editors.get(view.doc)),
-        ) else {
+        // (Its view may be gone: a tab closed by a key while the mouse
+        // is held.)
+        let Some(editor) = self.views.get(idx).and_then(|view| editors.get(view.doc)) else {
+            self.minimap_drag = None;
+            return;
+        };
+        let Some((_, my, _, mh)) = self.minimap_rect(idx) else {
             return;
         };
         let lines = editor.lines().len();

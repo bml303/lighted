@@ -44,6 +44,17 @@ fn with_first(mut folders: Vec<PathBuf>, folder: &Path) -> Vec<PathBuf> {
     folders
 }
 
+/// The list as it goes on file. A folder whose name is not Unicode text
+/// (Linux allows any bytes) cannot be written there and is left out: it
+/// made the whole list unwritable, and the file was written empty.
+fn list_json(folders: &[PathBuf]) -> String {
+    let names: Vec<&str> = folders
+        .iter()
+        .filter_map(|folder| folder.to_str())
+        .collect();
+    serde_json::to_string_pretty(&names).unwrap_or_default()
+}
+
 /// Put `folder` first in the list on file.
 fn remember(folder: &Path) {
     let Some(path) = recent_path() else {
@@ -51,7 +62,7 @@ fn remember(folder: &Path) {
     };
     let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
     let folders = with_first(stored(), &folder);
-    let mut json = serde_json::to_string_pretty(&folders).unwrap_or_default();
+    let mut json = list_json(&folders);
     json.push('\n');
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -118,6 +129,16 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_name_is_not_text_does_not_empty_the_list() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/p/caf\xe9"));
+        let json = list_json(&[PathBuf::from("/a"), odd, PathBuf::from("/b")]);
+        let read: Vec<String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, ["/a", "/b"]);
+    }
 
     #[test]
     fn the_folder_opened_goes_first_once() {

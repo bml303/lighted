@@ -25,22 +25,67 @@ const PALETTE_ROWS: usize = 12;
 /// Space between the box's edge and its rows.
 const PALETTE_PAD: f32 = 4.0;
 
+impl PaletteMode {
+    /// Take what a thread got ready (`loaded`), if this is what was
+    /// waiting for it: the files of the same project, for the same list.
+    /// True if it was. (The palette may have been closed meanwhile, or
+    /// opened on something else.)
+    pub(crate) fn take(&mut self, loaded: crate::project::Loaded) -> bool {
+        use crate::project::Loaded;
+        match (self, loaded) {
+            (
+                PaletteMode::Files {
+                    root,
+                    files,
+                    loading: loading @ true,
+                },
+                Loaded::Files {
+                    root: of,
+                    files: listed,
+                },
+            ) if *root == of => {
+                (*files, *loading) = (listed, false);
+                true
+            }
+            (
+                PaletteMode::Search {
+                    root,
+                    files,
+                    loading: loading @ true,
+                    ..
+                },
+                Loaded::Texts {
+                    root: of,
+                    files: read,
+                },
+            ) if *root == of => {
+                (*files, *loading) = (read, false);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// What the palette lists.
 pub(crate) enum PaletteMode {
     /// Every command (rows from `WindowState::palette_labels`).
     Commands,
     /// The files of the project at `root`, as paths relative to it.
+    /// `loading`: they are being listed, on a thread.
     Files {
         root: std::path::PathBuf,
         files: Vec<String>,
+        loading: bool,
     },
     /// The lines of the project at `root` that contain the query. `files`
     /// is the text being searched, `hits` the lines found for the current
-    /// query.
+    /// query. `loading`: the files are being read, on a thread.
     Search {
         root: std::path::PathBuf,
         files: Vec<SearchFile>,
         hits: Vec<Hit>,
+        loading: bool,
     },
     /// The places a symbol is used (see `app::symbols`); the query
     /// narrows them down.
@@ -99,7 +144,8 @@ pub(crate) enum PaletteMode {
         /// Typing does not narrow the choices down: they are listed only
         /// while nothing is typed, and anything typed is the answer. For a
         /// question whose choices grant something (running a command),
-        /// so that a typed "run it later" is not taken for "Run it".
+        /// so that a typed "run it later" is not taken for "Run it". The
+        /// last choice of such a question is the one that grants nothing.
         strict: bool,
     },
     /// Folders opened before (see `app::recent`), most recent first, to
@@ -266,7 +312,10 @@ impl WindowState {
 
     /// Open the palette on an agent's question: `question` wrapped to the
     /// palette's width (at most `QUESTION_LINES` lines), and the answers
-    /// it offers.
+    /// it offers. One whose answers grant something (`strict`) gets the
+    /// lines there is room for; if that is not all of it, only its last
+    /// answer is offered, which grants nothing: what is not shown whole
+    /// cannot be allowed.
     pub(crate) fn open_question(
         &mut self,
         id: u64,
@@ -277,12 +326,21 @@ impl WindowState {
         let width = FILE_PALETTE_WIDTH.min(self.width() - 40.0).max(100.0);
         let char_width = self.char_width * MENU_FONT / self.font_size;
         let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).max(10);
-        let mut lines = wrap(question, columns);
-        if lines.len() > QUESTION_LINES {
-            lines.truncate(QUESTION_LINES);
-            if let Some(last) = lines.last_mut() {
-                last.push('…');
-            }
+        let most = if strict {
+            // (Below them: the input's row, and the answers.)
+            let below = 1 + choices.len() + 1;
+            let room = (self.height() - TOP_BAR_HEIGHT - 6.0 - PALETTE_PAD * 2.0) / MENU_ROW_HEIGHT;
+            (room.max(0.0) as usize)
+                .saturating_sub(below)
+                .clamp(1, STRICT_QUESTION_LINES)
+        } else {
+            QUESTION_LINES
+        };
+        let (mut lines, whole) = question_lines(question, columns, most);
+        let mut choices = choices;
+        if strict && !whole {
+            lines.push("(Not shown whole: in a larger window it can be allowed.)".to_string());
+            choices = choices.split_off(choices.len().saturating_sub(1));
         }
         let mode = PaletteMode::Question {
             id,
@@ -505,8 +563,12 @@ impl WindowState {
         let index = *palette.matches.get(palette.selected)?;
         Some(match &palette.mode {
             PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
-            PaletteMode::Files { root, files } => PaletteChoice::File(root.join(files.get(index)?)),
-            PaletteMode::Search { root, files, hits } => {
+            PaletteMode::Files { root, files, .. } => {
+                PaletteChoice::File(root.join(files.get(index)?))
+            }
+            PaletteMode::Search {
+                root, files, hits, ..
+            } => {
                 let hit = hits.get(index)?;
                 PaletteChoice::Location {
                     path: root.join(&files.get(hit.file)?.path),
@@ -627,19 +689,7 @@ impl WindowState {
             _ => {}
         }
         let rows = wrap_ranges(&input, columns.max(10));
-        // The selection, on each row it is on (rows after the first are
-        // indented by two).
-        palette.selection_cells = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(row, range)| {
-                let start = selected.start.max(range.start);
-                let end = selected.end.min(range.end);
-                let indent = if row == 0 { 0 } else { 2 };
-                let column = indent + input[range.start..start.min(end)].chars().count();
-                (start < end).then(|| (row, column, column + input[start..end].chars().count()))
-            })
-            .collect();
+        palette.selection_cells = selection_cells(&input, &rows, selected);
         palette.caret_cell = selection.is_empty().then(|| {
             // On the last row starting at or before it.
             let row = rows.iter().rposition(|r| r.start <= caret).unwrap_or(0);
@@ -653,6 +703,8 @@ impl WindowState {
         if palette.matches.is_empty() {
             text.push_str(match &palette.mode {
                 PaletteMode::Commands => "\n  no matching commands",
+                PaletteMode::Files { loading: true, .. } => "\n  listing the project's files…",
+                PaletteMode::Search { loading: true, .. } => "\n  reading the project's files…",
                 PaletteMode::Files { .. } if empty_query => "\n  no files in this project",
                 PaletteMode::Files { .. } => "\n  no matching files",
                 PaletteMode::Search { .. } if empty_query => "\n  type to search the project",
@@ -852,8 +904,24 @@ impl WindowState {
     }
 }
 
-/// The most lines of a question the palette shows.
+/// The most lines of a question the palette shows; and of one whose
+/// answers grant something, which is to be seen whole.
 const QUESTION_LINES: usize = 6;
+const STRICT_QUESTION_LINES: usize = 16;
+
+/// `question` in lines of at most `columns` characters, at most `most`
+/// of them (the last one then ends in `…`); and whether that is all of it.
+fn question_lines(question: &str, columns: usize, most: usize) -> (Vec<String>, bool) {
+    let mut lines = wrap(question, columns);
+    let whole = lines.len() <= most;
+    if !whole {
+        lines.truncate(most);
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+    }
+    (lines, whole)
+}
 
 /// `text` in lines of at most `columns` characters, broken after a space
 /// where it can be (the spaces there go); its own line breaks are kept,
@@ -863,6 +931,30 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
     ranges
         .into_iter()
         .map(|range| text[range].to_string())
+        .collect()
+}
+
+/// The cells the selection `selected` takes on each of `rows` it is on
+/// (the rows of `input`, as `wrap_ranges` gives them): the row, and from
+/// which column to which. Rows after the first are indented by two.
+fn selection_cells(
+    input: &str,
+    rows: &[std::ops::Range<usize>],
+    selected: std::ops::Range<usize>,
+) -> Vec<(usize, usize, usize)> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row, range)| {
+            let start = selected.start.max(range.start);
+            let end = selected.end.min(range.end);
+            // (A row the selection is not on has its start after its end:
+            // nothing of it may be sliced.)
+            (start < end).then(|| {
+                let indent = if row == 0 { 0 } else { 2 };
+                let column = indent + input[range.start..start].chars().count();
+                (row, column, column + input[start..end].chars().count())
+            })
+        })
         .collect()
 }
 
@@ -982,6 +1074,95 @@ mod tests {
         // Spaces within a line stay as typed.
         assert_eq!(wrap("> a  b▏", 20), ["> a  b▏"]);
         assert_eq!(wrap("", 5), [""]);
+    }
+
+    #[test]
+    fn the_palette_takes_the_files_it_is_waiting_for() {
+        use crate::project::Loaded;
+        let root = |name: &str| std::path::PathBuf::from(name);
+        let listed = |of: &str| Loaded::Files {
+            root: root(of),
+            files: vec!["a.rs".to_string()],
+        };
+        let read = |of: &str| Loaded::Texts {
+            root: root(of),
+            files: vec![SearchFile {
+                path: "a.rs".to_string(),
+                text: "fn a() {}".to_string(),
+            }],
+        };
+        let waiting = || PaletteMode::Files {
+            root: root("/p"),
+            files: Vec::new(),
+            loading: true,
+        };
+
+        // Go to File, opened before its files were listed, takes them.
+        let mut mode = waiting();
+        assert!(mode.take(listed("/p")));
+        let PaletteMode::Files { files, loading, .. } = &mode else {
+            panic!("another mode");
+        };
+        assert_eq!(
+            (files.as_slice(), *loading),
+            (&["a.rs".to_string()][..], false)
+        );
+        // Not a second time (it was opened twice, quickly).
+        assert!(!mode.take(listed("/p")));
+
+        // Nor those of another folder, or the texts of a search.
+        let mut mode = waiting();
+        assert!(!mode.take(listed("/other")));
+        assert!(!mode.take(read("/p")));
+        // And a palette opened on something else meanwhile takes nothing.
+        assert!(!PaletteMode::Commands.take(listed("/p")));
+
+        // Find in Files takes the texts read.
+        let mut mode = PaletteMode::Search {
+            root: root("/p"),
+            files: Vec::new(),
+            hits: Vec::new(),
+            loading: true,
+        };
+        assert!(!mode.take(listed("/p")));
+        assert!(mode.take(read("/p")));
+        let PaletteMode::Search { files, loading, .. } = &mode else {
+            panic!("another mode");
+        };
+        assert_eq!((files.len(), *loading), (1, false));
+    }
+
+    #[test]
+    fn a_question_says_whether_it_is_shown_whole() {
+        let question = "Run `cargo build --release` in the terminal?";
+        let (lines, whole) = question_lines(question, 16, 6);
+        assert!(whole);
+        assert_eq!(lines.join(" "), question);
+        // Cut, it says so: the command after the sixth line would run
+        // unseen. (Then only "Don't run it" is offered.)
+        let (lines, whole) = question_lines(question, 16, 2);
+        assert!(!whole);
+        assert_eq!(lines, ["Run `cargo build", "--release` in…"]);
+    }
+
+    #[test]
+    fn a_selection_is_marked_on_the_rows_it_is_on() {
+        let input = "> one two three four";
+        let rows = wrap_ranges(input, 9);
+        assert_eq!(rows, [0..9, 10..15, 16..20]);
+        // On one row, and across a break (the later rows are indented).
+        assert_eq!(selection_cells(input, &rows, 2..5), [(0, 2, 5)]);
+        assert_eq!(
+            selection_cells(input, &rows, 6..18),
+            [(0, 6, 9), (1, 2, 7), (2, 2, 4)]
+        );
+        // Nothing selected, the caret on a row before the last (Home in a
+        // long commit message): the rows after it were sliced from their
+        // start back to the caret, which panicked.
+        assert!(selection_cells(input, &rows, 3..3).is_empty());
+        assert_eq!(selection_cells(input, &rows, 0..4), [(0, 0, 4)]);
+        // And one that ends before a row starts, in the space between.
+        assert!(selection_cells(input, &rows, 9..10).is_empty());
     }
 
     #[test]

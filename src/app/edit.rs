@@ -17,7 +17,6 @@ impl Application {
         let editor = &mut self.editors[doc];
         editor.select_all();
         state.sync_text_buffer(editor);
-        state.update_gutter(editor);
         state.window.request_redraw();
     }
 
@@ -126,7 +125,6 @@ impl Application {
         let editor = &self.editors[doc];
         state.sync_text_buffer(editor);
         state.rebuild_tabs(&self.editors);
-        state.update_gutter(editor);
         state.update_title(editor);
         state.window.request_redraw();
         self.notify_doc_change();
@@ -245,7 +243,8 @@ impl Application {
     }
 
     /// Post-edit bookkeeping shared by the keyboard editing actions: refresh
-    /// the shaped buffer, gutter and the language server, and redraw.
+    /// the shaped buffer and the language server, and redraw. (Not the
+    /// gutter's change marks: they are the file's, which no edit changes.)
     pub(crate) fn sync_active_after_edit(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
             return;
@@ -254,7 +253,6 @@ impl Application {
         let editor = &self.editors[doc];
         state.sync_text_buffer(editor);
         state.rebuild_tabs(&self.editors);
-        state.update_gutter(editor);
         state.update_title(editor);
         state.window.request_redraw();
         self.notify_doc_change();

@@ -63,6 +63,7 @@ mod stress;
 mod terminal;
 mod theme;
 mod view;
+mod writer;
 
 use app::Application;
 use editor::Editor;
@@ -93,9 +94,11 @@ fn main() {
         }
     };
     // A folder is open in one window only: if another lighted has it, that
-    // window comes to the front, and this one is not made.
+    // window comes to the front, and this one is not made. Files named
+    // with the folder are shown there. (With files named, the folder
+    // was opened a second time: two windows writing its session and
+    // keeping its unsaved changes.)
     if let Some(folder) = &folder
-        && files.is_empty()
         && let Some(open) = mcp::bridge::instance_with_folder(folder)
         && mcp::bridge::bring_forward(&open)
     {
@@ -104,11 +107,25 @@ fn main() {
             open.root.as_deref().unwrap_or(folder).display(),
             open.pid
         );
+        for file in &files {
+            if !mcp::bridge::show_file(&open, file) {
+                eprintln!("lighted: {} could not be shown there", file.path.display());
+            }
+        }
         return;
     }
     // (Before any thread is started: it may change the environment.)
     platform::adopt_login_path();
     let restore_session = folder.is_none() && files.is_empty() && !new_window;
+    // A file named from where lighted was started (`src/main.rs`) is
+    // known by its whole path, as the files opened from the tree are:
+    // by the other name, renaming or deleting it there did not find its
+    // tab, whose next save made the old file again.
+    for file in &mut files {
+        if let Ok(whole) = std::path::absolute(&file.path) {
+            file.path = whole;
+        }
+    }
     // The first file is the document the window opens with; the others
     // follow once it is there.
     let first = (!files.is_empty()).then(|| files.remove(0));

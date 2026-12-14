@@ -119,7 +119,7 @@ pub(crate) fn apply_edits(text: &str, edits: &[(String, String)]) -> Result<Stri
 /// see `TextFormat`), so that edits written with `\n` fit a file with
 /// `\r\n`. A file that does not exist is empty.
 fn file_text(path: &Path) -> Result<String, String> {
-    match std::fs::read(path) {
+    match crate::platform::read_file(path) {
         Ok(bytes) => match TextFormat::decode(&bytes) {
             Some((_, text)) => Ok(text),
             None => Err(format!("{} is not a text file", path.display())),
@@ -129,11 +129,49 @@ fn file_text(path: &Path) -> Result<String, String> {
     }
 }
 
+/// Write the files of `files` (each its path, the text it has and the
+/// text it is to have), all of them or none: if one cannot be written,
+/// those written before it get back the text they had, and one that was
+/// not there is removed again. The error says what could not be written,
+/// and what, if anything, could not be put back.
+fn write_all_or_none(files: &[(&Path, &str, &str)]) -> Result<(), String> {
+    let mut written: Vec<(&Path, Option<&str>)> = Vec::new();
+    for &(path, old, new) in files {
+        let was = path.exists().then_some(old);
+        let Err(err) = write_file(path, new) else {
+            written.push((path, was));
+            continue;
+        };
+        let left: Vec<String> = written
+            .iter()
+            .rev()
+            .filter(|(path, was)| {
+                let back = match was {
+                    Some(old) => write_file(path, old),
+                    None => std::fs::remove_file(path),
+                };
+                back.is_err()
+            })
+            .map(|(path, _)| path.display().to_string())
+            .collect();
+        let shown = path.display();
+        return Err(if left.is_empty() {
+            format!("Nothing changed: could not write {shown}: {err}")
+        } else {
+            format!(
+                "Could not write {shown}: {err}. Already changed, and not put back: {}",
+                left.join(", ")
+            )
+        });
+    }
+    Ok(())
+}
+
 /// Write `text` (with `\n` line breaks) to the file `path`, which is not
 /// open, as it was given, with the file's own line breaks, byte-order
 /// mark and encoding. A new file, and the folders it is in, are made.
 fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
-    let format = std::fs::read(path)
+    let format = crate::platform::read_file(path)
         .ok()
         .and_then(|old| TextFormat::decode(&old))
         .map(|(format, _)| format)
@@ -629,6 +667,18 @@ impl Application {
             })?;
             changes.push((file.path.clone(), doc, old, new));
         }
+        // The files that are not open are written first: that can fail
+        // (no permission, a full disk), and then none of them is left
+        // changed, and no document has been touched yet. (They were
+        // changed in order; one that could not be written left those
+        // before it changed and saved, with a proposal that could then
+        // only be rejected: the agent was told nothing had changed.)
+        let on_disk: Vec<(&Path, &str, &str)> = changes
+            .iter()
+            .filter(|(_, doc, _, _)| doc.is_none())
+            .map(|(path, _, old, new)| (path.as_path(), old.as_str(), new.as_str()))
+            .collect();
+        write_all_or_none(&on_disk)?;
         let mut done = Vec::new();
         for (path, doc, old, new) in changes {
             let shown = path.display();
@@ -652,16 +702,10 @@ impl Application {
                         ));
                     }
                     if let Some(state) = self.window_state.as_mut() {
-                        let lines = crate::view::doc::changed_lines(&self.editors[doc]);
-                        for view in state.views_of(doc) {
-                            state.views[view].gutter_lines = lines.clone();
-                        }
+                        state.ask_gutter(doc, &self.editors[doc]);
                     }
                 }
-                None => match write_file(&path, &new) {
-                    Ok(()) => done.push(format!("{shown}: written")),
-                    Err(err) => return Err(format!("Could not write {shown}: {err}")),
-                },
+                None => done.push(format!("{shown}: written")),
             }
         }
         self.sync_active_after_edit();
@@ -736,28 +780,27 @@ impl Application {
         let now = Instant::now();
         let mut waiting = Vec::new();
         for waiter in std::mem::take(&mut self.waiters) {
-            let question = self.questions.iter().any(|q| q.id == waiter.id);
-            let outcome = if question {
-                self.question_outcome(waiter.id)
-            } else {
-                self.proposal_outcome(waiter.id)
+            let id = waiter.id;
+            let waited = Waited::of(self.is_run(id), self.questions.iter().any(|q| q.id == id));
+            let outcome = match waited {
+                Waited::Run => self.run_outcome(id),
+                Waited::Question => self.question_outcome(id),
+                Waited::Proposal => self.proposal_outcome(id),
             };
             if outcome.is_none() && waiter.until > now {
                 waiting.push(waiter);
                 continue;
             }
-            if question {
-                self.run_output_so_far(waiter.id);
+            if waited == Waited::Run {
+                self.run_output_so_far(id);
             }
-            let answer = outcome.unwrap_or_else(|| {
-                if question {
-                    self.question_pending(waiter.id)
-                } else {
-                    json!({
-                        "status": "pending",
-                        "note": "The user has not decided yet. Ask again to keep waiting.",
-                    })
-                }
+            let answer = outcome.unwrap_or_else(|| match waited {
+                Waited::Run => self.run_pending(id),
+                Waited::Question => self.question_pending(id),
+                Waited::Proposal => json!({
+                    "status": "pending",
+                    "note": "The user has not decided yet. Ask again to keep waiting.",
+                }),
             });
             waiter.reply.send(Ok(answer));
         }
@@ -820,14 +863,81 @@ impl Application {
     }
 }
 
+/// What a call waits for, by its id: ids are given out of one count.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Waited {
+    Run,
+    Question,
+    Proposal,
+}
+
+impl Waited {
+    /// A command is one whether or not a question was asked for it: with
+    /// every command allowed, none is, and the question of one that was
+    /// asked about is forgotten in time. (Taken for a proposal then, it
+    /// was "not decided yet" for good, while it ran and after.)
+    fn of(run: bool, question: bool) -> Waited {
+        match (run, question) {
+            (true, _) => Waited::Run,
+            (false, true) => Waited::Question,
+            (false, false) => Waited::Proposal,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_written_all_or_none() {
+        let dir = std::env::temp_dir().join(format!("lighted-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, new, b) = (
+            dir.join("a.txt"),
+            dir.join("sub/new.txt"),
+            dir.join("b.txt"),
+        );
+        std::fs::write(&a, "one\r\ntwo\r\n").unwrap();
+        std::fs::write(&b, "b\n").unwrap();
+        // (A file where a folder would have to be: it cannot be written.)
+        let stuck = b.join("inside.txt");
+
+        // The third cannot be written: the first has its text back, line
+        // breaks and all, and the second, which was not there, is gone.
+        let files = [
+            (a.as_path(), "one\ntwo\n", "one\n2\n"),
+            (new.as_path(), "", "new\n"),
+            (stuck.as_path(), "", "x\n"),
+        ];
+        let err = write_all_or_none(&files).unwrap_err();
+        assert!(err.starts_with("Nothing changed: could not write"), "{err}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one\r\ntwo\r\n");
+        assert!(!new.exists());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\n");
+
+        // All can be: all are.
+        assert_eq!(write_all_or_none(&files[..2]), Ok(()));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one\r\n2\r\n");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "new\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn edits(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_command_is_waited_for_as_one_with_or_without_its_question() {
+        // Allowed without asking ("every command"), or its question
+        // forgotten: still a command, answered with how it ran.
+        assert_eq!(Waited::of(true, false), Waited::Run);
+        assert_eq!(Waited::of(true, true), Waited::Run);
+        assert_eq!(Waited::of(false, true), Waited::Question);
+        assert_eq!(Waited::of(false, false), Waited::Proposal);
     }
 
     #[test]

@@ -76,8 +76,63 @@ pub(crate) const SCROLLBAR_MIN_THUMB: f32 = 28.0;
 #[derive(Copy, Clone)]
 pub(crate) struct TabHit {
     pub(crate) index: usize,
+    /// The part of it that shows: its left edge and width.
     pub(crate) x: f32,
     pub(crate) w: f32,
+    /// Where its label starts (left of `x`, for a tab cut off there).
+    pub(crate) label_x: f32,
+    /// Not all of it shows: it is cut off at the pane's edge.
+    pub(crate) cut: bool,
+}
+
+/// How much of a neighbouring tab shows beside the pane's current one
+/// when the tabs do not all fit: enough to click on.
+const TAB_PEEK: f32 = 32.0;
+
+/// Where the tabs of a pane `pane_w` wide go, `widths` wide each, in
+/// order: for each that shows, its place among them, the left edge and
+/// width of the part that shows (from the pane's left edge), where its
+/// whole width would start, and whether it is cut off.
+///
+/// When they do not all fit, the strip is moved so that the `current`
+/// one shows whole, with a bit of its neighbours. (They were laid out
+/// from the pane's left edge whatever tab was showing: those past the
+/// right edge could not be reached with the mouse, nor seen.)
+pub(crate) fn tab_strip(
+    widths: &[f32],
+    current: Option<usize>,
+    pane_w: f32,
+) -> Vec<(usize, f32, f32, f32, bool)> {
+    let mut starts = Vec::with_capacity(widths.len());
+    let mut total = 0.0;
+    for width in widths {
+        starts.push(total);
+        total += width;
+    }
+    let mut offset: f32 = 0.0;
+    if let Some(current) = current.filter(|c| *c < widths.len() && total > pane_w) {
+        let after = if current + 1 < widths.len() {
+            TAB_PEEK
+        } else {
+            0.0
+        };
+        let before = if current > 0 { TAB_PEEK } else { 0.0 };
+        offset = (starts[current] + widths[current] + after - pane_w)
+            .min(total - pane_w)
+            // (Its start, whatever else: a tab may be wider than the pane.)
+            .min(starts[current] - before)
+            .max(0.0);
+    }
+    let mut placed = Vec::new();
+    for (place, (&start, &width)) in starts.iter().zip(widths).enumerate() {
+        let whole = start - offset;
+        let (left, right) = (whole.max(0.0), (whole + width).min(pane_w));
+        if right - left <= 0.0 {
+            continue;
+        }
+        placed.push((place, left, right - left, whole, right - left < width - 0.5));
+    }
+    placed
 }
 
 /// A screen-space rectangle `(x, y, width, height)` in physical pixels.
@@ -182,6 +237,65 @@ pub(crate) fn scroll_line_for_thumb_y(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_tab_shows_when_the_tabs_do_not_fit() {
+        let widths = [100.0; 5];
+        let shown = |current, pane_w| -> Vec<(usize, f32, f32, bool)> {
+            tab_strip(&widths, Some(current), pane_w)
+                .into_iter()
+                .map(|(place, x, w, _, cut)| (place, x, w, cut))
+                .collect()
+        };
+        // They all fit: from the left edge, whole.
+        let all = shown(4, 500.0);
+        assert_eq!(all.len(), 5);
+        assert!(
+            all.iter()
+                .all(|&(place, x, w, cut)| x == place as f32 * 100.0 && w == 100.0 && !cut)
+        );
+
+        // They do not, and the first is current: as before, the third
+        // cut off at the edge. (Its end is not where its × is.)
+        assert_eq!(
+            shown(0, 250.0),
+            [
+                (0, 0.0, 100.0, false),
+                (1, 100.0, 100.0, false),
+                (2, 200.0, 50.0, true)
+            ]
+        );
+        // The fourth is current: it shows whole, with a bit of the
+        // fifth to click on, and of the tabs before it what there is
+        // room for. (It was past the edge: not seen, not reached.)
+        assert_eq!(
+            shown(3, 250.0),
+            [
+                (1, 0.0, 18.0, true),
+                (2, 18.0, 100.0, false),
+                (3, 118.0, 100.0, false),
+                (4, 218.0, 32.0, true)
+            ]
+        );
+        // The last: up to the edge.
+        assert_eq!(
+            shown(4, 250.0),
+            [
+                (2, 0.0, 50.0, true),
+                (3, 50.0, 100.0, false),
+                (4, 150.0, 100.0, false)
+            ]
+        );
+        // A label starts where its tab would, cut off or not.
+        assert_eq!(tab_strip(&widths, Some(4), 250.0)[0].3, -50.0);
+        // A tab wider than the pane shows from its start.
+        let wide = tab_strip(&[100.0, 400.0, 100.0], Some(1), 250.0);
+        let current = wide.iter().find(|tab| tab.0 == 1).unwrap();
+        assert_eq!((current.1, current.3, current.4), (32.0, 32.0, true));
+        // No tabs, no pane: nothing, and no panic.
+        assert!(tab_strip(&[], None, 250.0).is_empty());
+        assert!(tab_strip(&widths, Some(9), 0.0).is_empty());
+    }
 
     #[test]
     fn max_scroll_without_wrapping_is_lines_minus_visible() {

@@ -30,6 +30,10 @@ pub(crate) fn format(text: &str, indent: &str, base: &str) -> String {
     // No line break since the last thing written: a comment here stays at
     // the end of its line.
     let mut same_line = false;
+    // The last thing written was a value, with nothing but space since:
+    // what is not JSON (`hello world`, `'a b'`) keeps a space between
+    // its words.
+    let mut after_value = false;
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
@@ -40,6 +44,9 @@ pub(crate) fn format(text: &str, indent: &str, base: &str) -> String {
             i += 1;
             continue;
         }
+        // (Only if space set them apart: `a"b"` stays as it is.)
+        let spaced = i > 0 && matches!(bytes[i - 1], b' ' | b'\t' | b'\r' | b'\n');
+        let follows_value = std::mem::take(&mut after_value) && spaced;
         match c {
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
                 let end = text[i..].find('\n').map_or(bytes.len(), |n| i + n);
@@ -92,11 +99,13 @@ pub(crate) fn format(text: &str, indent: &str, base: &str) -> String {
                 i += 1;
             }
             b'"' => {
+                out.space |= follows_value && !(depth == 0 && top_done);
                 out.value_start(depth, &mut top_done);
                 let (end, closed) = string_end(bytes, i);
                 out.push(&text[i..end]);
                 top_done = depth == 0;
                 i = end;
+                after_value = closed;
                 if !closed {
                     // What follows was on the next line, and stays there.
                     out.break_line(depth);
@@ -106,6 +115,7 @@ pub(crate) fn format(text: &str, indent: &str, base: &str) -> String {
                 // A number, `true`, `false`, `null`, or something JSON does
                 // not have: up to the next space or punctuation. (Those are
                 // ASCII, so the end is always between two characters.)
+                out.space |= follows_value && !(depth == 0 && top_done);
                 out.value_start(depth, &mut top_done);
                 let mut end = i + 1;
                 while end < bytes.len() && !is_delimiter(bytes[end]) {
@@ -114,6 +124,7 @@ pub(crate) fn format(text: &str, indent: &str, base: &str) -> String {
                 out.push(&text[i..end]);
                 top_done = depth == 0;
                 i = end;
+                after_value = true;
             }
         }
         same_line = true;
@@ -311,5 +322,20 @@ mod tests {
         assert_eq!(two(&two(text)), two(text));
         assert_eq!(two(""), "");
         assert_eq!(two("   \n "), "");
+    }
+
+    #[test]
+    fn words_that_are_not_json_keep_the_space_between_them() {
+        // (They were written one after the other: `helloworld`.)
+        assert_eq!(
+            two(r#"{"a": hello   world, 'my key': 'x y'}"#),
+            "{\n  \"a\": hello world,\n  'my key': 'x y'\n}"
+        );
+        // Only where there was space: what was written together stays so.
+        assert_eq!(two(r#"[a"b"c, "d""e"]"#), "[\n  a\"b\"c,\n  \"d\"\"e\"\n]");
+        let out = two(r#"{"a": hello world}"#);
+        assert_eq!(two(&out), out, "formatting it again changes nothing");
+        // Values one after the other at the top are lines, as before.
+        assert_eq!(two("1 2 {}"), "1\n2\n{}");
     }
 }

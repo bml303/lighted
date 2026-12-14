@@ -158,6 +158,7 @@ impl Application {
         let PhysicalKey::Code(key_code) = key_event.physical_key else {
             return;
         };
+        let key_code = crate::command::main_key(key_code);
         // Typing ends the hover popup; holding a modifier (on the way to
         // Ctrl+click, say) does not. (A signature is `on_key`'s business.)
         use KeyCode::{AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight};
@@ -292,7 +293,7 @@ impl Application {
             return;
         }
 
-        let text = key_event.text.map(|s| s.to_string());
+        let text = typed_text(key_event.text.as_deref());
         // In a read-only document (a preview) keys only move the cursor.
         let read_only = self
             .window_state
@@ -346,6 +347,17 @@ impl Application {
             }
         }
         let text = text.filter(|_| !read_only);
+        // Typing goes to the document also while the file tree has the
+        // keyboard (a click on a file opens it and leaves it with the
+        // tree, for the arrows). It takes the keyboard with it: the next
+        // Backspace is then to take back what was typed. It asked to
+        // delete the file instead, a question that Enter answers.
+        if let Some(state) = self.window_state.as_mut()
+            && typing_leaves_the_tree(state.sidebar_open && state.sidebar_focused, text.as_deref())
+        {
+            state.sidebar_focused = false;
+            state.window.request_redraw();
+        }
         let typed = text.clone();
         let changed = {
             let Some(state) = self.window_state.as_mut() else {
@@ -495,7 +507,9 @@ impl Application {
                 s.tab_hit_rects
                     .iter()
                     .find(|t| mx >= t.x && mx < t.x + t.w)
-                    .map(|t| (t.index, mx >= t.x + t.w - CLOSE_ZONE))
+                    // (The end of a tab that is cut off is not where its
+                    // × is: a click there shows the tab, and closed it.)
+                    .map(|t| (t.index, !t.cut && mx >= t.x + t.w - CLOSE_ZONE))
             });
             if let Some((idx, in_close_zone)) = hit {
                 if in_close_zone {
@@ -986,6 +1000,20 @@ fn is_altgr_text(text: &str) -> bool {
     !text.is_empty() && !text.chars().any(char::is_control)
 }
 
+/// What a key press types into a document: its text, unless that is a
+/// control character. (winit gives Escape the text "\x1b" and Enter
+/// "\r", Backspace "\x08": keys that act, and type nothing.)
+/// Does typing `text` into the document take the keyboard from the file
+/// tree, which has it if `in_tree`?
+fn typing_leaves_the_tree(in_tree: bool, text: Option<&str>) -> bool {
+    in_tree && text.is_some_and(|text| !text.is_empty())
+}
+
+fn typed_text(text: Option<&str>) -> Option<String> {
+    text.filter(|text| !text.chars().any(char::is_control))
+        .map(str::to_string)
+}
+
 /// Whether a key does something rather than type: Backspace, Enter, an
 /// arrow and the like, but not Space or a modifier.
 fn acts(key_event: &KeyEvent) -> bool {
@@ -1009,6 +1037,28 @@ fn acts(key_event: &KeyEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_that_act_type_nothing() {
+        // Escape with nothing to close, and the numpad's Enter, were typed
+        // into the document as the control characters winit names them by.
+        assert_eq!(typed_text(Some("\u{1b}")), None);
+        assert_eq!(typed_text(Some("\r")), None);
+        assert_eq!(typed_text(Some("\u{8}")), None);
+        assert_eq!(typed_text(None), None);
+        // What is typed takes the keyboard from the file tree; a key
+        // that types nothing (an arrow, in the tree) leaves it there.
+        assert!(typing_leaves_the_tree(true, Some("a")));
+        assert!(!typing_leaves_the_tree(true, None));
+        assert!(!typing_leaves_the_tree(
+            true,
+            typed_text(Some("\u{8}")).as_deref()
+        ));
+        assert!(!typing_leaves_the_tree(false, Some("a")));
+        for typed in ["a", " ", "é", "{", "漢"] {
+            assert_eq!(typed_text(Some(typed)).as_deref(), Some(typed));
+        }
+    }
 
     #[test]
     fn altgr_types_printable_characters_only() {

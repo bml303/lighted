@@ -307,8 +307,8 @@ pub(crate) fn list() -> Vec<Value> {
                 Returns the exit status and output (its last 500 lines) once it ends, \
                 within wait_seconds; otherwise the command's id for command_status. \
                 Use it when the user should see the command, e.g. building or running \
-                what they work on; run your own quick checks yourself. One line, no \
-                trailing comment.",
+                what they work on; run your own quick checks yourself. One line of \
+                at most 1000 characters, no trailing comment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

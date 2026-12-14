@@ -7,15 +7,21 @@
 //! again. It is kept in `lighted/sessions/` in the user's config folder,
 //! in a file named by the folder's path.
 //!
-//! The window's session holds the rest: the window's size, the terminal's
-//! height, and the documents that were never saved to a file, kept whole,
-//! so that quitting does not ask about them: they are back at the next
-//! start. It is `lighted/session.json` (or the file `$LIGHTED_SESSION`
-//! names; the folders' sessions are then in `sessions/` beside it).
+//! The window's session holds the rest: the window's size and the
+//! terminal's height. It is `lighted/session.json` (or the file
+//! `$LIGHTED_SESSION` names; the folders' sessions are then in
+//! `sessions/` beside it). Every window writes it; the last one's stays.
 //!
 //! Both are written on quit, when another folder is opened, and every
 //! half minute in which something about them changed, should there be no
 //! quit.
+//!
+//! The documents that were never saved to a file are the session's too:
+//! quitting does not ask about them, and they are back at the next start
+//! without arguments. They are not in these files, which several windows
+//! write: each is kept as a backup of its own (see `app::backups`), which
+//! one window takes. (Until 0.12.10 they were in `session.json`; see
+//! `migrate_untitled`.)
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +38,8 @@ const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) struct Tab {
     /// (Empty for a document without a file.)
     path: PathBuf,
-    /// The text of a document without a file.
+    /// The text of a document without a file: only in a session written
+    /// until 0.12.10 (see `migrate_untitled`).
     text: Option<String>,
     /// The cursor: 0-based line and byte index.
     line: usize,
@@ -69,8 +76,11 @@ impl Session {
                 let tabs: Vec<Value> = tabs
                     .iter()
                     .map(|tab| {
+                        // (A name that is not Unicode text cannot be
+                        // written here: it was a panic. Lossily, then;
+                        // such a file is not opened anyway.)
                         let mut value = json!({
-                            "path": tab.path, "line": tab.line,
+                            "path": tab.path.to_string_lossy(), "line": tab.line,
                             "index": tab.index, "scroll": tab.scroll,
                         });
                         if let Some(text) = &tab.text {
@@ -82,8 +92,10 @@ impl Session {
                 json!({ "tabs": tabs, "current": current })
             })
             .collect();
+        // (Nor such a folder: it is not come back to.)
+        let folder = self.folder.as_deref().and_then(Path::to_str);
         let session = json!({
-            "folder": self.folder, "sidebar": self.sidebar,
+            "folder": folder, "sidebar": self.sidebar,
             "panes": panes, "focused": self.focused,
             "window": self.window.map(|(width, height)| json!([width, height])),
             "maximized": self.maximized,
@@ -144,16 +156,10 @@ impl Session {
         tabs.filter(|tab| tab.text.is_some()).cloned().collect()
     }
 
-    /// What the window keeps, whatever folder it shows: its size, the
-    /// terminal's height, and the documents without a file, in one pane.
+    /// What the window keeps, whatever folder it shows: its size and the
+    /// terminal's height.
     fn of_window(&self) -> Session {
-        let untitled = self.untitled();
         Session {
-            panes: if untitled.is_empty() {
-                Vec::new()
-            } else {
-                vec![(untitled, 0)]
-            },
             window: self.window,
             maximized: self.maximized,
             terminal_height: self.terminal_height,
@@ -237,6 +243,60 @@ pub(crate) fn migrate_single_session() {
     let _ = crate::backup::write_atomically(&path, part.to_json().as_bytes());
 }
 
+/// Until 0.12.10 the documents without a file were in the window's
+/// session, which every window wrote: the one that quit last put back its
+/// old copy of the others' documents, and what was typed in them since
+/// was lost. Those in the session file `session` become backups in `dir`
+/// that say they are the session's (once: the session written afterwards
+/// holds none), where a start without arguments finds them. Returns how
+/// many; nothing is changed unless all of it could be written.
+fn migrate_untitled_in(session: &Path, dir: &Path) -> usize {
+    use crate::backup::{self, Header};
+    let Ok(json) = std::fs::read_to_string(session) else {
+        return 0;
+    };
+    let stored = Session::parse(&json);
+    let untitled = stored.untitled();
+    let header = Header {
+        path: None,
+        disk_hash: None,
+        kept: true,
+        folder: None,
+        session: true,
+    };
+    let mut written = Vec::new();
+    let all_written = untitled.iter().enumerate().all(|(n, tab)| {
+        // (As a backup keeps a text: with a line break after its last line.)
+        let mut text = tab.text.clone().unwrap_or_default();
+        if text.is_empty() {
+            return true;
+        }
+        text.push('\n');
+        let file = dir.join(backup::kept_file_name(n as u64));
+        let done = backup::write_now(&file, &header, &text).is_ok();
+        written.push(file);
+        done
+    });
+    let rest = stored.of_window().to_json();
+    if untitled.is_empty()
+        || !all_written
+        || backup::write_atomically(session, rest.as_bytes()).is_err()
+    {
+        for file in written {
+            let _ = std::fs::remove_file(file);
+        }
+        return 0;
+    }
+    written.len()
+}
+
+/// See `migrate_untitled_in`: for the session and the backups in use.
+pub(crate) fn migrate_untitled() {
+    if let (Some(session), Some(dir)) = (session_path(), crate::backup::backup_dir()) {
+        migrate_untitled_in(&session, &dir);
+    }
+}
+
 /// The session on file, if there is one.
 fn stored() -> Option<Session> {
     let json = std::fs::read_to_string(session_path()?).ok()?;
@@ -294,19 +354,12 @@ impl Application {
             for &v in &pane.tabs {
                 let view = &state.views[v];
                 let editor = &self.editors[view.doc];
-                // Files are opened again, and documents without one come
-                // with their text (unless there is none); previews and
-                // the like are left out.
-                if editor.read_only {
+                // Files are opened again; previews and the like are left
+                // out, and so are documents without a file, which are
+                // kept apart (see `Application::keep_unsaved`).
+                let Some(source) = editor.source.as_deref().filter(|_| !editor.read_only) else {
                     continue;
-                }
-                let text = match editor.source {
-                    Some(_) => None,
-                    None => Some(editor.text()).filter(|text| !text.is_empty()),
                 };
-                if editor.source.is_none() && text.is_none() {
-                    continue;
-                }
                 // (The editor has the cursor of the view with the keyboard.)
                 let cursor = if view.holds_cursor || v == state.active {
                     editor.cursor
@@ -316,10 +369,9 @@ impl Application {
                 if v == pane.current {
                     current = tabs.len();
                 }
-                let source = editor.source.as_deref().map(std::path::Path::new);
                 tabs.push(Tab {
-                    path: source.map(absolute).unwrap_or_default(),
-                    text,
+                    path: absolute(std::path::Path::new(source)),
+                    text: None,
                     line: cursor.line,
                     index: cursor.index,
                     scroll: view.text_buffer.scroll().line,
@@ -340,25 +392,11 @@ impl Application {
     /// started to look at one file and never opened a folder: that is no
     /// session to come back to.)
     pub(crate) fn save_session(&mut self) {
-        let (Some(mut session), Some(path)) = (self.session(), session_path()) else {
+        let (Some(session), Some(path)) = (self.session(), session_path()) else {
             return;
         };
         if !self.session_kept() {
             return;
-        }
-        // A run that did not open the last session must not lose the
-        // documents that exist nowhere but in it: they are taken along.
-        // (Read once, before the file is first written.)
-        let restored = self.session_restored;
-        let carried = self.session_carried.get_or_insert_with(|| {
-            let stored = stored().filter(|_| !restored);
-            stored.map(|stored| stored.untitled()).unwrap_or_default()
-        });
-        if !carried.is_empty() {
-            match session.panes.first_mut() {
-                Some((tabs, _)) => tabs.extend(carried.iter().cloned()),
-                None => session.panes.push((carried.clone(), 0)),
-            }
         }
         if !session.maximized {
             self.session_window = session.window;
@@ -398,12 +436,6 @@ impl Application {
         self.keep_session || folder
     }
 
-    /// Is `editor` a document that lives in the session: one without a
-    /// file, which is back at the next start, unsaved as it is?
-    pub(crate) fn lives_in_session(&self, editor: &crate::editor::Editor) -> bool {
-        editor.source.is_none() && !editor.read_only && self.session_kept()
-    }
-
     /// Write the session if it has been a while (see `SAVE_EVERY`), so
     /// that little is lost should the app not get to quit. Returns when
     /// to call this again at the latest.
@@ -421,21 +453,38 @@ impl Application {
     /// documents without a file, and the terminal's height. (The folder
     /// is chosen from the recent ones: see `offer_recent_folders`.)
     pub(crate) fn restore_session(&mut self) {
-        self.session_restored = true;
-        let Some(session) = stored() else {
-            return;
-        };
-        if let Some(state) = self.window_state.as_mut()
+        if let Some(session) = stored()
+            && let Some(state) = self.window_state.as_mut()
             && let Some(height) = session.terminal_height.filter(|h| h.is_finite())
         {
             state.terminal.height = height.clamp(60.0, 2000.0);
         }
-        let untitled = session.untitled();
-        if !untitled.is_empty() {
-            self.open_tabs(&Session {
-                panes: vec![(untitled, 0)],
-                ..Session::default()
-            });
+        let placeholder = self.editors.first().map(|editor| editor.id);
+        let restored = self.restore_session_documents();
+        let Some(&first) = restored.first() else {
+            return;
+        };
+        self.close_untouched(placeholder);
+        if let Some(doc) = self.editors.iter().position(|editor| editor.id == first) {
+            self.activate_doc(doc);
+        }
+        if let Some(state) = self.window_state.as_mut() {
+            state.sidebar_focused = false;
+            state.window.request_redraw();
+        }
+    }
+
+    /// Close the tab of document `id`, the one the app started with, if
+    /// nothing was done in it: it goes once there are others.
+    fn close_untouched(&mut self, id: Option<u64>) {
+        if let Some(state) = self.window_state.as_ref()
+            && let Some(doc) = self.editors.iter().position(|e| Some(e.id) == id)
+            && !self.editors[doc].dirty
+            && self.editors[doc].source.is_none()
+            && self.editors[doc].lines() == [""]
+            && let Some(view) = state.views_of(doc).first().copied()
+        {
+            self.force_close_tab_at(view);
         }
     }
 
@@ -523,15 +572,7 @@ impl Application {
         if restored == 0 {
             return;
         }
-        if let Some(state) = self.window_state.as_ref()
-            && let Some(doc) = self.editors.iter().position(|e| Some(e.id) == placeholder)
-            && !self.editors[doc].dirty
-            && self.editors[doc].source.is_none()
-            && self.editors[doc].lines() == [""]
-            && let Some(view) = state.views_of(doc).first().copied()
-        {
-            self.force_close_tab_at(view);
-        }
+        self.close_untouched(placeholder);
         for id in shown.into_iter().chain(focused) {
             if let Some(doc) = self.editors.iter().position(|editor| editor.id == id) {
                 self.activate_doc(doc);
@@ -585,6 +626,20 @@ mod tests {
             Session::parse(&Session::default().to_json()),
             Session::default()
         );
+
+        // A folder whose name is not Unicode text (Linux allows any
+        // bytes) cannot be written: it is left out. (It was a panic.)
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = Session {
+                folder: Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"/p/caf\xe9"))),
+                ..Session::parse(&session.to_json())
+            };
+            let read = Session::parse(&odd.to_json());
+            assert_eq!(read.folder, None);
+            assert_eq!(read.panes, session.panes);
+        }
     }
 
     #[test]
@@ -616,10 +671,12 @@ mod tests {
             terminal: true,
             terminal_height: Some(200.0),
         };
+        // (Documents without a file are in neither: see `migrate_untitled`.)
         let window = session.of_window();
         assert_eq!(window.folder, None);
-        assert_eq!(window.panes, vec![(vec![note.clone(), note], 0)]);
+        assert!(window.panes.is_empty());
         assert_eq!(window.window, Some((900, 600)));
+        assert_eq!(window.terminal_height, Some(200.0));
         let folder = session.of_folder(Path::new("/p"));
         assert_eq!(folder.folder.as_deref(), Some(Path::new("/p")));
         assert_eq!(
@@ -634,6 +691,56 @@ mod tests {
         // Folders' files are named the same in every build.
         assert_eq!(stable_hash(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(stable_hash(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[test]
+    fn documents_without_a_file_move_out_of_the_session() {
+        use crate::backup;
+        let dir = std::env::temp_dir().join(format!("lighted-untitled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backups = dir.join("backup");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.json");
+        let note = |text: &str| Tab {
+            path: PathBuf::new(),
+            text: Some(text.to_string()),
+            line: 0,
+            index: 0,
+            scroll: 0,
+        };
+        // As 0.12.10 wrote it: two notes, with the window's size.
+        let before = Session {
+            panes: vec![(vec![note("first\nnote"), note("second")], 0)],
+            window: Some((900, 600)),
+            terminal_height: Some(200.0),
+            ..Session::default()
+        };
+        std::fs::write(&file, before.to_json()).unwrap();
+
+        assert_eq!(migrate_untitled_in(&file, &backups), 2);
+        // Each is a backup of its own now, the session's, for one window
+        // to take: no window writes another's again.
+        let kept = backup::oldest_first(backup::orphans(&backups));
+        assert!(kept.iter().all(|k| k.header.kept && k.header.session));
+        assert!(kept.iter().all(|k| k.header.path.is_none()));
+        let texts: Vec<String> = kept.iter().map(|k| k.text().unwrap()).collect();
+        assert_eq!(texts, ["first\nnote\n", "second\n"]);
+        // The session keeps the rest, and holds them no longer.
+        let after = Session::parse(&std::fs::read_to_string(&file).unwrap());
+        assert!(after.untitled().is_empty());
+        assert_eq!(after.window, Some((900, 600)));
+        assert_eq!(after.terminal_height, Some(200.0));
+        // Once: a second start finds none to move.
+        assert_eq!(migrate_untitled_in(&file, &backups), 0);
+        assert_eq!(backup::orphans(&backups).len(), 2);
+
+        // Where they cannot be kept, they stay in the session.
+        std::fs::write(&file, before.to_json()).unwrap();
+        let nowhere = file.join("not-a-folder");
+        assert_eq!(migrate_untitled_in(&file, &nowhere), 0);
+        let still = Session::parse(&std::fs::read_to_string(&file).unwrap());
+        assert_eq!(still.untitled().len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

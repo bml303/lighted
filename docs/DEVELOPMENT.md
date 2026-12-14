@@ -84,7 +84,7 @@ attributes of that line — no extra render passes.
   - `files.rs` — saving and the native Open / Save As dialogs.
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
-  - `session.rs` — remembering what is open (on quit, and every half minute), the window's size, the terminal and the documents without a file, and bringing it all back at the next start.
+  - `session.rs` — remembering what is open (on quit, and every half minute), the window's size and the terminal, and bringing it all back at the next start; the documents without a file come back with it, from backups of their own (`backups.rs`).
   - `search.rs` — find bar keys and the replace commands.
   - `completion.rs` — when to ask the language server for completions, and inserting the chosen one.
   - `navigate.rs` — hover (asked for once the mouse rests on a name), go to definition and the way back.
@@ -182,6 +182,7 @@ Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded l
 - Opening a file whose language has a server (see **Languages**) spawns it, if installed, for the project root (the nearest ancestor with `Cargo.toml`, `package.json`, `go.mod`, …) and performs the `initialize` handshake; the file is `didOpen`'d in the server. Each kind of server is started once and kept running; one that is not installed is not tried again for that document, but for documents opened later, and for all when the window comes back to the front; the status bar says which server is missing and how to install it.
 - Edits are sent as incremental `didChange` notifications (just the changed ranges, in UTF-16 columns) when the server advertises `TextDocumentSyncKind.Incremental`, as rust-analyzer does; otherwise, or when the change log has been trimmed, the full text is sent. Switching tabs `didClose`s the old document and `didOpen`s the new one.
 - `LIGHTED_LSP_LOG=1` prints the start of every message exchanged with the server to stderr.
+- `LIGHTED_LOSE_DEVICE=10` destroys the graphics device ten seconds after the window is made, to try what a lost device does (a driver reset, a remote session): the window stops drawing and its title says so, and saving and quitting still work.
 - Completion: `textDocument/completion` is sent without waiting; the answer comes back through the same channel as everything else and is matched by its request id. An answer for text that has changed since is dropped (a newer request is already out). The popup filters its entries locally as you type, then swaps in the fresh list. Snippet entries (`insertTextFormat` 2) are read by `snippet.rs` into text and the ranges of its stops, and inserted as one undo step; the editor keeps the stops as positions, moves them with every edit (the end of a stop grows with what is typed there), and Tab selects the next. Entries that need extra edits elsewhere (auto-imports) insert only the name.
 - Requests *from* the server get an empty answer, so a server waiting on one doesn't stall.
 - No async runtime: a reader thread owns the server's stdout, un-frames JSON-RPC messages, and pushes them through a channel. A winit `EventLoopProxy` wakes the event loop when messages arrive, so async diagnostics trigger a redraw.

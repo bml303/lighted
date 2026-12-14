@@ -289,14 +289,39 @@ impl Application {
     /// lighted window has it open, that window comes to the front instead,
     /// since a folder is open in one window only (its session and the
     /// unsaved changes kept for it are the folder's).
+    ///
+    /// The other windows are asked on a thread, and `drain_folders` goes
+    /// on from their answer: each is given up to 3 s for it, and one that
+    /// is busy, starting or stopped takes them. (Asked from here, that
+    /// was the window not answering after a click.)
     pub(crate) fn open_folder_chosen(&mut self, path: std::path::PathBuf) {
-        if let Some(open) = crate::mcp::bridge::instance_with_folder(&path)
-            && crate::mcp::bridge::bring_forward(&open)
-        {
-            self.notify(format!("{} is open in another window", path.display()));
-            return;
+        let (tx, wake) = (self.folder_tx.clone(), self.lsp_wakeup.clone());
+        let asked = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("folder".into())
+            .spawn(move || {
+                let elsewhere = crate::mcp::bridge::instance_with_folder(&asked)
+                    .is_some_and(|open| crate::mcp::bridge::bring_forward(&open));
+                let _ = tx.send((asked, elsewhere));
+                if let Some(wake) = wake {
+                    let _ = wake.send_event(());
+                }
+            });
+        if spawned.is_err() {
+            self.open_folder(path);
         }
-        self.open_folder(path);
+    }
+
+    /// Open the folders chosen that no other window has (see
+    /// `open_folder_chosen`; woken by `user_event`).
+    pub(crate) fn drain_folders(&mut self) {
+        while let Ok((path, elsewhere)) = self.folder_rx.try_recv() {
+            if elsewhere {
+                self.notify(format!("{} is open in another window", path.display()));
+            } else {
+                self.open_folder(path);
+            }
+        }
     }
 
     /// Open the folder `path` in the file tree, with the tabs it had (see
@@ -402,7 +427,9 @@ impl Application {
         state.find_refresh(&self.editors[doc]);
         state.rebuild_tabs(&self.editors);
         state.update_title(&self.editors[doc]);
-        state.update_gutter(&self.editors[doc]);
+        // (A file outside the folder's repository has nothing else to
+        // tell of a commit made there.)
+        state.ask_gutter(doc, &self.editors[doc]);
         state.window.request_redraw();
         // Keep the language servers in step with the open documents.
         self.ensure_lsp();

@@ -384,13 +384,53 @@ pub(crate) fn shell_child(shell: u32) -> Option<u32> {
     }
 }
 
+/// The largest file read whole, in bytes.
+pub(crate) const MAX_FILE: u64 = 1 << 30;
+
+/// The bytes of the file at `path`, which the user or an agent named: if
+/// it is a file, and not larger than `MAX_FILE`.
+///
+/// Read without looking, a named pipe waits for someone to write to it,
+/// for good (a click on one in the file tree was the window's last), a
+/// device such as `/dev/zero` never ends, and a disk image of many
+/// gigabytes is all taken into memory. A file that is not there is the
+/// error it was (`NotFound`: a new file).
+pub(crate) fn read_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u8>> {
+    let about = std::fs::metadata(&path)?;
+    if let Some(why) = not_to_read(about.is_dir(), about.is_file(), about.len()) {
+        return Err(std::io::Error::other(why));
+    }
+    std::fs::read(path)
+}
+
+/// `read_file`, for a file that is to be UTF-8 text.
+pub(crate) fn read_text(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    String::from_utf8(read_file(path)?)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "it is not UTF-8 text"))
+}
+
+/// Why something that is a folder, a file or neither, `len` bytes long,
+/// is not read whole, if it is not.
+fn not_to_read(is_dir: bool, is_file: bool, len: u64) -> Option<&'static str> {
+    if is_dir {
+        Some("it is a folder")
+    } else if !is_file {
+        Some("it is not a file (a pipe, a device or a socket)")
+    } else if len > MAX_FILE {
+        Some("it is larger than 1 GB")
+    } else {
+        None
+    }
+}
+
 /// Take the PATH the user's login shell sets up, when we were not started
 /// from a shell ourselves. An app a Mac starts from the Dock or Finder gets
 /// only the system's PATH, without `~/.cargo/bin` or `/opt/homebrew/bin`,
 /// and the language servers there would not be found.
 ///
-/// Must be called before any other thread is started: it changes the
-/// environment.
+/// Must be called before any other thread is started that reads the
+/// environment: it changes it. (Its own threads only read the shell's
+/// output and wait for the shell to end.)
 pub(crate) fn adopt_login_path() {
     #[cfg(target_os = "macos")]
     {
@@ -408,7 +448,7 @@ pub(crate) fn adopt_login_path() {
 }
 
 /// The PATH an interactive login shell of the user's ends up with. `None`
-/// when it cannot be had within a few seconds.
+/// when it cannot be had within three seconds.
 #[cfg(target_os = "macos")]
 fn login_shell_path() -> Option<String> {
     use std::process::{Command, Stdio};
@@ -428,23 +468,57 @@ fn login_shell_path() -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+    let path = child
+        .stdout
+        .take()
+        .and_then(|output| marked_within(output, MARK, Duration::from_secs(3)));
+    // The shell is left to end as it would (its history, its exit
+    // hooks) if it has said its PATH, for a few seconds; one that has
+    // not is stopped. Not waited for here.
+    let had = path.is_some();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while had && Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+    path
+}
+
+/// What `output` says between two `mark`s, as soon as it has said it, or
+/// `None` if it has not within `limit`.
+///
+/// Read on a thread, and not to the end. The end comes when everything
+/// that holds the other side has let go of it: a startup file that
+/// leaves a program running in the background (an agent, a `&` job)
+/// kept it open, and reading to the end then never returned, at every
+/// start of the app, before its window was made. Nor is the shell's exit
+/// waited for first: one that writes more than a pipe holds does not
+/// exit before it is read.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn marked_within(
+    mut output: impl std::io::Read + Send + 'static,
+    mark: &'static str,
+    limit: std::time::Duration,
+) -> Option<String> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            match output.read(&mut buffer) {
+                Ok(n) if n > 0 => read.extend_from_slice(&buffer[..n]),
+                _ => break, // the end, with no PATH between marks
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+            if let Some(path) = path_between_marks(&String::from_utf8_lossy(&read), mark) {
+                let _ = tell.send(path);
+                break;
             }
         }
-    }
-    let mut output = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut output).ok()?;
-    path_between_marks(&output, MARK)
+    });
+    told.recv_timeout(limit).ok()
 }
 
 /// The text between the last two `mark`s in `output`, if it is not empty.
@@ -683,6 +757,98 @@ mod tests {
         assert_eq!(path_between_marks(output, "_M_").as_deref(), Some("/a:/b"));
         assert_eq!(path_between_marks("no marks", "_M_"), None);
         assert_eq!(path_between_marks("_M__M_", "_M_"), None);
+    }
+
+    #[test]
+    fn only_a_file_of_a_size_is_read_whole() {
+        assert_eq!(not_to_read(false, true, 0), None);
+        assert_eq!(not_to_read(false, true, MAX_FILE), None);
+        assert!(not_to_read(false, true, MAX_FILE + 1).is_some());
+        assert!(not_to_read(true, false, 64).is_some());
+        // A pipe, a device, a socket.
+        assert!(not_to_read(false, false, 0).is_some());
+
+        let dir = std::env::temp_dir().join(format!("lighted-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "text").unwrap();
+        assert_eq!(read_file(dir.join("a.txt")).unwrap(), b"text");
+        assert_eq!(read_text(dir.join("a.txt")).unwrap(), "text");
+        assert!(read_file(&dir).is_err());
+        // A file that is not there is a new one: the error says so.
+        let missing = read_file(dir.join("new.txt")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        std::fs::write(dir.join("b.bin"), [0xff, 0xfe]).unwrap();
+        assert!(read_text(dir.join("b.bin")).is_err());
+
+        // A named pipe nobody writes to: reading it never returned.
+        #[cfg(unix)]
+        {
+            let pipe = dir.join("pipe");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            if made.is_ok_and(|status| status.success()) {
+                assert!(read_file(&pipe).is_err());
+                assert!(read_text(&pipe).is_err());
+            }
+            // A device that never ends.
+            assert!(read_file("/dev/zero").is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shell_s_path_is_had_without_its_output_ending() {
+        use std::time::{Duration, Instant};
+        // Output that comes in pieces and then does not end: something
+        // the startup files left running holds it open.
+        struct Held(std::sync::mpsc::Receiver<&'static str>);
+        impl std::io::Read for Held {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let Ok(piece) = self.0.recv() else {
+                    return Ok(0);
+                };
+                buffer[..piece.len()].copy_from_slice(piece.as_bytes());
+                Ok(piece.len())
+            }
+        }
+        let (say, said) = std::sync::mpsc::channel();
+        for piece in ["Welcome!\n_M", "_/a:", "/b_M", "_"] {
+            say.send(piece).unwrap();
+        }
+        let started = Instant::now();
+        let path = marked_within(Held(said), "_M_", Duration::from_secs(30));
+        assert_eq!(path.as_deref(), Some("/a:/b"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // One that never says it is not waited for beyond the limit.
+        let (_quiet, said) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        assert_eq!(
+            marked_within(Held(said), "_M_", Duration::from_millis(100)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The same with a real shell whose startup leaves a program running
+    /// that holds the output: reading it to its end took as long as that
+    /// program ran.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_left_running_does_not_hold_the_path_back() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let mut shell = Command::new("/bin/sh")
+            .args(["-c", "sleep 20 & printf '_M_%s_M_' /a:/b"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let path = marked_within(shell.stdout.take().unwrap(), "_M_", Duration::from_secs(15));
+        assert_eq!(path.as_deref(), Some("/a:/b"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let _ = shell.wait();
     }
 
     #[test]
