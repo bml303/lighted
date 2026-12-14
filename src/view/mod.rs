@@ -319,6 +319,15 @@ async fn graphics_adapter(
     Ok((instance, adapter))
 }
 
+/// The length to give a side of the surface for a window `side` pixels
+/// long: at least one, and not more than the device draws (`most`, 8192
+/// with the limits asked for). A window longer than that, across several
+/// large screens, was a surface the device refused, with a panic; it is
+/// now drawn `most` long and stretched.
+pub(crate) fn surface_side(side: u32, most: u32) -> u32 {
+    side.clamp(1, most.max(1))
+}
+
 impl WindowState {
     /// `folder` is the folder lighted is about to open (`lighted FOLDER`):
     /// the file tree starts there rather than where lighted was started.
@@ -354,8 +363,8 @@ impl WindowState {
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: swapchain_format,
-            width: physical.width.max(1),
-            height: physical.height.max(1),
+            width: surface_side(physical.width, device.limits().max_texture_dimension_2d),
+            height: surface_side(physical.height, device.limits().max_texture_dimension_2d),
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,
             view_formats: vec![],
@@ -834,5 +843,21 @@ impl WindowState {
             editor.anchor = editor.cursor;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::surface_side;
+
+    #[test]
+    fn the_surface_is_no_longer_than_the_device_draws() {
+        assert_eq!(surface_side(1920, 8192), 1920);
+        assert_eq!(surface_side(8192, 8192), 8192);
+        // Two 5120-pixel screens side by side.
+        assert_eq!(surface_side(10240, 8192), 8192);
+        // A window minimized, or not laid out yet.
+        assert_eq!(surface_side(0, 8192), 1);
+        assert_eq!(surface_side(0, 0), 1);
     }
 }

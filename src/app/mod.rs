@@ -418,7 +418,12 @@ impl Application {
             return;
         }
         let size = state.window.inner_size();
-        if (size.width, size.height) != (state.surface_config.width, state.surface_config.height) {
+        let most = state.device.limits().max_texture_dimension_2d;
+        let wanted = (
+            crate::view::surface_side(size.width, most),
+            crate::view::surface_side(size.height, most),
+        );
+        if wanted != (state.surface_config.width, state.surface_config.height) {
             resize_surface(state, size);
         }
         state.render(&self.editors);
@@ -1070,8 +1075,9 @@ fn resize_surface(state: &mut WindowState, size: winit::dpi::PhysicalSize<u32>) 
     if size.width == 0 || size.height == 0 {
         return false;
     }
-    state.surface_config.width = size.width;
-    state.surface_config.height = size.height;
+    let most = state.device.limits().max_texture_dimension_2d;
+    state.surface_config.width = crate::view::surface_side(size.width, most);
+    state.surface_config.height = crate::view::surface_side(size.height, most);
     state
         .surface
         .configure(&state.device, &state.surface_config);
