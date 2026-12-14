@@ -1889,9 +1889,12 @@ impl Editor {
         if rows.is_empty() {
             rows.push(*range.start());
         }
-        let indent = |line: &str| line.len() - line.trim_start().len();
+        // (Spaces and tabs only: the least indentation, counted in bytes,
+        // is then a place between two characters in every line. Counting
+        // a wider space of another line, it was not.)
+        let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
         let is_comment = |line: &str| {
-            let text = line.trim();
+            let text = line.trim_end().trim_start_matches([' ', '\t']);
             text.len() >= open.len() + close.len()
                 && text.starts_with(open)
                 && text.ends_with(close)
@@ -1926,10 +1929,12 @@ impl Editor {
                 }
                 self.splice(Pos::new(i, from), Pos::new(i, to), "");
             } else {
+                let at = Pos::new(i, column.min(indent(&line)));
                 if !close.is_empty() {
+                    // (After the opening mark, also in a line of spaces.)
+                    let end = end.max(at.index);
                     self.splice(Pos::new(i, end), Pos::new(i, end), &format!(" {close}"));
                 }
-                let at = Pos::new(i, column.min(indent(&line)));
                 self.splice(at, at, &format!("{open} "));
             }
         }
@@ -2734,6 +2739,34 @@ mod tests {
         e.paste("#x");
         e.toggle_comment("#", "");
         assert_eq!(e.lines(), &["x"]);
+    }
+
+    #[test]
+    fn comments_go_where_lines_are_indented_by_spaces_of_other_widths() {
+        // A space in one line, a wide one (three bytes) in the next: the
+        // least indentation, one byte, was a place inside the wide space,
+        // and commenting the two lines panicked.
+        let mut e = Editor::new_empty();
+        e.paste(" one\n\u{3000}two\n\u{a0}three");
+        e.anchor = Cursor::new(0, 0);
+        e.cursor = Cursor::new(2, 3);
+        e.toggle_comment("#", "");
+        // (The marks line up at the least indentation: none.)
+        assert_eq!(e.lines(), &["#  one", "# \u{3000}two", "# \u{a0}three"]);
+        e.toggle_comment("#", "");
+        assert_eq!(e.lines(), &[" one", "\u{3000}two", "\u{a0}three"]);
+        // With a mark to end the comment too.
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines()[1], "/* \u{3000}two */");
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines()[1], "\u{3000}two");
+
+        // A line of spaces alone: the closing mark went to its start,
+        // before the opening one.
+        let mut e = Editor::new_empty();
+        e.paste("    ");
+        e.toggle_comment("/*", "*/");
+        assert_eq!(e.lines(), &["    /*  */"]);
     }
 
     #[test]
