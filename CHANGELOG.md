@@ -2,6 +2,65 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.13.0
+
+No new features: the first release of the stabilizing milestone. The whole of the code was read through for what loses work, what makes the window wait for something outside it, and what crashes; this is what was found and fixed (#102), each fix with a test where one can be written.
+
+Work that was lost or damaged:
+
+- **Two windows no longer overwrite each other's documents without a file**: they were kept in the session file, which all windows share and each wrote whole. They are now kept one by one, as unsaved changes are, and a session written by an older version is moved over at the first start. The cursor and scroll position of such a document are not kept.
+- **Escape and the numpad's Enter no longer type into the document**: Escape with nothing to close inserted an invisible character and marked the tab as changed; the numpad's Enter a line break that was none.
+- **A shortcut no longer answers the question about unsaved changes**: after a mistaken Ctrl+W, the next Ctrl+D or Ctrl+N discarded the changes. Only a key pressed alone answers.
+- **Backspace after typing no longer asks to delete the file**: a click on a file in the tree leaves the keyboard with the tree, and what is typed goes to the document all the same; the next Backspace asked whether to delete the file, and Enter moved it to the trash. Typing now takes the keyboard to the document.
+- **A save looks at the file first**: if another program changed it and lighted was not told (a network drive, a file reached through a link, too many folders to watch), the file is not saved that time, and the status bar says that saving again overwrites the change.
+- **A save that cannot be written leaves the file as it was**: on a full disk the file was emptied first.
+- **A save keeps what is attached to the file**: its group, its extended attributes (the Finder's tags, the mark of a downloaded file) and its access list. A file that may not be written is no longer replaced by a new one that may.
+- **A language server's changes at one place keep their order**, in a rename, a code action and formatting; and a change a server asks for after the text was edited is refused rather than made in the wrong place.
+- **Format Document keeps the spaces in text that is not JSON**: `{"a": hello world}` became `helloworld`, at every save with `format_on_save`.
+- **A proposed change to several files is made whole or not at all**: one that could not be written left those before it changed, and the agent was told that nothing had changed.
+- **A settings file that is not TOML changes nothing**: saved with a quote missing, it put every setting back to its default until the next save.
+- **A file named on the command line is renamed and deleted with its tab**: after `lighted src/main.rs`, renaming the file in the tree left the tab, whose next save made the old file again. A file can also be renamed to its own name in other capitals.
+- **`lighted FOLDER FILE` no longer opens a folder a second time**: the window that has the folder comes to the front and shows the file.
+- **A crashed lighted's unsaved changes survive its process number being given out again**: the next lighted with that number took them for its own and wrote over them.
+- **A file whose name is not Unicode text is not opened** (Linux): it was saved under another name. Such a folder no longer empties the list of recent folders.
+- **Tabs that do not fit can be reached**: the tab bar moves so that the tab showing is in view, with a bit of its neighbours. A click on the visible end of a tab that is cut off shows it; it closed it.
+
+The window not answering:
+
+- **A language server that hangs no longer freezes the window**: what lighted tells a server is written by a thread, and a server is started on one (a slow one held the window for up to ten seconds at a click on a tab). One message a server garbles no longer ends everything it says afterwards.
+- **A paste into a program that is not reading no longer freezes the window**, and a program that writes without end (`yes`) leaves the window drawing and Ctrl+C working.
+- **Typing no longer waits for git**: every word motion, Home, End, paste and undo started two git programs for the change marks in the gutter. git is asked on a thread, and only when the file or the repository changed. The source-control list no longer waits for `git status` at every change of a file, and Commit and Switch Branch no longer hold the window while a hook runs.
+- **Open Folder no longer waits for the other windows** (up to three seconds for each that was busy; 0.12.8 had fixed only the window asking itself).
+- **Go to File and Find in Files open at once**, and list or read the project's files meanwhile.
+- **A startup file can no longer keep the Mac app from opening**: one that leaves a program running held lighted before its window was made, at every start.
+- **A named pipe, a device or a file of more than 1 GB is not opened**: a click on a pipe in the file tree was the window's last.
+- **A proposed change of thousands of lines no longer takes gigabytes of memory**: past 2000 lines that differ, it shows as one block removed and one added.
+
+Crashes:
+
+- **The command palette no longer crashes when its input wraps**: 75 characters selected and Ctrl+Shift+F, or a long commit message and Home.
+- **Toggle Comment no longer crashes** on lines indented with spaces of different kinds.
+- **Many different characters at many sizes no longer crash**: the store of drawn characters filled up, soonest with Chinese, Japanese or Korean text and zooming, and was never emptied.
+- **A window wider or taller than 8192 pixels**, across several large screens, no longer crashes; nor does dragging the minimap of a tab that has closed.
+- **A lost graphics device no longer crashes** (a driver updated, a remote session): lighted stops drawing and says so in the window's title, so that what is open can still be saved. It has to be started again.
+
+Agents and the terminal:
+
+- **`run_in_terminal` answers after "run it, and every command"**: the command ran, but the agent was told the user had not decided, and would run it again.
+- **The question whether to run a command shows all of the command**: it showed six lines and ran the rest unseen. A command that does not fit the window can only be refused; one of more than 1000 characters, or with control characters in it, is not asked about.
+- **Pasted text cannot run itself in the terminal**: text made for it could end the paste and have its remainder taken as typed.
+- **Text copied in the terminal is no longer garbled** on a Mac started from the Finder or the Dock: `┌─┐` was pasted as `‚îå‚îÄ‚îê`, because the shell was not told that text is UTF-8.
+
+git:
+
+- **Files with a space or an accent in their name show their state** in the file tree, and their own name in the source-control list.
+- **Staging `pages/[id].tsx` stages that file**, not every file the name matches as a pattern.
+- **The change marks show with another diff program set up** (difftastic): they were missing.
+
+And:
+
+- **The file tree's button is no longer in the window's corner**: in a window that fills the screen it could not be clicked. The two buttons at the status bar's left start a button's width in.
+
 ## 0.12.10
 
 - **Ctrl+Shift+N no longer types an n** (on Windows): the new window opened, but the old one also typed `n` into its active tab; Ctrl+Shift+O and then Esc typed a character the same way. When a window gets the focus back, Windows reports the keys still held down as pressed again, the letter before Ctrl and Shift, so it arrived as typing. Those made-up presses are ignored now.
