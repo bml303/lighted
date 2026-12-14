@@ -93,6 +93,11 @@ impl Application {
         self.wait_for(id, wait, reply);
     }
 
+    /// Is `id` a command's?
+    pub(super) fn is_run(&self, id: u64) -> bool {
+        self.runs.iter().any(|r| r.id == id)
+    }
+
     /// The user answered whether to run command `id`.
     pub(super) fn run_permission(&mut self, id: u64, answer: &str) {
         match answer {

@@ -736,28 +736,27 @@ impl Application {
         let now = Instant::now();
         let mut waiting = Vec::new();
         for waiter in std::mem::take(&mut self.waiters) {
-            let question = self.questions.iter().any(|q| q.id == waiter.id);
-            let outcome = if question {
-                self.question_outcome(waiter.id)
-            } else {
-                self.proposal_outcome(waiter.id)
+            let id = waiter.id;
+            let waited = Waited::of(self.is_run(id), self.questions.iter().any(|q| q.id == id));
+            let outcome = match waited {
+                Waited::Run => self.run_outcome(id),
+                Waited::Question => self.question_outcome(id),
+                Waited::Proposal => self.proposal_outcome(id),
             };
             if outcome.is_none() && waiter.until > now {
                 waiting.push(waiter);
                 continue;
             }
-            if question {
-                self.run_output_so_far(waiter.id);
+            if waited == Waited::Run {
+                self.run_output_so_far(id);
             }
-            let answer = outcome.unwrap_or_else(|| {
-                if question {
-                    self.question_pending(waiter.id)
-                } else {
-                    json!({
-                        "status": "pending",
-                        "note": "The user has not decided yet. Ask again to keep waiting.",
-                    })
-                }
+            let answer = outcome.unwrap_or_else(|| match waited {
+                Waited::Run => self.run_pending(id),
+                Waited::Question => self.question_pending(id),
+                Waited::Proposal => json!({
+                    "status": "pending",
+                    "note": "The user has not decided yet. Ask again to keep waiting.",
+                }),
             });
             waiter.reply.send(Ok(answer));
         }
@@ -820,6 +819,28 @@ impl Application {
     }
 }
 
+/// What a call waits for, by its id: ids are given out of one count.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Waited {
+    Run,
+    Question,
+    Proposal,
+}
+
+impl Waited {
+    /// A command is one whether or not a question was asked for it: with
+    /// every command allowed, none is, and the question of one that was
+    /// asked about is forgotten in time. (Taken for a proposal then, it
+    /// was "not decided yet" for good, while it ran and after.)
+    fn of(run: bool, question: bool) -> Waited {
+        match (run, question) {
+            (true, _) => Waited::Run,
+            (false, true) => Waited::Question,
+            (false, false) => Waited::Proposal,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,6 +849,16 @@ mod tests {
         list.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_command_is_waited_for_as_one_with_or_without_its_question() {
+        // Allowed without asking ("every command"), or its question
+        // forgotten: still a command, answered with how it ran.
+        assert_eq!(Waited::of(true, false), Waited::Run);
+        assert_eq!(Waited::of(true, true), Waited::Run);
+        assert_eq!(Waited::of(false, true), Waited::Question);
+        assert_eq!(Waited::of(false, false), Waited::Proposal);
     }
 
     #[test]
