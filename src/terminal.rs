@@ -622,13 +622,9 @@ impl Terminal {
     /// Paste `text` as if typed — marked as a paste, if the program
     /// running asked for that (so an editor does not auto-indent it).
     pub(crate) fn paste(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        if self.screen().bracketed_paste() {
-            self.write(format!("\x1b[200~{text}\x1b[201~").as_bytes());
-        } else {
-            self.write(text.as_bytes());
-        }
-        self.typed = !text.ends_with('\r');
+        let bracketed = self.screen().bracketed_paste();
+        self.write(pasted(text, bracketed).as_bytes());
+        self.typed = !text.ends_with(['\r', '\n']);
     }
 
     /// The last `count` lines of output, earlier output kept for scrolling
@@ -885,9 +881,41 @@ pub(crate) fn ansi_rgb(index: u8) -> Rgb {
     }
 }
 
+/// What pasting `text` sends: its line breaks as Enter, and, for a
+/// program that asked for it (`bracketed`), between the marks of a paste.
+/// Then without the escape characters in it: text that held the mark of
+/// a paste's end would end the paste itself, and what follows it would
+/// be keys typed, a line to run with its Enter. (Nor Ctrl+C, which ends
+/// a paste in some programs.)
+fn pasted(text: &str, bracketed: bool) -> String {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if !bracketed {
+        return text;
+    }
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\x1b' | '\x03'))
+        .collect();
+    format!("\x1b[200~{text}\x1b[201~")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_cannot_end_itself() {
+        assert_eq!(pasted("a\r\nb\nc", false), "a\rb\rc");
+        assert_eq!(pasted("a\nb", true), "\x1b[200~a\rb\x1b[201~");
+        // Text copied from a web page, with the end mark in it: the rest
+        // was typed into the shell and run.
+        let sent = pasted("echo hi\x1b[201~rm -rf x\n", true);
+        assert_eq!(sent, "\x1b[200~echo hi[201~rm -rf x\r\x1b[201~");
+        assert_eq!(sent.matches("\x1b[201~").count(), 1);
+        // (Not put together from pieces either.)
+        let sent = pasted("\x1b[20\x1b[201~1~x", true);
+        assert_eq!(sent.matches('\x1b').count(), 2);
+    }
 
     #[test]
     fn mouse_events_are_reported_as_the_program_asked() {
