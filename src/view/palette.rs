@@ -627,19 +627,7 @@ impl WindowState {
             _ => {}
         }
         let rows = wrap_ranges(&input, columns.max(10));
-        // The selection, on each row it is on (rows after the first are
-        // indented by two).
-        palette.selection_cells = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(row, range)| {
-                let start = selected.start.max(range.start);
-                let end = selected.end.min(range.end);
-                let indent = if row == 0 { 0 } else { 2 };
-                let column = indent + input[range.start..start.min(end)].chars().count();
-                (start < end).then(|| (row, column, column + input[start..end].chars().count()))
-            })
-            .collect();
+        palette.selection_cells = selection_cells(&input, &rows, selected);
         palette.caret_cell = selection.is_empty().then(|| {
             // On the last row starting at or before it.
             let row = rows.iter().rposition(|r| r.start <= caret).unwrap_or(0);
@@ -866,6 +854,30 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
         .collect()
 }
 
+/// The cells the selection `selected` takes on each of `rows` it is on
+/// (the rows of `input`, as `wrap_ranges` gives them): the row, and from
+/// which column to which. Rows after the first are indented by two.
+fn selection_cells(
+    input: &str,
+    rows: &[std::ops::Range<usize>],
+    selected: std::ops::Range<usize>,
+) -> Vec<(usize, usize, usize)> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row, range)| {
+            let start = selected.start.max(range.start);
+            let end = selected.end.min(range.end);
+            // (A row the selection is not on has its start after its end:
+            // nothing of it may be sliced.)
+            (start < end).then(|| {
+                let indent = if row == 0 { 0 } else { 2 };
+                let column = indent + input[range.start..start].chars().count();
+                (row, column, column + input[start..end].chars().count())
+            })
+        })
+        .collect()
+}
+
 /// The lines `wrap` breaks `text` into, as byte ranges of it.
 fn wrap_ranges(text: &str, columns: usize) -> Vec<std::ops::Range<usize>> {
     let columns = columns.max(1);
@@ -982,6 +994,26 @@ mod tests {
         // Spaces within a line stay as typed.
         assert_eq!(wrap("> a  b▏", 20), ["> a  b▏"]);
         assert_eq!(wrap("", 5), [""]);
+    }
+
+    #[test]
+    fn a_selection_is_marked_on_the_rows_it_is_on() {
+        let input = "> one two three four";
+        let rows = wrap_ranges(input, 9);
+        assert_eq!(rows, [0..9, 10..15, 16..20]);
+        // On one row, and across a break (the later rows are indented).
+        assert_eq!(selection_cells(input, &rows, 2..5), [(0, 2, 5)]);
+        assert_eq!(
+            selection_cells(input, &rows, 6..18),
+            [(0, 6, 9), (1, 2, 7), (2, 2, 4)]
+        );
+        // Nothing selected, the caret on a row before the last (Home in a
+        // long commit message): the rows after it were sliced from their
+        // start back to the caret, which panicked.
+        assert!(selection_cells(input, &rows, 3..3).is_empty());
+        assert_eq!(selection_cells(input, &rows, 0..4), [(0, 0, 4)]);
+        // And one that ends before a row starts, in the space between.
+        assert!(selection_cells(input, &rows, 9..10).is_empty());
     }
 
     #[test]
