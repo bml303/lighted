@@ -99,7 +99,8 @@ pub(crate) enum PaletteMode {
         /// Typing does not narrow the choices down: they are listed only
         /// while nothing is typed, and anything typed is the answer. For a
         /// question whose choices grant something (running a command),
-        /// so that a typed "run it later" is not taken for "Run it".
+        /// so that a typed "run it later" is not taken for "Run it". The
+        /// last choice of such a question is the one that grants nothing.
         strict: bool,
     },
     /// Folders opened before (see `app::recent`), most recent first, to
@@ -266,7 +267,10 @@ impl WindowState {
 
     /// Open the palette on an agent's question: `question` wrapped to the
     /// palette's width (at most `QUESTION_LINES` lines), and the answers
-    /// it offers.
+    /// it offers. One whose answers grant something (`strict`) gets the
+    /// lines there is room for; if that is not all of it, only its last
+    /// answer is offered, which grants nothing: what is not shown whole
+    /// cannot be allowed.
     pub(crate) fn open_question(
         &mut self,
         id: u64,
@@ -277,12 +281,21 @@ impl WindowState {
         let width = FILE_PALETTE_WIDTH.min(self.width() - 40.0).max(100.0);
         let char_width = self.char_width * MENU_FONT / self.font_size;
         let columns = (((width - 2.0 * MENU_PADDING_X) / char_width) as usize).max(10);
-        let mut lines = wrap(question, columns);
-        if lines.len() > QUESTION_LINES {
-            lines.truncate(QUESTION_LINES);
-            if let Some(last) = lines.last_mut() {
-                last.push('…');
-            }
+        let most = if strict {
+            // (Below them: the input's row, and the answers.)
+            let below = 1 + choices.len() + 1;
+            let room = (self.height() - TOP_BAR_HEIGHT - 6.0 - PALETTE_PAD * 2.0) / MENU_ROW_HEIGHT;
+            (room.max(0.0) as usize)
+                .saturating_sub(below)
+                .clamp(1, STRICT_QUESTION_LINES)
+        } else {
+            QUESTION_LINES
+        };
+        let (mut lines, whole) = question_lines(question, columns, most);
+        let mut choices = choices;
+        if strict && !whole {
+            lines.push("(Not shown whole: in a larger window it can be allowed.)".to_string());
+            choices = choices.split_off(choices.len().saturating_sub(1));
         }
         let mode = PaletteMode::Question {
             id,
@@ -840,8 +853,24 @@ impl WindowState {
     }
 }
 
-/// The most lines of a question the palette shows.
+/// The most lines of a question the palette shows; and of one whose
+/// answers grant something, which is to be seen whole.
 const QUESTION_LINES: usize = 6;
+const STRICT_QUESTION_LINES: usize = 16;
+
+/// `question` in lines of at most `columns` characters, at most `most`
+/// of them (the last one then ends in `…`); and whether that is all of it.
+fn question_lines(question: &str, columns: usize, most: usize) -> (Vec<String>, bool) {
+    let mut lines = wrap(question, columns);
+    let whole = lines.len() <= most;
+    if !whole {
+        lines.truncate(most);
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+    }
+    (lines, whole)
+}
 
 /// `text` in lines of at most `columns` characters, broken after a space
 /// where it can be (the spaces there go); its own line breaks are kept,
@@ -994,6 +1023,19 @@ mod tests {
         // Spaces within a line stay as typed.
         assert_eq!(wrap("> a  b▏", 20), ["> a  b▏"]);
         assert_eq!(wrap("", 5), [""]);
+    }
+
+    #[test]
+    fn a_question_says_whether_it_is_shown_whole() {
+        let question = "Run `cargo build --release` in the terminal?";
+        let (lines, whole) = question_lines(question, 16, 6);
+        assert!(whole);
+        assert_eq!(lines.join(" "), question);
+        // Cut, it says so: the command after the sixth line would run
+        // unseen. (Then only "Don't run it" is offered.)
+        let (lines, whole) = question_lines(question, 16, 2);
+        assert!(!whole);
+        assert_eq!(lines, ["Run `cargo build", "--release` in…"]);
     }
 
     #[test]

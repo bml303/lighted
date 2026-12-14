@@ -23,7 +23,34 @@ use crate::mcp::socket::Reply;
 /// The most lines of a command's output given.
 const MAX_OUTPUT_LINES: usize = 500;
 
-/// The answers the permission question offers, in order.
+/// The most characters of a command: the user is asked about it, and is
+/// to see all of it (see `WindowState::open_question`).
+const MAX_COMMAND: usize = 1000;
+
+/// Why `command` is not one to run, if it is not. A control character in
+/// it would be a key typed into the shell: Ctrl+U takes back what was
+/// typed before it, so that not the line the user was shown would run.
+fn unfit(command: &str) -> Option<String> {
+    if command.is_empty() {
+        return Some("`command` is required".to_string());
+    }
+    if command.contains(['\n', '\r']) {
+        return Some("the command must be one line".to_string());
+    }
+    if command.chars().any(char::is_control) {
+        return Some("the command must not hold control characters (a tab, an escape)".to_string());
+    }
+    let length = command.chars().count();
+    if length > MAX_COMMAND {
+        return Some(format!(
+            "the command is too long for the user to be shown ({length} characters, at most {MAX_COMMAND}): put it in a script"
+        ));
+    }
+    None
+}
+
+/// The answers the permission question offers, in order. (The last one
+/// refuses: see `PaletteMode::Question`.)
 const RUN: &str = "Run it";
 const ALWAYS: &str = "Run it, and every command an agent asks for until lighted closes";
 const DONT: &str = "Don't run it";
@@ -56,12 +83,8 @@ impl Application {
     /// after `wait` with how far it got.
     pub(crate) fn run_in_terminal(&mut self, command: String, wait: Duration, reply: Reply) {
         let command = command.trim().to_string();
-        if command.is_empty() {
-            reply.send(Err("`command` is required".to_string()));
-            return;
-        }
-        if command.contains(['\n', '\r']) {
-            reply.send(Err("the command must be one line".to_string()));
+        if let Some(why) = unfit(&command) {
+            reply.send(Err(why));
             return;
         }
         let id = if self.runs_allowed {
@@ -241,5 +264,39 @@ impl Application {
         {
             *so_far = output.lines;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_one_line_the_user_can_be_shown() {
+        assert_eq!(
+            unfit("cargo test --locked -- --nocapture 'a b' | tail -5"),
+            None
+        );
+        assert_eq!(unfit("echo grüße 漢字"), None);
+        assert!(unfit("").is_some());
+        assert!(unfit("a\nb").is_some_and(|why| why.contains("one line")));
+        // Keys to the shell's line editor: Ctrl+U would take back the
+        // start of the line shown, Escape start a command of its own.
+        for key in [
+            "echo ok\u{15}rm -rf x",
+            "a\u{1b}b",
+            "a\tb",
+            "a\u{3}",
+            "a\u{7f}b",
+        ] {
+            assert!(
+                unfit(key).is_some_and(|why| why.contains("control")),
+                "{key:?}"
+            );
+        }
+        // More than the question can show.
+        let long = format!("echo {}", "x".repeat(MAX_COMMAND));
+        assert!(unfit(&long).is_some_and(|why| why.contains("too long")));
+        assert_eq!(unfit(&"x".repeat(MAX_COMMAND)), None);
     }
 }
