@@ -225,10 +225,14 @@ fn temporary_beside(path: &Path) -> std::io::Result<PathBuf> {
 /// the file something else, written whole or not at all (as
 /// `write_atomically` does), so that a crash or a power cut in the middle
 /// leaves the file as it was: through a symbolic link to the file it
-/// names, with the file's permissions. Otherwise written in place, as
-/// before: a file with other names (hard links), one owned by someone
-/// else, one in a folder where no file can be made, and on Windows one
-/// that another program holds open.
+/// names, with the file's permissions, its group, and what else is
+/// attached to it (extended attributes, such as the Finder's tags, and
+/// access lists). Otherwise written in place, as before: a file with
+/// other names (hard links), one owned by someone else, one that may not
+/// be written (it is then not, and that is the error), one whose group
+/// or attributes cannot be given to a new file, one in a folder where no
+/// file can be made, and on Windows a hidden or system file and one that
+/// another program holds open.
 ///
 /// If the new file cannot be written (the disk is full, say), that is the
 /// error, and the file stays as it was: writing it in place then would
@@ -271,6 +275,9 @@ fn write_file_with(
         let file = std::fs::File::create(&temporary)?;
         if let Some(meta) = &existing {
             file.set_permissions(meta.permissions())?;
+            if !carry_over(&target, meta, &file) {
+                return Err(std::io::Error::other("not all of the file can be kept"));
+            }
         }
         Ok::<_, std::io::Error>(file)
     })();
@@ -304,18 +311,150 @@ fn write_file_with(
 }
 
 /// Can the file `meta` describes be replaced by a new one without
-/// becoming something else?
+/// becoming something else? (And may it be written at all: a new file
+/// in its place would get around its permissions.)
 #[cfg(unix)]
 fn replaceable(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: no arguments, no failure.
     let me = unsafe { libc::geteuid() };
-    meta.is_file() && meta.nlink() == 1 && meta.uid() == me
+    meta.is_file() && meta.nlink() == 1 && meta.uid() == me && meta.mode() & 0o200 != 0
+}
+
+#[cfg(windows)]
+fn replaceable(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // (Read-only, hidden, system: a new file would be none of them.)
+    const NOT_PLAIN: u32 = 0x1 | 0x2 | 0x4;
+    meta.is_file() && meta.file_attributes() & NOT_PLAIN == 0
+}
+
+#[cfg(not(any(unix, windows)))]
+fn replaceable(meta: &std::fs::Metadata) -> bool {
+    meta.is_file()
+}
+
+/// Give the new file `new`, which is to replace the one at `old` (`meta`
+/// describes it), what the old one has besides its text and permissions:
+/// its group, its extended attributes (the Finder's tags and comments,
+/// the mark of a downloaded file), its access list. False if it could not
+/// be given all of it: the old file is then written in place.
+#[cfg(unix)]
+fn carry_over(old: &Path, meta: &std::fs::Metadata, new: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let group = meta.gid();
+    if new.metadata().map(|now| now.gid()).ok() != Some(group) {
+        // SAFETY: an open file, and ids as the call takes them (the
+        // owner, all bits set, is left as it is).
+        let changed = unsafe { libc::fchown(new.as_raw_fd(), u32::MAX, group) };
+        if changed != 0 {
+            return false;
+        }
+    }
+    carry_attributes(old, new)
 }
 
 #[cfg(not(unix))]
-fn replaceable(meta: &std::fs::Metadata) -> bool {
-    meta.is_file()
+fn carry_over(_old: &Path, _meta: &std::fs::Metadata, _new: &std::fs::File) -> bool {
+    true
+}
+
+/// The extended attributes and the access list of `old`, given to `new`.
+#[cfg(target_vendor = "apple")]
+fn carry_attributes(old: &Path, new: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(old) = std::fs::File::open(old) else {
+        return false;
+    };
+    // SAFETY: two open files; no state is asked for.
+    let copied = unsafe {
+        libc::fcopyfile(
+            old.as_raw_fd(),
+            new.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
+        )
+    };
+    copied == 0
+}
+
+/// The extended attributes of `old`, given to `new`. (An access list is
+/// one of them here.) The system's own (`security.`) it gives a new file
+/// itself.
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    any(target_os = "linux", target_os = "android")
+))]
+fn carry_attributes(old: &Path, new: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(old.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY (all three calls): a path that ends in NUL, buffers of the
+    // sizes given, and the sizes the calls return checked before use.
+    let size = unsafe { libc::listxattr(path.as_ptr(), std::ptr::null_mut(), 0) };
+    if size <= 0 {
+        // (None, or a file system that has none.)
+        return true;
+    }
+    let mut names = vec![0u8; size as usize];
+    let size = unsafe { libc::listxattr(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+    if size < 0 {
+        return false;
+    }
+    names.truncate(size as usize);
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        if name.starts_with(b"security.") {
+            continue;
+        }
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        let size = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            return false;
+        }
+        let mut value = vec![0u8; size as usize];
+        let size = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if size < 0 {
+            return false;
+        }
+        let set = unsafe {
+            libc::fsetxattr(
+                new.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                size as usize,
+                0,
+            )
+        };
+        if set != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(any(target_os = "linux", target_os = "android"))
+))]
+fn carry_attributes(_old: &Path, _new: &std::fs::File) -> bool {
+    true
 }
 
 /// What the writer thread is asked to do.
@@ -569,6 +708,66 @@ mod tests {
         assert_eq!(err.to_string(), "no space left on device");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_what_is_attached_to_the_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = temp_dir("backup-attached");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+
+        // Another of my groups, if I have one.
+        let mine = std::process::Command::new("id").arg("-G").output().unwrap();
+        let mine = String::from_utf8_lossy(&mine.stdout).into_owned();
+        let was = std::fs::metadata(&file).unwrap().gid();
+        let other = mine
+            .split_whitespace()
+            .filter_map(|group| group.parse::<u32>().ok())
+            .find(|group| *group != was);
+        if let Some(other) = other {
+            let changed = std::process::Command::new("chgrp")
+                .arg(other.to_string())
+                .arg(&file)
+                .status();
+            assert!(changed.is_ok_and(|status| status.success()));
+        }
+        // An extended attribute, as the Finder's tags are.
+        let tagged = if cfg!(target_vendor = "apple") {
+            let set = std::process::Command::new("xattr")
+                .args(["-w", "com.example.tag", "red"])
+                .arg(&file)
+                .status();
+            set.is_ok_and(|status| status.success())
+        } else {
+            false
+        };
+
+        write_file(&file, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        if let Some(other) = other {
+            assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
+        }
+        if tagged {
+            let tag = std::process::Command::new("xattr")
+                .args(["-p", "com.example.tag"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&tag.stdout).trim(), "red");
+        }
+
+        // A file that may not be written is not: a new one in its place
+        // got around that, without a word.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // (Whoever may write everything is not held back by it.)
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(write_file(&file, b"newer").is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
