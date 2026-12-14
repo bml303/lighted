@@ -347,6 +347,17 @@ impl Application {
             }
         }
         let text = text.filter(|_| !read_only);
+        // Typing goes to the document also while the file tree has the
+        // keyboard (a click on a file opens it and leaves it with the
+        // tree, for the arrows). It takes the keyboard with it: the next
+        // Backspace is then to take back what was typed. It asked to
+        // delete the file instead, a question that Enter answers.
+        if let Some(state) = self.window_state.as_mut()
+            && typing_leaves_the_tree(state.sidebar_open && state.sidebar_focused, text.as_deref())
+        {
+            state.sidebar_focused = false;
+            state.window.request_redraw();
+        }
         let typed = text.clone();
         let changed = {
             let Some(state) = self.window_state.as_mut() else {
@@ -990,6 +1001,12 @@ fn is_altgr_text(text: &str) -> bool {
 /// What a key press types into a document: its text, unless that is a
 /// control character. (winit gives Escape the text "\x1b" and Enter
 /// "\r", Backspace "\x08": keys that act, and type nothing.)
+/// Does typing `text` into the document take the keyboard from the file
+/// tree, which has it if `in_tree`?
+fn typing_leaves_the_tree(in_tree: bool, text: Option<&str>) -> bool {
+    in_tree && text.is_some_and(|text| !text.is_empty())
+}
+
 fn typed_text(text: Option<&str>) -> Option<String> {
     text.filter(|text| !text.chars().any(char::is_control))
         .map(str::to_string)
@@ -1027,6 +1044,15 @@ mod tests {
         assert_eq!(typed_text(Some("\r")), None);
         assert_eq!(typed_text(Some("\u{8}")), None);
         assert_eq!(typed_text(None), None);
+        // What is typed takes the keyboard from the file tree; a key
+        // that types nothing (an arrow, in the tree) leaves it there.
+        assert!(typing_leaves_the_tree(true, Some("a")));
+        assert!(!typing_leaves_the_tree(true, None));
+        assert!(!typing_leaves_the_tree(
+            true,
+            typed_text(Some("\u{8}")).as_deref()
+        ));
+        assert!(!typing_leaves_the_tree(false, Some("a")));
         for typed in ["a", " ", "é", "{", "漢"] {
             assert_eq!(typed_text(Some(typed)).as_deref(), Some(typed));
         }
