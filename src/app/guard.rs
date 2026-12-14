@@ -166,6 +166,16 @@ impl Application {
                 self.request_dialog(DialogKind::SaveAs);
                 return;
             };
+            // (Not over another program's change, without a word: the
+            // close or the quit is off, and the notice says why.)
+            if self.changed_under(idx) {
+                let said = self.window_state.as_mut().and_then(|s| s.notice.take());
+                self.activate_doc(idx);
+                if let Some(said) = said {
+                    self.notify(said);
+                }
+                return;
+            }
             if let Err(err) = self.editors[idx].save_to(std::path::Path::new(&source)) {
                 self.activate_doc(idx);
                 self.notify(format!("Could not save {source}: {err}"));

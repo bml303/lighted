@@ -254,6 +254,44 @@ impl Application {
 
     /// The file of document `idx` may have changed: compare, then reload
     /// the document or — if it has unsaved changes — say what happened.
+    /// Before document `idx` is saved to its own file: has another
+    /// program changed the file since it was read or written here? Then
+    /// it is not saved this time. It is dealt with as when the watcher
+    /// tells of it (`check_disk`): unsaved changes stay, with a word that
+    /// saving again overwrites the other program's; without any, the
+    /// file is read anew. True if so.
+    ///
+    /// The watcher does not always tell: a watch that could not be set
+    /// (too many of them, a network drive), a file reached through a
+    /// link, a change made while the computer slept. The save then
+    /// replaced the other program's change without a word.
+    pub(crate) fn changed_under(&mut self, idx: usize) -> bool {
+        let editor = &self.editors[idx];
+        let Some(path) = editor.source.as_deref().map(PathBuf::from) else {
+            return false;
+        };
+        if editor.binary.is_some() {
+            return false;
+        }
+        // (A file that is gone is made again by the save.)
+        let Ok(bytes) = crate::platform::read_file(&path) else {
+            return false;
+        };
+        if !editor.disk_differs(&bytes) {
+            return false;
+        }
+        let (name, dirty) = (editor.title(), editor.dirty);
+        self.check_disk(idx, &path);
+        self.notify(if dirty {
+            format!(
+                "{name} was changed on disk and is not saved: save again to overwrite that change"
+            )
+        } else {
+            format!("{name} was changed on disk: read anew")
+        });
+        true
+    }
+
     fn check_disk(&mut self, idx: usize, path: &Path) {
         // A picture, a PDF, bytes as hex: shown anew from the file.
         if self.editors[idx].binary.is_some() {

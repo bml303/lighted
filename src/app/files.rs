@@ -14,6 +14,9 @@ impl Application {
             self.request_dialog(DialogKind::SaveAs);
             return;
         };
+        if self.changed_under(doc) {
+            return;
+        }
         if self.settings.format_on_save {
             self.format_active(false);
         }
@@ -56,6 +59,12 @@ impl Application {
                 untitled += 1;
                 continue;
             };
+            if self.changed_under(doc) {
+                failed = Some(format!(
+                    "{source} was changed on disk and is not saved: save again to overwrite that change"
+                ));
+                continue;
+            }
             if Some(doc) == active && self.settings.format_on_save {
                 self.format_active(false);
             }

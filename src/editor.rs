@@ -786,6 +786,13 @@ impl Editor {
         changed
     }
 
+    /// Is the file's content, just read as `bytes`, other than what was
+    /// last read or written here? (`disk_changed` without remembering
+    /// it: for looking before a save.)
+    pub fn disk_differs(&self, bytes: impl AsRef<[u8]>) -> bool {
+        self.disk_hash != Some(content_hash(bytes.as_ref()))
+    }
+
     /// Make the document's text that of `text` (its file's new content),
     /// as one undoable step, and mark it saved. Only the lines that differ
     /// are replaced. The cursor stays where it was, as far as the new text
@@ -3164,7 +3171,11 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert!(!e.disk_changed(&saved));
         // Someone else's content is — once.
+        // Looking does not remember: it differs until it is taken note of.
+        assert!(e.disk_differs("two\n"));
+        assert!(e.disk_differs("two\n"));
         assert!(e.disk_changed("two\n"));
+        assert!(!e.disk_differs("two\n"));
         assert!(!e.disk_changed("two\n"));
     }
 
