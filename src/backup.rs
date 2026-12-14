@@ -122,6 +122,41 @@ pub(crate) fn kept_file_name(id: u64) -> String {
     format!("kept-{}-{id}-{now}.backup", std::process::id())
 }
 
+/// Before process `pid` writes its first backup in `dir`: the backups
+/// there under its number are not its own. They are those of a lighted
+/// that ended without removing them (a crash, a power cut) and whose
+/// number the system has given out again, to this one. Left as they
+/// are, they looked like this lighted's own, so they were not restored,
+/// and its backups, numbered from the same start, were written over
+/// them. They are renamed to belong to no process: restored like any
+/// other lighted's that is gone. Returns how many there were.
+pub(crate) fn disown_previous(dir: &Path, pid: u32) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let mine = format!("{pid}-");
+    let mut disowned = 0;
+    for entry in entries.flatten() {
+        let file = entry.path();
+        let id = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".backup"))
+            .and_then(|stem| stem.strip_prefix(&mine))
+            .and_then(|id| id.parse::<u64>().ok());
+        if let Some(id) = id {
+            let left = file.with_file_name(format!("left-{pid}-{id}-{now}.backup"));
+            if std::fs::rename(&file, left).is_ok() {
+                disowned += 1;
+            }
+        }
+    }
+    disowned
+}
+
 /// Every backup in `dir`, by what its first line says; files that are not
 /// backups are passed over.
 pub(crate) fn list(dir: &Path) -> Vec<Found> {
@@ -135,7 +170,7 @@ pub(crate) fn list(dir: &Path) -> Vec<Found> {
             let file = entry.path();
             let name = file.file_stem()?.to_str()?;
             let owner = match name.split_once('-')? {
-                ("kept", _) => None,
+                ("kept" | "left", _) => None,
                 (pid, _) => Some(pid.parse().ok()?),
             };
             let mut line = String::new();
@@ -600,6 +635,38 @@ mod tests {
         writer.remove(found[0].file.clone());
         writer.finish();
         assert_eq!(list(&dir).len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backups_under_this_number_from_before_are_another_lighted_s() {
+        let dir = temp_dir("backup-number");
+        let me = std::process::id();
+        let header = Header {
+            path: None,
+            disk_hash: None,
+            kept: false,
+            folder: None,
+            session: false,
+        };
+        // A lighted that crashed had this number, and two documents;
+        // another, which runs (it has ours here), has one of its own.
+        let text = |text: &str| format!("{}{text}", header.to_line());
+        write_atomically(&dir.join(file_name(me, 1)), text("first").as_bytes()).unwrap();
+        write_atomically(&dir.join(file_name(me, 2)), text("second").as_bytes()).unwrap();
+        std::fs::write(dir.join(format!("{me}-notes.txt")), "not a backup").unwrap();
+        // Under our number they are taken for ours: not restored...
+        assert!(orphans(&dir).is_empty());
+
+        // ...until, starting, we say they are not: then they are anyone's
+        // to restore, and our own first backup does not write over them.
+        assert_eq!(disown_previous(&dir, me), 2);
+        assert_eq!(disown_previous(&dir, me), 0);
+        write_atomically(&dir.join(file_name(me, 1)), text("mine").as_bytes()).unwrap();
+        let mut left: Vec<String> = orphans(&dir).iter().map(|f| f.text().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["first", "second"]);
+        assert!(dir.join(format!("{me}-notes.txt")).exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

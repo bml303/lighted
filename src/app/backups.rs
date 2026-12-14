@@ -47,15 +47,21 @@ pub(crate) struct Backups {
 
 impl Backups {
     pub(crate) fn new() -> Backups {
+        // (Tests never touch the user's backups: those that want
+        // backups give a folder of their own.)
+        let dir = if cfg!(test) {
+            None
+        } else {
+            backup::backup_dir()
+        };
+        // Nothing is written yet: what is there under this process's
+        // number is a crashed lighted's (see `disown_previous`).
+        if let Some(dir) = &dir {
+            backup::disown_previous(dir, std::process::id());
+        }
         Backups {
             writer: backup::Writer::start(),
-            // (Tests never touch the user's backups: those that want
-            // backups give a folder of their own.)
-            dir: if cfg!(test) {
-                None
-            } else {
-                backup::backup_dir()
-            },
+            dir,
             written: HashMap::new(),
             checked_at: Instant::now(),
             restored: Vec::new(),
