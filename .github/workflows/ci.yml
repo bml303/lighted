@@ -57,6 +57,10 @@ jobs:
       - name: Lints
         run: cargo clippy --locked --all-targets
 
+      # (Built, not run: the self-test needs a desktop and a person.)
+      - name: Lints of the self-test
+        run: cargo clippy --locked --all-targets --features self-test
+
       # (Not the tests marked `ignore`: they need rust-analyzer or fish.)
       - name: Tests
         run: cargo test --locked

@@ -36,8 +36,12 @@
 
 // On Windows lighted is a windowed program: started from Explorer or the
 // Start menu, no console window opens with it. (Started from a terminal,
-// it still writes there: see `platform::attach_console`.)
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+// it still writes there: see `platform::attach_console`.) Not with the
+// self-test, which is started from a terminal and tells it how it goes.
+#![cfg_attr(
+    all(windows, not(any(test, feature = "self-test"))),
+    windows_subsystem = "windows"
+)]
 
 mod app;
 mod backup;
@@ -89,6 +93,11 @@ fn main() {
         }
         cli::Invocation::Mcp => std::process::exit(mcp::bridge::run()),
         cli::Invocation::Context => std::process::exit(mcp::context::run()),
+        #[cfg(feature = "self-test")]
+        cli::Invocation::SelfTest => {
+            platform::adopt_login_path();
+            platform::exit(app::selftest::run(event_loop()));
+        }
         cli::Invocation::Mistake(what) => {
             eprintln!("lighted: {what}\nTry 'lighted --help'.");
             std::process::exit(2);
@@ -139,21 +148,7 @@ fn main() {
     // setting replaces it once the settings are loaded.
     let theme = Theme::load();
 
-    let event_loop = match event_loop() {
-        Ok(event_loop) => event_loop,
-        Err(err) => {
-            eprintln!(
-                "lighted: cannot open a window: {err}\n\
-                 {}",
-                if cfg!(target_os = "macos") {
-                    "(It needs to be started in a logged-in desktop session.)"
-                } else {
-                    "(It needs a graphical session: Wayland or X11.)"
-                }
-            );
-            std::process::exit(1);
-        }
-    };
+    let event_loop = event_loop();
     // The proxy lets background threads (the LSP reader, file dialogs) wake
     // the event loop (created here because in winit 0.30 only `EventLoop` —
     // not `ActiveEventLoop` — has `create_proxy`).
@@ -180,9 +175,24 @@ fn main() {
 /// The event loop. On a Mac without winit's own menu: its Quit (Cmd+Q)
 /// would end lighted at once, past the question about unsaved changes,
 /// and its shortcuts would take keys before the keymap sees them.
-fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+/// Without a desktop to open a window on, lighted says so and ends.
+fn event_loop() -> EventLoop<()> {
     let mut builder = EventLoop::with_user_event();
     #[cfg(target_os = "macos")]
     winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut builder, false);
-    builder.build()
+    match builder.build() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            eprintln!(
+                "lighted: cannot open a window: {err}\n\
+                 {}",
+                if cfg!(target_os = "macos") {
+                    "(It needs to be started in a logged-in desktop session.)"
+                } else {
+                    "(It needs a graphical session: Wayland or X11.)"
+                }
+            );
+            std::process::exit(1);
+        }
+    }
 }
