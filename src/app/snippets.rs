@@ -29,7 +29,7 @@ const SNIPPETS_TEMPLATE: &str = "{\n  \"*\": {\n    \"todo\": \"TODO(${1:name}):
 /// The snippets file's location: `$LIGHTED_SNIPPETS` if set, otherwise
 /// `lighted/snippets.json` in the user's config directory.
 pub(crate) fn snippets_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LIGHTED_SNIPPETS").filter(|p| !p.is_empty()) {
+    if let Some(path) = crate::platform::var_os("LIGHTED_SNIPPETS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
     Some(config_dir()?.join("snippets.json"))

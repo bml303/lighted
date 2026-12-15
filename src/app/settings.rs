@@ -286,7 +286,7 @@ impl Settings {
 
 /// The file, or the one `$LIGHTED_SETTINGS` names instead.
 fn settings_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LIGHTED_SETTINGS").filter(|p| !p.is_empty()) {
+    if let Some(path) = crate::platform::var_os("LIGHTED_SETTINGS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
     Some(config_dir()?.join("settings.toml"))
@@ -648,7 +648,7 @@ fn json_to_toml(json: &str) -> Option<String> {
 /// if anything was moved. (Not with `$LIGHTED_SETTINGS`, which names the
 /// file to use.)
 pub(crate) fn migrate_json_settings() -> Option<String> {
-    if std::env::var_os("LIGHTED_SETTINGS").is_some_and(|p| !p.is_empty()) {
+    if crate::platform::var_os("LIGHTED_SETTINGS").is_some_and(|p| !p.is_empty()) {
         return None;
     }
     let dir = config_dir()?;

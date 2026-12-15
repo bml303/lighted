@@ -315,7 +315,7 @@ pub(crate) fn stored_window() -> (Option<(u32, u32)>, bool) {
 
 /// The file, or the one `$LIGHTED_SESSION` names instead.
 fn session_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LIGHTED_SESSION").filter(|p| !p.is_empty()) {
+    if let Some(path) = crate::platform::var_os("LIGHTED_SESSION").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
     Some(config_dir()?.join("session.json"))

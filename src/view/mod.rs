@@ -30,6 +30,7 @@ pub(crate) mod style;
 mod tabs;
 pub(crate) mod terminal;
 pub(crate) mod titlebar;
+pub(crate) mod window;
 pub(crate) mod zoom;
 
 use std::sync::Arc;
@@ -69,7 +70,7 @@ pub(crate) struct WindowState {
     pub(crate) instance: wgpu::Instance,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
-    pub(crate) surface: wgpu::Surface<'static>,
+    pub(crate) surface: render::Target,
     pub(crate) surface_config: wgpu::SurfaceConfiguration,
 
     pub(crate) font_system: FontSystem,
@@ -287,20 +288,25 @@ pub(crate) struct WindowState {
     pub(crate) pictures: picture::Pictures,
 
     // The window must outlive the surface it backs, so it is kept last.
-    pub(crate) window: Arc<Window>,
+    pub(crate) window: window::AppWindow,
 }
 
 /// The graphics adapter to draw with, and the instance it comes from. On
 /// Windows DirectX 12 is asked alone first: asked for every backend, wgpu
 /// loads the Vulkan and OpenGL drivers too, to then choose DirectX 12 all
 /// the same. Only if there is none are the others asked.
+/// (Without an event loop, in tests, the adapter is one to draw pictures
+/// with, chosen as `WGPU_BACKEND` and `WGPU_ADAPTER_NAME` say.)
 async fn graphics_adapter(
-    event_loop: &ActiveEventLoop,
+    event_loop: Option<&ActiveEventLoop>,
 ) -> Result<(wgpu::Instance, wgpu::Adapter), String> {
     let instance_of = |backends: Option<wgpu::Backends>| {
-        let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
-            event_loop.owned_display_handle(),
-        ));
+        let mut descriptor = match event_loop {
+            Some(event_loop) => wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+                event_loop.owned_display_handle(),
+            )),
+            None => wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+        };
         if let Some(backends) = backends {
             descriptor.backends = backends;
         }
@@ -344,9 +350,7 @@ impl WindowState {
         folder: Option<&std::path::Path>,
         wake: Option<picture::Wake>,
     ) -> Result<Self, String> {
-        let physical = window.inner_size();
-
-        let (instance, adapter) = graphics_adapter(event_loop).await?;
+        let (instance, adapter) = graphics_adapter(Some(event_loop)).await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
@@ -355,6 +359,62 @@ impl WindowState {
         let surface = instance
             .create_surface(window.clone())
             .map_err(|err| format!("cannot draw to the window: {err}"))?;
+        let target = |device: &wgpu::Device, config: &wgpu::SurfaceConfiguration| {
+            surface.configure(device, config);
+            render::Target::Window(surface)
+        };
+        let window = window::AppWindow::new(window);
+        Self::with_target(
+            window, instance, device, queue, target, editor, theme, folder, wake,
+        )
+    }
+
+    /// One without a window, `size` physical pixels large, that draws into
+    /// a picture (see `app::testkit`). `Err` without a graphics adapter.
+    #[cfg(test)]
+    pub(crate) fn without_window(
+        size: winit::dpi::PhysicalSize<u32>,
+        editor: &Editor,
+        theme: &Theme,
+        folder: Option<&std::path::Path>,
+        wake: Option<picture::Wake>,
+    ) -> Result<Self, String> {
+        pollster::block_on(async {
+            let (instance, adapter) = graphics_adapter(None).await?;
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor::default())
+                .await
+                .map_err(|err| format!("cannot use the graphics adapter: {err}"))?;
+            let window = window::AppWindow::none(size);
+            Self::with_target(
+                window,
+                instance,
+                device,
+                queue,
+                render::Target::picture,
+                editor,
+                theme,
+                folder,
+                wake,
+            )
+        })
+    }
+
+    /// The rest of `new`: `target` makes what frames are drawn into, for
+    /// the configuration given.
+    #[allow(clippy::too_many_arguments)]
+    fn with_target(
+        window: window::AppWindow,
+        instance: wgpu::Instance,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        target: impl FnOnce(&wgpu::Device, &wgpu::SurfaceConfiguration) -> render::Target,
+        editor: &Editor,
+        theme: &Theme,
+        folder: Option<&std::path::Path>,
+        wake: Option<picture::Wake>,
+    ) -> Result<Self, String> {
+        let physical = window.inner_size();
         // Color pipeline decision (Phase 4b): we use a *non-sRGB* surface
         // (`Bgra8Unorm`) plus glyphon's `ColorMode::Web` (no color conversion).
         // With an `*Srgb` surface the GPU applies the sRGB OETF to every
@@ -375,7 +435,7 @@ impl WindowState {
             desired_maximum_frame_latency: 2,
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        surface.configure(&device, &surface_config);
+        let surface = target(&device, &surface_config);
 
         // --- glyphon text pipeline -------------------------------------------
         // (With fonts of our own, it does not matter whether the system

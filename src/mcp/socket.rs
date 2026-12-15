@@ -287,6 +287,8 @@ mod tests {
 
     #[test]
     fn a_request_is_answered_through_the_event_loop() {
+        // (Not while a test's app has a sandbox for its folders.)
+        let _environment = crate::platform::sandbox::exclusive();
         let dir = std::env::temp_dir().join(format!("lighted-socket-test-{}", std::process::id()));
         // SAFETY: (the test sets the variable before anything reads it,
         // and no other test of this binary uses it.)

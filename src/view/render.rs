@@ -27,6 +27,51 @@ fn zoom_area(area: &mut TextArea, scale: f32) {
     bounds.bottom = (bounds.bottom as f32 * scale).ceil() as i32;
 }
 
+/// What a frame is drawn into: the window's surface, or in tests a
+/// picture of the window's size (see `app::testkit`).
+pub(crate) enum Target {
+    Window(wgpu::Surface<'static>),
+    #[cfg(test)]
+    Picture(wgpu::Texture),
+}
+
+impl Target {
+    /// A picture of `config`'s size and format, to draw into without a
+    /// window.
+    #[cfg(test)]
+    pub(crate) fn picture(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Self {
+        Target::Picture(picture_texture(device, config))
+    }
+
+    /// Make it `config`'s size (a picture is made anew).
+    pub(crate) fn configure(&mut self, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+        match self {
+            Target::Window(surface) => surface.configure(device, config),
+            #[cfg(test)]
+            Target::Picture(texture) => *texture = picture_texture(device, config),
+        }
+    }
+}
+
+#[cfg(test)]
+fn picture_texture(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("picture"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
 /// How many shaped words are kept at most, about: some tens of MB.
 const SHAPED_WORDS_KEPT: usize = 100_000;
 
@@ -1084,43 +1129,56 @@ impl WindowState {
         if self.graphics_lost {
             return;
         }
-        // Acquire the next swapchain image.
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                self.window.request_redraw();
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.surface_config);
-                self.window.request_redraw();
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                // (Given back first: configuring the surface while its
-                // frame is out is an error, which wgpu makes a panic.)
-                drop(frame);
-                self.surface.configure(&self.device, &self.surface_config);
-                self.window.request_redraw();
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                match self.instance.create_surface(self.window.clone()) {
-                    Ok(surface) => {
-                        self.surface = surface;
-                        self.surface.configure(&self.device, &self.surface_config);
-                        self.window.request_redraw();
-                    }
-                    Err(_) => self.graphics_lost(),
+        // Acquire the next swapchain image. (A picture is drawn into as it
+        // is, and has nothing to present.)
+        let (frame, texture) = match &self.surface {
+            #[cfg(test)]
+            Target::Picture(texture) => (None, texture.clone()),
+            Target::Window(surface) => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => {
+                    let texture = frame.texture.clone();
+                    (Some(frame), texture)
                 }
-                return;
-            }
-            // (What a lost device comes as: a driver updated or reset, a
-            // remote session taking the display, a GPU unplugged.)
-            wgpu::CurrentSurfaceTexture::Validation => {
-                self.graphics_lost();
-                return;
-            }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    self.window.request_redraw();
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    self.surface.configure(&self.device, &self.surface_config);
+                    self.window.request_redraw();
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    // (Given back first: configuring the surface while its
+                    // frame is out is an error, which wgpu makes a panic.)
+                    drop(frame);
+                    self.surface.configure(&self.device, &self.surface_config);
+                    self.window.request_redraw();
+                    return;
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    let surface = self
+                        .window
+                        .winit()
+                        .cloned()
+                        .map(|window| self.instance.create_surface(window));
+                    match surface {
+                        Some(Ok(surface)) => {
+                            self.surface = Target::Window(surface);
+                            self.surface.configure(&self.device, &self.surface_config);
+                            self.window.request_redraw();
+                        }
+                        _ => self.graphics_lost(),
+                    }
+                    return;
+                }
+                // (What a lost device comes as: a driver updated or reset, a
+                // remote session taking the display, a GPU unplugged.)
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    self.graphics_lost();
+                    return;
+                }
+            },
         };
 
         // Overlay text — the open dropdown's items, the command palette's
@@ -1198,9 +1256,7 @@ impl WindowState {
         };
 
         self.prepare_pictures(&pictures);
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1264,7 +1320,9 @@ impl WindowState {
         }
 
         self.queue.submit(Some(encoder.finish()));
-        self.queue.present(frame);
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        }
         // NOTE: no `atlas.trim()` here. Trim advances the atlas generation
         // counter, making this frame's glyphs eviction candidates while the
         // submitted commands may still be in flight on the GPU; a later frame

@@ -1,7 +1,7 @@
 //! Status-bar notices and the unsaved-changes guard: the save / discard /
 //! cancel prompt shown before a tab close or quit would lose changes.
 
-use winit::event::KeyEvent;
+use crate::key::KeyPress;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind, PendingAction};
@@ -71,7 +71,7 @@ impl Application {
 
     /// Keys while the unsaved-changes prompt is up. The prompt is modal:
     /// every key press is consumed. Returns false when no prompt is active.
-    pub(crate) fn prompt_key(&mut self, key_event: &KeyEvent) -> bool {
+    pub(crate) fn prompt_key(&mut self, key_event: &KeyPress) -> bool {
         let Some(action) = self.prompt else {
             return false;
         };

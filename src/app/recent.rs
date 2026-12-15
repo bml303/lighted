@@ -98,7 +98,7 @@ impl Application {
             .filter(|f| Some(f) != current && f.is_dir())
             .collect();
         let any = !folders.is_empty();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::platform::var_os("HOME").map(PathBuf::from);
         let shown = folders.iter().map(|f| shown(f, home.as_deref())).collect();
         state.open_palette(PaletteMode::RecentFolders { folders, shown }, String::new());
         any

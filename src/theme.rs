@@ -70,7 +70,9 @@ impl Theme {
 
     /// Load the active theme (see module docs for the selection order).
     pub fn load() -> Theme {
-        if let Ok(want) = std::env::var("LIGHTED_THEME") {
+        let want =
+            crate::platform::var_os("LIGHTED_THEME").and_then(|want| want.into_string().ok());
+        if let Some(want) = want {
             if let Some(theme) = Self::named(&want) {
                 return theme;
             }

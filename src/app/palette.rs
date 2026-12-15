@@ -2,8 +2,8 @@
 //! entry. It lists commands (Ctrl+Shift+P), the project's files (Ctrl+P)
 //! or the lines matching a project-wide search (Ctrl+Shift+F).
 
+use crate::key::KeyPress;
 use glyphon::Cursor;
-use winit::event::KeyEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::Application;
@@ -264,7 +264,7 @@ impl Application {
 
     /// Keys while the palette is open. It is modal: every key press is
     /// consumed. Returns false when the palette is closed.
-    pub(crate) fn palette_key(&mut self, key_event: &KeyEvent) -> bool {
+    pub(crate) fn palette_key(&mut self, key_event: &KeyPress) -> bool {
         let Some(state) = self.window_state.as_ref() else {
             return false;
         };

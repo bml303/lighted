@@ -22,9 +22,9 @@ impl Application {
 
     /// The system clipboard, opened lazily. `None` (with a one-line note on
     /// stderr) when the platform clipboard is unavailable.
-    pub(crate) fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+    pub(crate) fn clipboard(&mut self) -> Option<&mut Clipboard> {
         if self.clipboard.is_none() {
-            match arboard::Clipboard::new() {
+            match Clipboard::new() {
                 Ok(c) => self.clipboard = Some(c),
                 Err(err) => eprintln!("lighted: clipboard unavailable: {err}"),
             }
@@ -357,3 +357,11 @@ fn bracket_target(highlighter: &Highlighter, editor: &Editor) -> Option<(usize, 
         .is_some_and(|b| b")]}".contains(b));
     Some((to_line, to + usize::from(closer)))
 }
+
+/// The system's clipboard; in tests one of the test's own (see
+/// `testkit::Clipboard`), so that a test neither reads nor replaces
+/// what the user copied.
+#[cfg(not(test))]
+pub(crate) type Clipboard = arboard::Clipboard;
+#[cfg(test)]
+pub(crate) type Clipboard = crate::app::testkit::Clipboard;
