@@ -147,6 +147,8 @@ impl Application {
         // A test's app opens no dialog: the test said what it answers.
         #[cfg(test)]
         {
+            // (rfd is not called here: named, it is a dependency in use.)
+            use rfd as _;
             let _ = (start_dir, file_name);
             let _ = tx.send(self.dialog_answer(kind, editor_id));
             if let Some(wake) = wake {

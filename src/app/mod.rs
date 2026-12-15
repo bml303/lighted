@@ -691,8 +691,10 @@ impl Application {
         state.window.set_ime_allowed(true);
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
+        // (Not for a test's app: AppKit makes menus on the main thread
+        // only, and a test runs on another.)
         #[cfg(target_os = "macos")]
-        {
+        if !cfg!(test) {
             self.mac_menu = Some(mac_menu::install(&self.keymap));
         }
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));

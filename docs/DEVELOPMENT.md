@@ -48,6 +48,7 @@ assert!(t.asking());
 - The test is the event loop: `press`, `type_text`, `click` and `click_tree` hand the app what the window would, then `settle` does what the loop does after it (what other threads woke the app for, what follows a batch of events, a frame drawn if one was asked for). `wait_until` waits for what a thread does: git's answer, a file changed on the disk.
 - A key is a `KeyPress` (`src/key.rs`), which the window's events are turned into: winit's `KeyEvent` cannot be made outside winit.
 - Nothing of the user's is touched: the home, config and runtime folders are a sandbox of the test's (`platform::sandbox`), where settings, sessions, backups and the MCP socket go; lighted's own variables (`LIGHTED_SETTINGS`, …) are not read there. The clipboard is the test's own, and a file dialog answers what the test said it would (`answer_dialog`), else the test fails. Since the sandbox is the process's, apps of tests run one at a time.
+- On a Mac a test's app has no menu bar: AppKit makes menus on the main thread only, and tests run on others. So the keys the menu bar takes before the window (`app::mac_menu`) go to the window in a test, and the menu bar's part is not tested.
 - Drawing needs a graphics adapter, but a software one does: on Linux Mesa's lavapipe (`mesa-vulkan-drivers`, which CI installs), on Windows WARP; `WGPU_BACKEND` and `WGPU_ADAPTER_NAME` choose another.
 - A bug that is fixed gets a test that fails without the fix: undo the fix, and see it fail.
 
