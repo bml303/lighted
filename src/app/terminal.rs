@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use winit::event::KeyEvent;
+use crate::key::KeyPress;
 use winit::keyboard::PhysicalKey;
 
 use crate::app::Application;
@@ -371,7 +371,7 @@ impl Application {
     /// A key press while the terminal has the keyboard: it goes to the
     /// shell, except for a few of the editor's own shortcuts. Returns
     /// whether the key was taken.
-    pub(crate) fn terminal_key(&mut self, event: &KeyEvent) -> bool {
+    pub(crate) fn terminal_key(&mut self, event: &KeyPress) -> bool {
         let Some(state) = self.window_state.as_ref() else {
             return false;
         };

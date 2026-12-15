@@ -519,12 +519,10 @@ impl Chord {
     /// The chord for a key event, given the modifiers held. On a Mac,
     /// Option changes the character a key types (Option+S is ß), so with
     /// Option held the key is the one without it: Option+S is `alt-s`.
-    pub(crate) fn from_event(event: &winit::event::KeyEvent, mods: Mods) -> Option<Chord> {
+    pub(crate) fn from_event(event: &crate::key::KeyPress, mods: Mods) -> Option<Chord> {
         #[cfg(target_os = "macos")]
         if mods.alt {
-            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-            let plain = event.key_without_modifiers();
-            return Chord::from_key(&plain, event.physical_key, mods);
+            return Chord::from_key(&event.plain_key, event.physical_key, mods);
         }
         // On Windows, Ctrl+Alt is AltGr: the key is looked up on the
         // layout's AltGr level, and where that has nothing (O on most
@@ -532,9 +530,7 @@ impl Chord {
         // names it. (Where AltGr types something, that is typing.)
         #[cfg(windows)]
         if mods.ctrl && mods.alt && !matches!(event.logical_key, Key::Character(_)) {
-            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-            let plain = event.key_without_modifiers();
-            return Chord::from_key(&plain, event.physical_key, mods);
+            return Chord::from_key(&event.plain_key, event.physical_key, mods);
         }
         Chord::from_key(&event.logical_key, event.physical_key, mods)
     }

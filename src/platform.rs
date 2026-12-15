@@ -72,9 +72,82 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 
 /// An environment variable's value, unless it is missing or empty.
 fn env_dir(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
+    var_os(name)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
+}
+
+/// An environment variable's value. In a test's sandbox (see `Sandbox`),
+/// the folders lighted keeps things in are the sandbox's, and lighted's
+/// own variables (`LIGHTED_SETTINGS`, …) are not set: a test's app reads
+/// and writes nothing of the user's.
+pub(crate) fn var_os(name: &str) -> Option<std::ffi::OsString> {
+    #[cfg(test)]
+    if let Some(dir) = sandbox::dir() {
+        let inside = match name {
+            "HOME" | "USERPROFILE" => "home",
+            "XDG_CONFIG_HOME" | "APPDATA" => "config",
+            "XDG_DATA_HOME" => "data",
+            "XDG_RUNTIME_DIR" => "run",
+            "LOCALAPPDATA" => "local",
+            _ if name.starts_with("LIGHTED_") => return None,
+            _ => return std::env::var_os(name),
+        };
+        return Some(dir.join(inside).into_os_string());
+    }
+    std::env::var_os(name)
+}
+
+/// In tests: a folder that stands in for the user's home, config and
+/// runtime folders while it is in force (see `var_os`), for one test at a
+/// time. Tests that change or depend on those folders take `exclusive`,
+/// which waits for the others.
+#[cfg(test)]
+pub(crate) mod sandbox {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard};
+
+    static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// The sandbox in force, if one is.
+    pub(crate) fn dir() -> Option<PathBuf> {
+        DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Wait until no other test has the environment, and have it.
+    /// (A test that failed with it gave it back all the same.)
+    pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
+        ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The sandbox in `dir`, in force until it is dropped. The caller
+    /// holds `exclusive`.
+    pub(crate) struct Sandbox(());
+
+    impl Sandbox {
+        pub(crate) fn enter(dir: &Path) -> Self {
+            for inside in ["home", "config", "data", "run", "local"] {
+                let folder = dir.join(inside);
+                std::fs::create_dir_all(&folder).expect("make the sandbox");
+                // (As `$XDG_RUNTIME_DIR` is: the user's alone.)
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let only_user = std::fs::Permissions::from_mode(0o700);
+                    let _ = std::fs::set_permissions(&folder, only_user);
+                }
+            }
+            *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+            Self(())
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            *DIR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
 }
 
 /// The folder the MCP sockets go in (`lighted/` below it): one only the
@@ -140,14 +213,14 @@ pub(crate) fn zed_data_dirs() -> Vec<PathBuf> {
             .into_iter()
             .collect();
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
         return home
             .map(|home| home.join("Library/Application Support/Zed"))
             .into_iter()
             .collect();
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
+    let data = var_os("XDG_DATA_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.map(|home| home.join(".local/share")));

@@ -144,6 +144,18 @@ impl Application {
         let tx = self.dialog_tx.clone();
         let wake = self.lsp_wakeup.clone();
         self.dialog_open = true;
+        // A test's app opens no dialog: the test said what it answers.
+        #[cfg(test)]
+        {
+            // (rfd is not called here: named, it is a dependency in use.)
+            use rfd as _;
+            let _ = (start_dir, file_name);
+            let _ = tx.send(self.dialog_answer(kind, editor_id));
+            if let Some(wake) = wake {
+                let _ = wake.send_event(());
+            }
+        }
+        #[cfg(not(test))]
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new();
             if let Some(dir) = start_dir {

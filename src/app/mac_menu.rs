@@ -17,10 +17,9 @@ use std::sync::mpsc::{Receiver, channel};
 
 use muda::accelerator::{Key, KeyAccelerator, Modifiers, NamedKey};
 use muda::{AboutMetadata, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-use winit::event_loop::EventLoopProxy;
 use winit::keyboard::KeyCode;
 
-use crate::app::Application;
+use crate::app::{Application, Wakeup};
 use crate::command::{Chord, ChordKey, Command, Keymap};
 use crate::view::menu::MENUS;
 
@@ -30,7 +29,7 @@ const IN_APP_MENU: &[Command] = &[Command::OpenSettings, Command::OpenKeymap, Co
 /// Have the menu bar's clicks (and shortcuts) come to the event loop:
 /// what was chosen goes into the returned channel, and the loop is woken.
 /// With each, whether a key chose it (not a click).
-pub(crate) fn listen(wakeup: EventLoopProxy<()>) -> Receiver<(MenuId, bool)> {
+pub(crate) fn listen(wakeup: Wakeup) -> Receiver<(MenuId, bool)> {
     let (tx, rx) = channel();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if tx.send((event.id, by_key())).is_ok() {

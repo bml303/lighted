@@ -1,7 +1,9 @@
 //! Input routing: which part of the UI a key press or mouse click goes to.
 
 use glyphon::Cursor;
-use winit::event::{ElementState, KeyEvent};
+use winit::event::ElementState;
+
+use crate::key::KeyPress;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::app::{Application, DialogKind};
@@ -13,7 +15,7 @@ use crate::view::search::FindJump;
 use crate::view::titlebar::WindowButton;
 
 impl Application {
-    pub(crate) fn on_key(&mut self, mut key_event: KeyEvent) {
+    pub(crate) fn on_key(&mut self, mut key_event: KeyPress) {
         if key_event.state == ElementState::Pressed {
             self.ime_committed = false;
         } else if std::mem::take(&mut self.ime_committed) && acts(&key_event) {
@@ -121,7 +123,7 @@ impl Application {
     /// and is not bound in the keymap is typing, so for it the two are let
     /// go of (and the modifiers held returned, to be put back after it).
     /// Elsewhere AltGr is a modifier of its own, and this does nothing.
-    fn altgr_typed(&mut self, key_event: &KeyEvent) -> Option<winit::keyboard::ModifiersState> {
+    fn altgr_typed(&mut self, key_event: &KeyPress) -> Option<winit::keyboard::ModifiersState> {
         use winit::keyboard::ModifiersState;
         if !cfg!(windows) {
             return None;
@@ -142,7 +144,7 @@ impl Application {
         Some(held)
     }
 
-    fn route_key(&mut self, key_event: KeyEvent) {
+    fn route_key(&mut self, key_event: KeyPress) {
         // The unsaved-changes prompt is modal: it sees every key first.
         if self.prompt_key(&key_event) {
             return;
@@ -1016,7 +1018,7 @@ fn typed_text(text: Option<&str>) -> Option<String> {
 
 /// Whether a key does something rather than type: Backspace, Enter, an
 /// arrow and the like, but not Space or a modifier.
-fn acts(key_event: &KeyEvent) -> bool {
+fn acts(key_event: &KeyPress) -> bool {
     use winit::keyboard::{Key, NamedKey};
     match &key_event.logical_key {
         Key::Named(NamedKey::Space) => false,

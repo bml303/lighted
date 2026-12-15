@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 /// The folder of backups: `lighted/backup` in the config folder, or the
 /// folder `$LIGHTED_BACKUP` names.
 pub(crate) fn backup_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LIGHTED_BACKUP") {
+    if let Some(dir) = crate::platform::var_os("LIGHTED_BACKUP") {
         return Some(PathBuf::from(dir));
     }
     Some(crate::app::keymap::config_dir()?.join("backup"))

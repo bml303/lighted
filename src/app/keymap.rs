@@ -14,7 +14,7 @@ const KEYMAP_TEMPLATE: &str = "{\n}\n";
 /// `lighted/keymap.json` in the user's config directory
 /// (see `config_dir`).
 pub(crate) fn keymap_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LIGHTED_KEYMAP").filter(|p| !p.is_empty()) {
+    if let Some(path) = crate::platform::var_os("LIGHTED_KEYMAP").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
     Some(config_dir()?.join("keymap.json"))

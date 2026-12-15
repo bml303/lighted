@@ -33,11 +33,14 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
-      # The tests lay out text, which needs a monospace font to be there.
-      # (A Mac and Windows have their own.)
-      - name: Fonts
+      # The tests lay out text, which needs a monospace font to be there,
+      # and the app's tests draw, which needs a graphics adapter: Mesa's
+      # software one, lavapipe. (A Mac and Windows have their own of both.)
+      - name: Fonts and a graphics adapter
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core mesa-vulkan-drivers
 
       - uses: actions/cache@v6
         with:

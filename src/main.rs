@@ -48,6 +48,7 @@ mod find;
 mod git;
 mod highlight;
 mod json_format;
+mod key;
 mod language;
 mod line_input;
 mod linediff;
@@ -156,7 +157,11 @@ fn main() {
     // The proxy lets background threads (the LSP reader, file dialogs) wake
     // the event loop (created here because in winit 0.30 only `EventLoop` —
     // not `ActiveEventLoop` — has `create_proxy`).
-    let wakeup = event_loop.create_proxy();
+    let proxy = event_loop.create_proxy();
+    let wakeup = app::Wakeup::new(move || {
+        // (Not when the loop is gone: the app is ending.)
+        let _ = proxy.send_event(());
+    });
     let mut app = Application::new(editor, theme, wakeup, folder, restore_session, new_window);
     app.open_at_start(first, files);
     // From here on the graphics driver is loaded, and lighted ends through

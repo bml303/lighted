@@ -36,13 +36,17 @@ mod snippets;
 mod symbols;
 mod tabs;
 mod terminal;
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod tests;
 mod watch;
 
 use std::sync::Arc;
 
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::Window;
 
 use crate::command::Keymap;
@@ -54,7 +58,7 @@ use crate::theme::Theme;
 use crate::view::WindowState;
 
 /// A native file dialog to show (Phase 5d).
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum DialogKind {
     OpenFile,
     OpenFolder,
@@ -174,7 +178,7 @@ pub(crate) struct Application {
     watcher: Option<watch::FileWatcher>,
     /// Wake-up handle so the LSP reader thread can trigger redraws when
     /// diagnostics arrive asynchronously.
-    lsp_wakeup: Option<winit::event_loop::EventLoopProxy<()>>,
+    lsp_wakeup: Option<Wakeup>,
     /// The socket coding agents reach this instance on (see `crate::mcp`),
     /// and the language-server requests made for them that wait for their
     /// answers (see `app::mcp`).
@@ -212,7 +216,11 @@ pub(crate) struct Application {
     /// System clipboard handle, created on first use and then kept alive:
     /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
     /// the handle right after a copy would lose what was copied.
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<edit::Clipboard>,
+    /// In tests: what the file dialogs answer, in turn (`None`: Cancel).
+    /// A test's app opens no dialog (see `request_dialog`).
+    #[cfg(test)]
+    pub(crate) dialog_answers: std::collections::VecDeque<Option<std::path::PathBuf>>,
 
     /// File dialogs (Phase 5d): results arrive on `dialog_rx` from the
     /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
@@ -294,6 +302,24 @@ pub(crate) struct Application {
     terminal_shown_at: std::time::Instant,
 }
 
+/// Wakes the event loop from another thread: winit's proxy for it, or in
+/// tests what stands in for the loop (see `testkit`).
+#[derive(Clone)]
+pub(crate) struct Wakeup(crate::view::picture::Wake);
+
+impl Wakeup {
+    pub(crate) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(wake))
+    }
+
+    /// Wake the loop. (Named as the proxy's, whose place it takes; it
+    /// cannot fail, where the proxy's fails once the loop is gone.)
+    pub(crate) fn send_event(&self, _event: ()) -> Result<(), ()> {
+        (self.0)();
+        Ok(())
+    }
+}
+
 impl Application {
     /// Create the app with its first document. `wakeup` lets background
     /// threads (the LSP reader, file dialogs) wake the event loop;
@@ -304,7 +330,7 @@ impl Application {
     pub(crate) fn new(
         editor: Editor,
         theme: Theme,
-        wakeup: winit::event_loop::EventLoopProxy<()>,
+        wakeup: Wakeup,
         initial_root: Option<std::path::PathBuf>,
         restore_session: bool,
         new_window: bool,
@@ -333,8 +359,9 @@ impl Application {
         let mcp = mcp
             .inspect_err(|why| eprintln!("lighted: coding agents cannot reach this window: {why}"))
             .ok();
+        // (Not for a test's app: the handler is the process's.)
         #[cfg(target_os = "macos")]
-        let menu_events = Some(mac_menu::listen(wakeup.clone()));
+        let menu_events = (!cfg!(test)).then(|| mac_menu::listen(wakeup.clone()));
         Self {
             theme,
             editors: vec![editor],
@@ -392,6 +419,8 @@ impl Application {
             mcp_actions: None,
             mcp_caught: None,
             clipboard: None,
+            #[cfg(test)]
+            dialog_answers: std::collections::VecDeque::new(),
             dialog_tx,
             dialog_rx,
             folder_tx,
@@ -442,7 +471,7 @@ impl Application {
     /// maximized, on Windows): drawn at the old size, the frame would
     /// only fill part of it. On Windows, the first frame also shows the
     /// window (see `resumed`).
-    fn draw(&mut self) {
+    pub(crate) fn draw(&mut self) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -569,11 +598,8 @@ impl winit::application::ApplicationHandler for Application {
         };
         // Threads (git's for the file tree, the one drawing a PDF's pages)
         // wake the loop when they have something.
-        let wake: Option<crate::view::picture::Wake> = self.lsp_wakeup.clone().map(|proxy| {
-            Arc::new(move || {
-                let _ = proxy.send_event(());
-            }) as crate::view::picture::Wake
-        });
+        let wake: Option<crate::view::picture::Wake> =
+            self.lsp_wakeup.as_ref().map(|wakeup| wakeup.0.clone());
         crate::view::render::lose_device_later(wake.clone());
         let state = match event_loop.create_window(attributes) {
             Ok(window) => pollster::block_on(WindowState::new(
@@ -586,7 +612,7 @@ impl winit::application::ApplicationHandler for Application {
             )),
             Err(err) => Err(format!("cannot open a window: {err}")),
         };
-        let mut state = match state {
+        let state = match state {
             Ok(state) => state,
             Err(why) => {
                 eprintln!("lighted: {why}");
@@ -595,9 +621,66 @@ impl winit::application::ApplicationHandler for Application {
                 return;
             }
         };
+        self.start(state, &title, custom_title_bar, migrated);
+    }
+
+    /// Custom event: sent by the LSP reader thread when server messages
+    /// arrive, by a file dialog's thread when it closes, and by the MCP
+    /// socket when a request comes in.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        self.woken();
+    }
+
+    /// Runs after each batch of events: the one place the app exits, once
+    /// `request_quit` (or the unsaved-changes prompt) has cleared it.
+    /// (`destroy()` is deliberately skipped: the OS reclaims everything when
+    /// the loop exits, and the GPU resources drop with `WindowState`.)
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.should_quit {
+            self.finish_backups();
+            event_loop.exit();
+        }
+        // (The event loop sleeps until something happens, or it is time
+        // for something.)
+        let wake = self.after_events();
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+    }
+
+    fn window_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _window_id: winit::window::WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            // Not the presses winit makes up, on Windows and X11, for the
+            // keys held when the window gets the focus back: they come
+            // before Ctrl and Shift, so a Ctrl+Shift+N or a Ctrl+Shift+O
+            // still held when the focus returns typed its letter.
+            WindowEvent::KeyboardInput {
+                is_synthetic: true, ..
+            } => {}
+            WindowEvent::KeyboardInput { event, .. } => self.on_key(event.into()),
+            event => self.on_window_event(event),
+        }
+    }
+}
+
+/// What the event loop does, without it: tests drive the app with these
+/// (see `testkit`), as the loop does with what the system says.
+impl Application {
+    /// The window is there, `state`: what the app had to open, it opens
+    /// in it. (`migrated`: what moving the settings file over said.)
+    pub(crate) fn start(
+        &mut self,
+        mut state: WindowState,
+        title: &str,
+        custom_title_bar: bool,
+        migrated: Option<String>,
+    ) {
         if custom_title_bar {
             state.use_title_bar();
-            state.set_title_bar_text(&title);
+            state.set_title_bar_text(title);
         }
         state.follow_theme();
         // On a Mac, accents typed with a dead key (^ then e is ê) are put
@@ -608,8 +691,10 @@ impl winit::application::ApplicationHandler for Application {
         state.window.set_ime_allowed(true);
         state.set_menu_labels(&self.keymap);
         state.set_palette_labels(&self.keymap);
+        // (Not for a test's app: AppKit makes menus on the main thread
+        // only, and a test runs on another.)
         #[cfg(target_os = "macos")]
-        {
+        if !cfg!(test) {
             self.mac_menu = Some(mac_menu::install(&self.keymap));
         }
         state.rebuild_tabs(std::slice::from_ref(&self.editors[0]));
@@ -683,10 +768,10 @@ impl winit::application::ApplicationHandler for Application {
         self.draw();
     }
 
-    /// Custom event: sent by the LSP reader thread when server messages
-    /// arrive, by a file dialog's thread when it closes, and by the MCP
-    /// socket when a request comes in. Drain them all.
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+    /// Woken from another thread: by the LSP reader thread when server
+    /// messages arrive, by a file dialog's thread when it closes, by the
+    /// MCP socket when a request comes in. Drain them all.
+    pub(crate) fn woken(&mut self) {
         if let Some(state) = self.window_state.as_mut() {
             state.lose_device_if_asked();
         }
@@ -721,15 +806,9 @@ impl winit::application::ApplicationHandler for Application {
         self.drain_menu();
     }
 
-    /// Runs after each batch of events: the one place the app exits, once
-    /// `request_quit` (or the unsaved-changes prompt) has cleared it.
-    /// (`destroy()` is deliberately skipped: the OS reclaims everything when
-    /// the loop exits, and the GPU resources drop with `WindowState`.)
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.should_quit {
-            self.finish_backups();
-            event_loop.exit();
-        }
+    /// After each batch of events: what they may have changed elsewhere.
+    /// Returns when it is time to look again, if nothing happens before.
+    pub(crate) fn after_events(&mut self) -> std::time::Instant {
         // Tabs or the file tree's folder may have changed.
         self.sync_watches();
         // (The event loop sleeps until something happens — or it is
@@ -783,28 +862,15 @@ impl winit::application::ApplicationHandler for Application {
         .into_iter()
         .flatten()
         .fold(next_save, std::time::Instant::min);
-        self.hover_timer(event_loop, wake);
+        self.hover_timer(wake)
     }
 
-    fn window_event(
-        &mut self,
-        _event_loop: &ActiveEventLoop,
-        _window_id: winit::window::WindowId,
-        event: WindowEvent,
-    ) {
+    /// What the window says, but its keys (see `on_key`).
+    pub(crate) fn on_window_event(&mut self, event: WindowEvent) {
         match event {
             // The window's close button: same guard as File > Quit. The
             // actual exit happens in `about_to_wait`.
             WindowEvent::CloseRequested => self.request_quit(),
-
-            // Not the presses winit makes up, on Windows and X11, for the
-            // keys held when the window gets the focus back: they come
-            // before Ctrl and Shift, so a Ctrl+Shift+N or a Ctrl+Shift+O
-            // still held when the focus returns typed its letter.
-            WindowEvent::KeyboardInput {
-                is_synthetic: true, ..
-            } => {}
-            WindowEvent::KeyboardInput { event, .. } => self.on_key(event),
             // An accent and its letter, or what an input method composed.
             // Back in front, perhaps after installing a language server:
             // the missing ones are tried again.

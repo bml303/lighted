@@ -31,6 +31,27 @@ The window names itself `io.github.bml303.lighted`, which is how the desktop fin
 
 Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build. On x86_64 Linux it also runs the stress tests in release (`src/stress.rs`: `cargo test --release stress:: -- --ignored --test-threads=1`): one-line JSON and JavaScript of a megabyte, 300 000 lines, a line of emoji, right-to-left and combining characters, brackets nested 5 000 deep, and bytes of every kind for decoding. They check that opening, typing, searching, formatting and undoing such text finishes, and that twice the text takes not much more than twice as long, a ratio rather than a time limit.
 
+### Tests of the whole app
+
+Most tests are of one module. Where two features meet, which is where most bugs were found (see the milestone *Stabilizing* in `MILESTONES.md`), a test uses the whole app as it is used: `src/app/tests.rs`, with the kit in `src/app/testkit.rs`. A `TestApp` is lighted started on a folder of the test's own (`lighted FOLDER`), with all of the app but the window. Its window state is made without one and draws into a picture, with the same code as for the window. The test presses keys, clicks, and checks what the documents, the window state and the files hold afterwards:
+
+```rust
+let mut t = TestApp::open(&[("notes.txt", "one\n")]);
+t.open_file("notes.txt");
+t.type_text("zero ");
+t.press("primary-w");            // primary: Cmd on a Mac, Ctrl elsewhere
+assert!(t.asking());             // whether to save the changes
+t.press("primary-n");            // a shortcut does not answer
+assert!(t.asking());
+```
+
+- The test is the event loop: `press`, `type_text`, `click` and `click_tree` hand the app what the window would, then `settle` does what the loop does after it (what other threads woke the app for, what follows a batch of events, a frame drawn if one was asked for). `wait_until` waits for what a thread does: git's answer, a file changed on the disk.
+- A key is a `KeyPress` (`src/key.rs`), which the window's events are turned into: winit's `KeyEvent` cannot be made outside winit.
+- Nothing of the user's is touched: the home, config and runtime folders are a sandbox of the test's (`platform::sandbox`), where settings, sessions, backups and the MCP socket go; lighted's own variables (`LIGHTED_SETTINGS`, …) are not read there. The clipboard is the test's own, and a file dialog answers what the test said it would (`answer_dialog`), else the test fails. Since the sandbox is the process's, apps of tests run one at a time.
+- On a Mac a test's app has no menu bar: AppKit makes menus on the main thread only, and tests run on others. So the keys the menu bar takes before the window (`app::mac_menu`) go to the window in a test, and the menu bar's part is not tested.
+- Drawing needs a graphics adapter, but a software one does: on Linux Mesa's lavapipe (`mesa-vulkan-drivers`, which CI installs), on Windows WARP; `WGPU_BACKEND` and `WGPU_ADAPTER_NAME` choose another.
+- A bug that is fixed gets a test that fails without the fix: undo the fix, and see it fail.
+
 ## Making a release
 
 Every release has a version of its own in `Cargo.toml`, with a section in `CHANGELOG.md` and a line in the metainfo (a test says so if one is missing). A tag on `main` that is that version — `git tag vX.Y.Z && git push origin vX.Y.Z` — makes the release: `.github/workflows/release.yml` builds both Linux architectures and packs them with `scripts/package.sh`, builds `lighted.app` with `scripts/package-macos.sh`, and publishes them with that section as the notes.
@@ -77,8 +98,10 @@ attributes of that line — no extra render passes.
 - `src/markdown.rs` — Markdown laid out as styled lines of text, for the preview (`pulldown-cmark` parses).
 - `src/media.rs` — files that are not text: pictures decoded (`image`), PDFs looked into (`hayro`), SVGs drawn (`resvg`), other bytes as a hex dump.
 - `src/main.rs` — entry point: loads the document and theme, starts the event loop.
+- `src/key.rs` — `KeyPress`, a key pressed or let go of as lighted reads it: made from winit's `KeyEvent`, and by tests.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
-  - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit).
+  - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit); what the loop does is in methods of their own (`start`, `woken`, `after_events`, `on_window_event`), which tests call in its place.
+  - `testkit.rs`, `tests.rs` — tests of the whole app (see *Tests of the whole app* above).
   - `input.rs` — routes key presses and clicks to the menu, tabs, sidebar, find bar or document; `run_command` executes a `Command`.
   - `tabs.rs` — opening, switching and closing documents; the file tree's root.
   - `files.rs` — saving and the native Open / Save As dialogs.
@@ -114,7 +137,8 @@ attributes of that line — no extra render passes.
 - `src/view/` — `WindowState`: GPU resources, shaped text buffers, layout and drawing. `bars.rs` has the version at the menu bar's right end and the buttons at the status bar's ends; `titlebar.rs` the title bar of lighted's own (window buttons, moving, resizing).
   - `mod.rs` — the struct, its construction, text sync/re-flow, key motions.
   - `doc.rs` — `DocView`, the per-tab view state (shaped text + scroll position, highlighter, git markers).
-  - `render.rs` — the per-frame render (text areas, rectangles, the render pass).
+  - `render.rs` — the per-frame render (text areas, rectangles, the render pass), into the window's surface or, in tests, a picture (`Target`).
+  - `window.rs` — `AppWindow`, the window, or none: what is asked of it without one is answered as a plain window would.
   - `layout.rs` — chrome sizes and the pure scrollbar geometry functions.
   - `rects.rs` — the rectangle pipeline (vertex format, shader, `push_rect`).
   - `style.rs` — color and text-attribute helpers.

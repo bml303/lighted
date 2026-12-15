@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use glyphon::Cursor;
 use serde_json::Value;
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 use crate::app::Application;
 use crate::app::completion::word_start;
@@ -163,14 +162,13 @@ impl Application {
     }
 
     /// Called whenever the event loop is about to sleep: if the mouse has
-    /// rested long enough, ask about what is under it; if not yet, make
-    /// the loop wake up when it has. It wakes up at `wake` at the latest
-    /// (for whatever else is due).
-    pub(crate) fn hover_timer(&mut self, event_loop: &ActiveEventLoop, wake: Instant) {
+    /// rested long enough, ask about what is under it. Returns when the
+    /// loop is to wake up: when it will have, if not yet, and at `wake` at
+    /// the latest (for whatever else is due).
+    pub(crate) fn hover_timer(&mut self, wake: Instant) -> Instant {
         match self.hover_due {
             Some(due) if due > Instant::now() => {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(due.min(wake)));
-                return;
+                return due.min(wake);
             }
             Some(_) => {
                 self.hover_due = None;
@@ -184,7 +182,7 @@ impl Application {
             }
             None => {}
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+        wake
     }
 
     /// Ask about the symbol at the cursor (the keyboard's way to the popup).
