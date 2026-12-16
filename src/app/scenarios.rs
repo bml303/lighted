@@ -83,6 +83,10 @@ scenarios! {
     a_name_is_found_and_changed_wherever_it_is_used,
     problems_are_gone_through_and_fixed,
     a_document_and_a_part_of_it_are_formatted,
+    settings_are_applied_when_their_file_is_saved,
+    what_is_set_from_within_is_written_to_the_settings,
+    keys_are_bound_in_the_keymap_file,
+    a_word_expands_into_a_snippet,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -1572,6 +1576,204 @@ fn a_document_and_a_part_of_it_are_formatted<D: Drive>() {
         Some("Not formatted: a function has no name")
     );
     assert_eq!(t.text(), text);
+}
+
+// (The indentation, the fonts and the ligatures are the process's, not the
+// window's: set here, other tests that run meanwhile would have them.)
+fn settings_are_applied_when_their_file_is_saved<D: Drive>() {
+    let mut t = D::open(&[]);
+    let in_force = |t: &mut D| t.state(|state| (state.minimap, state.font_size));
+    let (minimap, size) = in_force(&mut t);
+    assert!(minimap);
+    // The file is made with everything there is to set in it.
+    t.press_key_of(Command::OpenSettings);
+    assert!(t.active_file().expect("a file").ends_with("settings.toml"));
+    assert!(t.text().contains("\nword_wrap = true\n"));
+    assert!(t.text().contains("\n# theme = "));
+    t.focus_document();
+
+    set_in_file(&mut t, "minimap", "false");
+    set_in_file(&mut t, "font_size", "20");
+    assert_eq!(
+        in_force(&mut t),
+        (true, size),
+        "applied before it was saved"
+    );
+    t.press("primary-s");
+    assert!(t.notice().expect("a word").starts_with("Settings applied"));
+    assert_eq!(in_force(&mut t), (false, 20.0));
+
+    // What cannot be is marked as it is typed. Saved, the setting has its
+    // default, and the others are as they say.
+    set_in_file(&mut t, "font_size", "99");
+    t.press_key_of(Command::NextProblem);
+    let marked = t.active(|editor| editor.selected_text());
+    assert_eq!(marked.as_deref(), Some("99"));
+    t.press("primary-s");
+    let notice = t.notice().expect("what is wrong");
+    assert!(
+        notice.starts_with("Settings: font_size must be a number from 8 to 40, not 99 (line "),
+        "{notice}"
+    );
+    assert_eq!(in_force(&mut t), (false, size));
+
+    // A file that cannot be read at all changes nothing.
+    set_in_file(&mut t, "font_size", "20");
+    t.press("primary-s");
+    // (The quote that is added for the one typed is deleted.)
+    set_in_file(&mut t, "font_size", "\"30");
+    t.press("delete");
+    t.press("primary-s");
+    let notice = t.notice().expect("what is wrong");
+    assert!(notice.ends_with("nothing changed"), "{notice}");
+    assert_eq!(in_force(&mut t), (false, 20.0));
+    set_in_file(&mut t, "font_size", "30");
+    t.press("primary-s");
+    assert_eq!(in_force(&mut t), (false, 30.0));
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(t.notice().as_deref(), Some("No problems in this file"));
+}
+
+fn what_is_set_from_within_is_written_to_the_settings<D: Drive>() {
+    let long = "word ".repeat(200);
+    let mut t = D::open(&[("long.txt", &long)]);
+    t.press_key_of(Command::OpenSettings);
+    t.focus_document();
+    t.type_text("# Mine.\n");
+    t.press("primary-s");
+
+    // How many rows the first line takes.
+    let rows = |t: &mut D| {
+        t.state(|state| {
+            let runs = state.views[state.active].text_buffer.layout_runs();
+            runs.filter(|run| run.line_i == 0).count()
+        })
+    };
+    t.open_file("long.txt");
+    assert!(rows(&mut t) > 1);
+    t.press_key_of(Command::ToggleWordWrap);
+    assert_eq!(rows(&mut t), 1);
+    t.press_key_of(Command::ZoomIn);
+
+    // The file says so, where it is open too, and keeps what else is in
+    // it.
+    t.press_key_of(Command::OpenSettings);
+    t.wait_until("the file to be read again", |t| {
+        let text = t.text();
+        text.contains("\nword_wrap = false\n") && text.contains("\nzoom = 110\n")
+    });
+    assert!(t.text().starts_with("# Mine.\n"));
+    assert!(!t.dirty());
+
+    // Saved as it is, it changes nothing.
+    t.press("primary-s");
+    assert!(!t.state(|state| state.word_wrap));
+    t.press_key_of(Command::ToggleWordWrap);
+    t.open_file("long.txt");
+    assert!(rows(&mut t) > 1);
+}
+
+fn keys_are_bound_in_the_keymap_file<D: Drive>() {
+    let mut t = D::open(&[]);
+    run(&mut t, Command::OpenKeymap);
+    assert!(t.active_file().expect("a file").ends_with("keymap.json"));
+    assert_eq!(t.text(), "{\n}");
+    t.focus_document();
+    let wraps = |t: &mut D| t.state(|state| state.word_wrap);
+    t.press("f7");
+    assert!(wraps(&mut t), "F7 does something already");
+
+    // A key bound, one taken away, and one to a command there is not,
+    // which is said; the others are bound all the same.
+    let primary = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    t.press_key_of(Command::SelectAll);
+    t.type_text(&format!(
+        r#"{{ "f7": "toggle-word-wrap", "{primary}-n": null, "f6": "no-such" }}"#
+    ));
+    t.press("primary-s");
+    let notice = t.notice().expect("what is wrong");
+    assert!(notice.ends_with("unknown command 'no-such'"), "{notice}");
+    t.press("f7");
+    assert!(!wraps(&mut t));
+    let documents = t.with(|app| app.editors.len());
+    t.press("primary-n");
+    assert_eq!(t.with(|app| app.editors.len()), documents);
+
+    // The palette shows the new key, and runs the command as well.
+    t.press_key_of(Command::ShowPalette);
+    t.type_text("toggle word wrap");
+    let row = t.state(|state| {
+        let palette = state.palette.as_ref().expect("the palette");
+        state.palette_labels[palette.matches[palette.selected]]
+            .1
+            .clone()
+    });
+    assert!(row.ends_with(" F7"), "{row}");
+    t.press("enter");
+    assert!(!palette_open(&mut t));
+    assert!(wraps(&mut t));
+
+    // Emptied, all is as it was.
+    // (Deleted first: a bracket typed over a selection goes around it.)
+    t.press_key_of(Command::SelectAll);
+    t.press("backspace");
+    t.type_text("{}");
+    t.press("primary-s");
+    assert_eq!(t.notice().as_deref(), Some("Keymap applied"));
+    t.press("f7");
+    assert!(wraps(&mut t));
+    t.press("primary-n");
+    assert_eq!(t.with(|app| app.editors.len()), documents + 1);
+}
+
+fn a_word_expands_into_a_snippet<D: Drive>() {
+    let mut t = D::open(&[("a.rs", ""), ("notes.txt", "")]);
+    run(&mut t, Command::OpenSnippets);
+    assert!(t.active_file().expect("a file").ends_with("snippets.json"));
+    assert!(t.text().contains("\"todo\""), "an example to start from");
+    t.focus_document();
+    t.press_key_of(Command::SelectAll);
+    t.type_text(
+        r#"{ "*": { "todo": "TODO(${1:me}): $0", "bad": 5 }, "rust": { "pfn": ["pub fn ${1:name}($2) {", "\t$0", "}"] } }"#,
+    );
+    t.press("primary-s");
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("Snippets: \"bad\" must be text or a list of lines")
+    );
+
+    // Tab expands the word, and goes from one place to fill in to the
+    // next; Shift+Tab goes back.
+    t.open_file("a.rs");
+    t.focus_document();
+    t.type_text("pfn\t");
+    assert_eq!(t.text(), "pub fn name() {\n    \n}");
+    assert_eq!(selection(&mut t), (0, 7, 11));
+    t.type_text("area\tside: f64");
+    t.press("shift-tab");
+    assert_eq!(selection(&mut t), (0, 7, 11));
+    t.type_text("size\t\tside");
+    assert_eq!(t.text(), "pub fn size(side: f64) {\n    side\n}");
+
+    // A language's own are only its, the others are every file's.
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.type_text("pfn\t");
+    assert_eq!(t.text().trim_end(), "pfn");
+    t.type_text("todo\tyou\tall");
+    assert!(t.text().ends_with("TODO(you): all"), "{}", t.text());
+}
+
+/// Set `key` to `value` in the settings file, which has the keyboard, by
+/// typing over its line.
+fn set_in_file<D: Drive>(t: &mut D, key: &str, value: &str) {
+    put_cursor(t, &format!("{key} = "));
+    t.press("shift-end");
+    t.type_text(&format!("{key} = {value}"));
 }
 
 /// lighted on a small Rust project, with a language server for it: the
