@@ -8,6 +8,8 @@ mod changes;
 mod channel;
 mod completion;
 mod diff;
+#[cfg(any(test, feature = "self-test"))]
+mod drive;
 mod edit;
 mod file_ops;
 mod files;
@@ -28,8 +30,12 @@ mod problems;
 mod recent;
 mod review;
 mod run;
+#[cfg(any(test, feature = "self-test"))]
+mod scenarios;
 mod scm;
 mod search;
+#[cfg(feature = "self-test")]
+pub(crate) mod selftest;
 mod session;
 mod settings;
 mod snippets;
@@ -38,8 +44,6 @@ mod tabs;
 mod terminal;
 #[cfg(test)]
 pub(crate) mod testkit;
-#[cfg(test)]
-mod tests;
 mod watch;
 
 use std::sync::Arc;
@@ -217,10 +221,11 @@ pub(crate) struct Application {
     /// on X11/Wayland the *owner* serves the clipboard contents, so dropping
     /// the handle right after a copy would lose what was copied.
     clipboard: Option<edit::Clipboard>,
-    /// In tests: what the file dialogs answer, in turn (`None`: Cancel).
-    /// A test's app opens no dialog (see `request_dialog`).
-    #[cfg(test)]
-    pub(crate) dialog_answers: std::collections::VecDeque<Option<std::path::PathBuf>>,
+    /// In a scenario (see `app::drive`): what the file dialogs answer, in
+    /// turn (`None`: Cancel). A scenario's app opens no dialog (see
+    /// `request_dialog`); any other has `None` here.
+    #[cfg(any(test, feature = "self-test"))]
+    dialog_answers: Option<std::collections::VecDeque<Option<std::path::PathBuf>>>,
 
     /// File dialogs (Phase 5d): results arrive on `dialog_rx` from the
     /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
@@ -419,8 +424,8 @@ impl Application {
             mcp_actions: None,
             mcp_caught: None,
             clipboard: None,
-            #[cfg(test)]
-            dialog_answers: std::collections::VecDeque::new(),
+            #[cfg(any(test, feature = "self-test"))]
+            dialog_answers: None,
             dialog_tx,
             dialog_rx,
             folder_tx,

@@ -29,14 +29,14 @@ update-desktop-database ~/.local/share/applications
 
 The window names itself `io.github.bml303.lighted`, which is how the desktop finds the launcher and the icon for it.
 
-Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors, `cargo test`, and a release build. On x86_64 Linux it also runs the stress tests in release (`src/stress.rs`: `cargo test --release stress:: -- --ignored --test-threads=1`): one-line JSON and JavaScript of a megabyte, 300 000 lines, a line of emoji, right-to-left and combining characters, brackets nested 5 000 deep, and bytes of every kind for decoding. They check that opening, typing, searching, formatting and undoing such text finishes, and that twice the text takes not much more than twice as long, a ratio rather than a time limit.
+Every pull request is checked by CI (`.github/workflows/ci.yml`) on x86_64 and aarch64 Linux, on macOS (Apple Silicon) and on Windows (x64 and ARM64): `cargo fmt --check`, `cargo clippy --all-targets` with warnings as errors (without and with the feature `self-test`), `cargo test`, and a release build. On x86_64 Linux it also runs the stress tests in release (`src/stress.rs`: `cargo test --release stress:: -- --ignored --test-threads=1`): one-line JSON and JavaScript of a megabyte, 300 000 lines, a line of emoji, right-to-left and combining characters, brackets nested 5 000 deep, and bytes of every kind for decoding. They check that opening, typing, searching, formatting and undoing such text finishes, and that twice the text takes not much more than twice as long, a ratio rather than a time limit.
 
 ### Tests of the whole app
 
-Most tests are of one module. Where two features meet, which is where most bugs were found (see the milestone *Stabilizing* in `MILESTONES.md`), a test uses the whole app as it is used: `src/app/tests.rs`, with the kit in `src/app/testkit.rs`. A `TestApp` is lighted started on a folder of the test's own (`lighted FOLDER`), with all of the app but the window. Its window state is made without one and draws into a picture, with the same code as for the window. The test presses keys, clicks, and checks what the documents, the window state and the files hold afterwards:
+Most tests are of one module. Where two features meet, which is where most bugs were found (see the milestone *Stabilizing* in `MILESTONES.md`), a test uses the whole app as it is used: the scenarios in `src/app/scenarios.rs`, which drive it through the trait `Drive` (`src/app/drive.rs`). In `cargo test` that is a `TestApp` (`src/app/testkit.rs`): lighted started on a folder of the test's own (`lighted FOLDER`), with all of the app but the window. Its window state is made without one and draws into a picture, with the same code as for the window. The test presses keys, clicks, and checks what the documents, the window state and the files hold afterwards:
 
 ```rust
-let mut t = TestApp::open(&[("notes.txt", "one\n")]);
+let mut t = D::open(&[("notes.txt", "one\n")]);   // D: Drive
 t.open_file("notes.txt");
 t.type_text("zero ");
 t.press("primary-w");            // primary: Cmd on a Mac, Ctrl elsewhere
@@ -45,12 +45,28 @@ t.press("primary-n");            // a shortcut does not answer
 assert!(t.asking());
 ```
 
+- A scenario is named in the list `scenarios!` at the top of the file, which makes a test of it and a step of the self-test (below). It reaches into the app only through `with`, `state` and `active`, which take a closure: in the self-test the app is in another thread.
 - The test is the event loop: `press`, `type_text`, `click` and `click_tree` hand the app what the window would, then `settle` does what the loop does after it (what other threads woke the app for, what follows a batch of events, a frame drawn if one was asked for). `wait_until` waits for what a thread does: git's answer, a file changed on the disk.
 - A key is a `KeyPress` (`src/key.rs`), which the window's events are turned into: winit's `KeyEvent` cannot be made outside winit.
 - Nothing of the user's is touched: the home, config and runtime folders are a sandbox of the test's (`platform::sandbox`), where settings, sessions, backups and the MCP socket go; lighted's own variables (`LIGHTED_SETTINGS`, …) are not read there. The clipboard is the test's own, and a file dialog answers what the test said it would (`answer_dialog`), else the test fails. Since the sandbox is the process's, apps of tests run one at a time.
 - On a Mac a test's app has no menu bar: AppKit makes menus on the main thread only, and tests run on others. So the keys the menu bar takes before the window (`app::mac_menu`) go to the window in a test, and the menu bar's part is not tested.
 - Drawing needs a graphics adapter, but a software one does: on Linux Mesa's lavapipe (`mesa-vulkan-drivers`, which CI installs), on Windows WARP; `WGPU_BACKEND` and `WGPU_ADAPTER_NAME` choose another.
 - A bug that is fixed gets a test that fails without the fix: undo the fix, and see it fail.
+
+### The self-test: in a window, with you
+
+```sh
+cargo run --features self-test -- --self-test
+```
+
+runs the same scenarios in real windows: with the platform's event loop, graphics driver and window system, which `cargo test` goes without. It is started by hand, on each platform, before a release say. Windows open and close by themselves (a new app in a new window for each scenario); the last step is yours: a word typed on your keyboard, and a look at the window. Without an answer it is skipped after a minute and a half. Closing a window ends the test.
+
+How it went is printed and written to `lighted-self-test.txt` in the temporary folder: the system and graphics adapter, each scenario, and the commands that no scenario ran. The exit status is 0 if nothing failed. A scenario that fails, or panics while a frame is drawn, does not end the others.
+
+- The feature `self-test` is not in released builds, so what is tested is a build of the same code, not the released file.
+- As in `cargo test`, lighted's own files go to a sandbox, and file dialogs answer what the scenario said. The clipboard is the system's here: a scenario that copies replaces what you copied.
+- Keys and clicks of scenarios are made after winit's, and on a Mac do not go through the menu bar. Only the last step tests that the system's arrive. Native dialogs are not tested.
+- `src/app/selftest.rs`: the scenarios run on a thread (`script`) and send what they do to the event loop's handler (`Stage`). A step that needs a person goes there, like `your_keyboard_and_your_eyes`, with `person_confirms` for a question.
 
 ## Making a release
 
@@ -101,7 +117,7 @@ attributes of that line — no extra render passes.
 - `src/key.rs` — `KeyPress`, a key pressed or let go of as lighted reads it: made from winit's `KeyEvent`, and by tests.
 - `src/app/` — the `Application`: owns the open documents and the window, and reacts to events.
   - `mod.rs` — the struct and the winit event-loop glue (window events, redraw, exit); what the loop does is in methods of their own (`start`, `woken`, `after_events`, `on_window_event`), which tests call in its place.
-  - `testkit.rs`, `tests.rs` — tests of the whole app (see *Tests of the whole app* above).
+  - `scenarios.rs`, `drive.rs`, `testkit.rs`, `selftest.rs` — tests of the whole app, without a window and in one (see *Tests of the whole app* and *The self-test* above).
   - `input.rs` — routes key presses and clicks to the menu, tabs, sidebar, find bar or document; `run_command` executes a `Command`.
   - `tabs.rs` — opening, switching and closing documents; the file tree's root.
   - `files.rs` — saving and the native Open / Save As dialogs.

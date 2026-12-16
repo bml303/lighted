@@ -10,6 +10,11 @@ readme = "README.md"
 keywords = ["editor", "text-editor", "gui", "wgpu"]
 categories = ["text-editors"]
 
+[features]
+# `lighted --self-test`: lighted tests itself in a window (app::selftest).
+# Not in what is released.
+self-test = []
+
 [dependencies]
 # Pictures too: one pasted into the terminal becomes a file, its path pasted.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control", "image-data"] }

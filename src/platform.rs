@@ -82,7 +82,7 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 /// own variables (`LIGHTED_SETTINGS`, …) are not set: a test's app reads
 /// and writes nothing of the user's.
 pub(crate) fn var_os(name: &str) -> Option<std::ffi::OsString> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "self-test"))]
     if let Some(dir) = sandbox::dir() {
         let inside = match name {
             "HOME" | "USERPROFILE" => "home",
@@ -98,11 +98,11 @@ pub(crate) fn var_os(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(name)
 }
 
-/// In tests: a folder that stands in for the user's home, config and
+/// In tests and in the self-test: a folder that stands in for the user's home, config and
 /// runtime folders while it is in force (see `var_os`), for one test at a
 /// time. Tests that change or depend on those folders take `exclusive`,
 /// which waits for the others.
-#[cfg(test)]
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) mod sandbox {
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard};

@@ -809,6 +809,8 @@ impl Application {
     /// Run a command — the single entry point for everything the menu bar
     /// and the keymap can trigger.
     pub(crate) fn run_command(&mut self, command: Command) {
+        #[cfg(feature = "self-test")]
+        crate::app::selftest::note_command(command);
         use glyphon::cosmic_text::Motion;
         // Whatever the command does, the completion popup's moment is over
         // (unless the command is the one that asks for it).

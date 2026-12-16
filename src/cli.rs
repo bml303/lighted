@@ -32,6 +32,10 @@ pub(crate) enum Invocation {
     /// Print what the user has open, for an agent's prompt (see
     /// `mcp::context`).
     Context,
+    /// Test lighted in a window, with the person who started it (see
+    /// `app::selftest`).
+    #[cfg(feature = "self-test")]
+    SelfTest,
     /// An argument that cannot be understood, and why.
     Mistake(String),
 }
@@ -128,6 +132,16 @@ pub(crate) fn parse(
                 "--mcp" => return Invocation::Mcp,
                 "--context" => return Invocation::Context,
                 "--new-window" => new_window = true,
+                #[cfg(feature = "self-test")]
+                "--self-test" => return Invocation::SelfTest,
+                #[cfg(not(feature = "self-test"))]
+                "--self-test" => {
+                    return Invocation::Mistake(
+                        "this build has no self-test (one built with \
+                         `cargo build --features self-test` has)"
+                            .to_string(),
+                    );
+                }
                 _ => return Invocation::Mistake(format!("unknown option '{arg}'")),
             }
             continue;
