@@ -175,6 +175,7 @@ attributes of that line — no extra render passes.
 - `src/snippet.rs` — the snippet syntax (`$1`, `${1:text}`, `$0`), read into text and stops.
 - `src/git.rs` — git integration via CLI: repo root lookup, `status --porcelain` parsing, `diff --unified=0` hunk parsing for the gutter, and whole-file diffs for the diff tabs.
 - `src/language.rs` — the language registry: for each language its file extensions, tree-sitter grammar, highlighting query and language server.
+- `src/language_pack.rs` — language packs: languages read from the config folder at startup, in the layout of Zed's extensions, with grammars in WASM (`tests/packs/` has one for the tests).
 - `assets/queries/rust.scm` — lighted's bundled Rust highlighting query (Zed capture names).
 
 ### Architecture
@@ -197,7 +198,7 @@ attributes of that line — no extra render passes.
 
 The languages, their files and their servers are listed in [the guide](GUIDE.md#languages).
 
-Adding a language is one entry in `LANGUAGES` plus its grammar crate. Embedded languages are highlighted too: `<script>` and `<style>` in HTML, and in Markdown the fenced code blocks (by the language named after the fence), HTML blocks, front matter, and the inline markup (emphasis, links, code spans). The host language's injection query (the `injections` field of its entry) finds these parts; each is parsed by its own language's grammar as a layer over the main syntax tree, and kept up to date incrementally like it. Embedding goes one level deep.
+Adding a language is one entry in `LANGUAGES` plus its grammar crate; or, without code, a language pack ([the guide](GUIDE.md#language-packs)), whose languages are found before the built-in ones. A pack's grammar is compiled by wasmtime when the first file needs it (some 10 to 60 ms in a release build) and then shared; each parser that uses one has a WASM store of its own (`language_pack::set_language`). Embedded languages are highlighted too: `<script>` and `<style>` in HTML, and in Markdown the fenced code blocks (by the language named after the fence), HTML blocks, front matter, and the inline markup (emphasis, links, code spans). The host language's injection query (the `injections` field of its entry) finds these parts; each is parsed by its own language's grammar as a layer over the main syntax tree, and kept up to date incrementally like it. Embedding goes one level deep.
 - Query *captures* (`@comment`, `@string`, `@keyword`, …) are resolved against the active theme's `syntax` scope table, so Zed themes apply to highlighting with zero extra mapping.
 - **Incremental:** the highlighter keeps the syntax tree and every line's spans. After an edit the old tree is told what moved (`Tree::edit`), the parser reuses everything the edit did not touch, and the query is re-run only over the edited lines plus the ranges tree-sitter reports as structurally changed (`changed_ranges`). An opening `/*` still re-colors the rest of the file, as it must. The parser and the query's text predicates read the editor's lines directly; the document is never joined into one string.
 - Spans are per line and become that line's cosmic-text `AttrsList` in `view/style.rs`.

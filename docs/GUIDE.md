@@ -403,6 +403,24 @@ claude mcp add --scope user lighted -- lighted --mcp
 
 Language servers are not bundled. When a file's server is not installed, the status bar says so, tinted, each time such a file becomes the active one — "Python needs pyright-langserver: npm install -g pyright" — and a click on it copies the command. The commands: `rustup component add rust-analyzer`, `npm install -g pyright`, `npm install -g typescript-language-server typescript`, `go install golang.org/x/tools/gopls@latest`, and for clangd on a Mac `xcode-select --install`, on Linux the distribution's `clangd` package. Once it is installed, lighted starts it when its window comes back to the front, or a file of that language is opened.
 
+### Language packs
+
+A language lighted does not know can be added as a *language pack*: a folder in `~/.config/lighted/languages/` (on Windows `%APPDATA%\lighted\languages\`), laid out as Zed's language extensions are. lighted reads the packs when it starts.
+
+```
+~/.config/lighted/languages/java/
+  grammars/java.wasm           the tree-sitter grammar, compiled to WASM
+  languages/java/
+    config.toml                name, grammar, path_suffixes, line_comments or block_comment
+    highlights.scm             what is colored how
+    injections.scm             the parts written in other languages (optional)
+```
+
+- The files in `languages/` can be copied from a Zed extension's repository ([Java](https://github.com/zed-extensions/java), [C#](https://github.com/zed-extensions/csharp), [Zig](https://github.com/zed-extensions/zig), [Svelte](https://github.com/zed-extensions/svelte)). Copy only the languages whose grammar you have: for any other, the status bar says that it is missing.
+- The grammar's file is named as `grammar` in `config.toml` says (C#: `c_sharp.wasm`). Many grammars' repositories have a `.wasm` file in their releases ([Java](https://github.com/tree-sitter/tree-sitter-java/releases), [C#](https://github.com/tree-sitter/tree-sitter-c-sharp/releases), [Zig](https://github.com/tree-sitter-grammars/tree-sitter-zig/releases)). Others are built with tree-sitter's command-line tool: `tree-sitter build --wasm`.
+- A pack gives a language its colors, its comment marks (Ctrl+/) and its name in Markdown code blocks and snippets. Language servers for packs are still to come.
+- A pack for a language lighted knows takes its place, and keeps the built-in language server.
+
 ## Themes
 
 - lighted reads Zed's theme files (JSON): from its own `~/.config/lighted/themes/*.json` and straight from `~/.local/share/zed/extensions/{installed,work}/*/themes/*.json`. A file holds a family of variants (Dark, Light, …): a theme is asked for by a variant's name, by part of a file's name (its first variant) or by part of a variant's name, in that order of preference — the `editor.background`/`foreground`, the `syntax` scope table, and the diagnostic/VCS colors all drive the UI (text, chrome, gutter, underlines, sidebar).

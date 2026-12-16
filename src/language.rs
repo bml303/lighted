@@ -3,12 +3,16 @@
 //! language server that analyzes it (if one is commonly available).
 //!
 //! Adding a language is one entry in `LANGUAGES` (plus its grammar crate in
-//! `Cargo.toml`). Language servers are not bundled: a server is used when
+//! `Cargo.toml`), or a language pack, which needs no code: `language_pack`
+//! reads those, and they are found here before the built-in ones. Language servers are not bundled: a server is used when
 //! its program is on the `PATH`, and quietly skipped when it is not.
 
 use std::path::Path;
 
+use crate::language_pack::{self, WasmGrammar};
+
 /// How to run a language server.
+#[derive(Clone, Copy)]
 pub(crate) struct Server {
     pub(crate) program: &'static str,
     pub(crate) args: &'static [&'static str],
@@ -19,15 +23,37 @@ pub(crate) struct Server {
     pub(crate) root_markers: &'static [&'static str],
 }
 
+/// Where a language's tree-sitter grammar comes from.
+pub(crate) enum Grammar {
+    BuiltIn(fn() -> tree_sitter::Language),
+    Pack(&'static WasmGrammar),
+}
+
+impl Grammar {
+    /// The grammar; `None` for a pack's that cannot be loaded.
+    pub(crate) fn get(&self) -> Option<tree_sitter::Language> {
+        match self {
+            Grammar::BuiltIn(grammar) => Some(grammar()),
+            Grammar::Pack(grammar) => grammar.get(),
+        }
+    }
+}
+
 pub(crate) struct Language {
     /// Lowercase name; also the directory name of the language's queries
     /// in a Zed extension (`languages/<name>/highlights.scm`).
     pub(crate) name: &'static str,
+    /// Other names for it, lowercase: after a Markdown code block's fence,
+    /// or in an injection query.
+    pub(crate) aliases: &'static [&'static str],
     /// File extensions, without the dot, lowercase.
     pub(crate) extensions: &'static [&'static str],
     /// Whole file names, for files without a telling extension.
     pub(crate) file_names: &'static [&'static str],
-    pub(crate) grammar: fn() -> tree_sitter::Language,
+    /// How a line is commented out: what goes before it and, in languages
+    /// that only have comments with an end, after it.
+    pub(crate) comments: Option<(&'static str, &'static str)>,
+    pub(crate) grammar: Grammar,
     /// The highlighting query, in parts that are concatenated: a grammar
     /// that extends another (TypeScript, C++) reuses the other's query.
     pub(crate) highlights: &'static [&'static str],
@@ -47,9 +73,11 @@ const TYPESCRIPT_SERVER: &[&str] = &["tsconfig.json", "jsconfig.json", "package.
 pub(crate) static LANGUAGES: &[Language] = &[
     Language {
         name: "rust",
+        aliases: &[],
         extensions: &["rs"],
         file_names: &[],
-        grammar: || tree_sitter_rust::LANGUAGE.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_rust::LANGUAGE.into()),
         highlights: &[include_str!("../assets/queries/rust.scm")],
         injections: "",
         server: Some(Server {
@@ -61,9 +89,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "python",
+        aliases: &[],
         extensions: &["py", "pyi"],
         file_names: &[],
-        grammar: || tree_sitter_python::LANGUAGE.into(),
+        comments: Some(("#", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_python::LANGUAGE.into()),
         highlights: &[tree_sitter_python::HIGHLIGHTS_QUERY],
         injections: "",
         server: Some(Server {
@@ -75,9 +105,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "javascript",
+        aliases: &[],
         extensions: &["js", "mjs", "cjs", "jsx"],
         file_names: &[],
-        grammar: || tree_sitter_javascript::LANGUAGE.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_javascript::LANGUAGE.into()),
         highlights: &[
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -92,9 +124,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "typescript",
+        aliases: &[],
         extensions: &["ts", "mts", "cts"],
         file_names: &[],
-        grammar: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
         highlights: &[
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -109,9 +143,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "tsx",
+        aliases: &[],
         extensions: &["tsx"],
         file_names: &[],
-        grammar: || tree_sitter_typescript::LANGUAGE_TSX.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_typescript::LANGUAGE_TSX.into()),
         highlights: &[
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
@@ -127,9 +163,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "go",
+        aliases: &["golang"],
         extensions: &["go"],
         file_names: &[],
-        grammar: || tree_sitter_go::LANGUAGE.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_go::LANGUAGE.into()),
         highlights: &[tree_sitter_go::HIGHLIGHTS_QUERY],
         injections: "",
         server: Some(Server {
@@ -141,9 +179,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "c",
+        aliases: &[],
         extensions: &["c", "h"],
         file_names: &[],
-        grammar: || tree_sitter_c::LANGUAGE.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_c::LANGUAGE.into()),
         highlights: &[tree_sitter_c::HIGHLIGHT_QUERY],
         injections: "",
         server: Some(Server {
@@ -155,9 +195,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "cpp",
+        aliases: &["c++"],
         extensions: &["cpp", "cc", "cxx", "hpp", "hh", "hxx"],
         file_names: &[],
-        grammar: || tree_sitter_cpp::LANGUAGE.into(),
+        comments: Some(("//", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_cpp::LANGUAGE.into()),
         highlights: &[
             tree_sitter_cpp::HIGHLIGHT_QUERY,
             tree_sitter_c::HIGHLIGHT_QUERY,
@@ -172,45 +214,55 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "bash",
+        aliases: &["shell", "console"],
         extensions: &["sh", "bash", "zsh"],
         file_names: &[".bashrc", ".bash_profile", ".profile", ".zshrc"],
-        grammar: || tree_sitter_bash::LANGUAGE.into(),
+        comments: Some(("#", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_bash::LANGUAGE.into()),
         highlights: &[tree_sitter_bash::HIGHLIGHT_QUERY],
         injections: "",
         server: None,
     },
     Language {
         name: "json",
+        aliases: &[],
         extensions: &["json", "jsonc"],
         file_names: &[],
-        grammar: || tree_sitter_json::LANGUAGE.into(),
+        comments: None,
+        grammar: Grammar::BuiltIn(|| tree_sitter_json::LANGUAGE.into()),
         highlights: &[tree_sitter_json::HIGHLIGHTS_QUERY],
         injections: "",
         server: None,
     },
     Language {
         name: "toml",
+        aliases: &[],
         extensions: &["toml"],
         file_names: &["Cargo.lock"],
-        grammar: || tree_sitter_toml_ng::LANGUAGE.into(),
+        comments: Some(("#", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_toml_ng::LANGUAGE.into()),
         highlights: &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY],
         injections: "",
         server: None,
     },
     Language {
         name: "yaml",
+        aliases: &[],
         extensions: &["yaml", "yml"],
         file_names: &[],
-        grammar: || tree_sitter_yaml::LANGUAGE.into(),
+        comments: Some(("#", "")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_yaml::LANGUAGE.into()),
         highlights: &[tree_sitter_yaml::HIGHLIGHTS_QUERY],
         injections: "",
         server: None,
     },
     Language {
         name: "html",
+        aliases: &[],
         extensions: &["html", "htm"],
         file_names: &[],
-        grammar: || tree_sitter_html::LANGUAGE.into(),
+        comments: Some(("<!--", "-->")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_html::LANGUAGE.into()),
         highlights: &[tree_sitter_html::HIGHLIGHTS_QUERY],
         injections: r#"
             ((script_element (raw_text) @injection.content)
@@ -222,9 +274,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "css",
+        aliases: &[],
         extensions: &["css"],
         file_names: &[],
-        grammar: || tree_sitter_css::LANGUAGE.into(),
+        comments: Some(("/*", "*/")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_css::LANGUAGE.into()),
         highlights: &[tree_sitter_css::HIGHLIGHTS_QUERY],
         injections: "",
         server: None,
@@ -234,9 +288,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
         // what is inside a block — emphasis, links, code spans — is the
         // inline grammar's, embedded like any other language.
         name: "markdown",
+        aliases: &[],
         extensions: &["md", "markdown"],
         file_names: &[],
-        grammar: || tree_sitter_md::LANGUAGE.into(),
+        comments: Some(("<!--", "-->")),
+        grammar: Grammar::BuiltIn(|| tree_sitter_md::LANGUAGE.into()),
         highlights: &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
         injections: r#"
             (fenced_code_block
@@ -257,9 +313,11 @@ pub(crate) static LANGUAGES: &[Language] = &[
     Language {
         // Never a file of its own: only embedded in Markdown's blocks.
         name: "markdown_inline",
+        aliases: &[],
         extensions: &[],
         file_names: &[],
-        grammar: || tree_sitter_md::INLINE_LANGUAGE.into(),
+        comments: None,
+        grammar: Grammar::BuiltIn(|| tree_sitter_md::INLINE_LANGUAGE.into()),
         highlights: &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE],
         injections: "",
         server: None,
@@ -278,39 +336,23 @@ pub(crate) fn path_for_tag(tag: &str) -> Option<String> {
     }
 }
 
-/// How a line is commented out in the language called `name`: what goes
-/// before it and — in languages that only have comments with an end —
-/// after it. `None` for languages without comments.
-pub(crate) fn comment_marks(name: &str) -> Option<(&'static str, &'static str)> {
-    Some(match name {
-        "rust" | "javascript" | "typescript" | "tsx" | "go" | "c" | "cpp" => ("//", ""),
-        "python" | "bash" | "toml" | "yaml" => ("#", ""),
-        "html" | "markdown" => ("<!--", "-->"),
-        "css" => ("/*", "*/"),
-        _ => return None,
-    })
-}
-
 /// The language a tag names — what follows a Markdown code block's
 /// opening fence, or what an injection query says: a language's name, one
 /// of its extensions, or a common other name for it.
 pub(crate) fn for_tag(tag: &str) -> Option<&'static Language> {
     let tag = tag.trim().to_lowercase();
-    let tag = match tag.as_str() {
-        "shell" | "console" | "zsh" => "bash",
-        "c++" => "cpp",
-        "golang" => "go",
-        "yml" => "yaml",
-        tag => tag,
-    };
-    LANGUAGES
-        .iter()
-        .find(|l| l.name == tag || l.extensions.contains(&tag))
+    let tag = tag.as_str();
+    language_pack::languages()
+        .chain(LANGUAGES)
+        .find(|l| l.name == tag || l.aliases.contains(&tag) || l.extensions.contains(&tag))
 }
 
 /// The language of the file at `path`, judged by its name alone.
 pub(crate) fn for_path(path: &str) -> Option<&'static Language> {
     let name = Path::new(path).file_name()?.to_str()?;
+    if let Some(language) = by_suffix(name, language_pack::languages()) {
+        return Some(language);
+    }
     let extension = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -321,6 +363,30 @@ pub(crate) fn for_path(path: &str) -> Option<&'static Language> {
                 .as_deref()
                 .is_some_and(|e| language.extensions.contains(&e))
     })
+}
+
+/// The one of `packs` whose suffix fits the file `name` best: the longest
+/// (`.gradle.kts` before `.kts`). As in Zed, a suffix is also a whole name.
+fn by_suffix<'a>(name: &str, packs: impl Iterator<Item = &'a Language>) -> Option<&'a Language> {
+    let name = name.to_lowercase();
+    let fits = |suffix: &str| {
+        name.strip_suffix(suffix)
+            .is_some_and(|before| before.is_empty() || before.ends_with('.'))
+    };
+    let mut best: Option<(usize, &Language)> = None;
+    for language in packs {
+        let longest = language
+            .extensions
+            .iter()
+            .filter(|s| fits(s))
+            .map(|s| s.len());
+        if let Some(len) = longest.max()
+            && best.is_none_or(|(before, _)| len > before)
+        {
+            best = Some((len, language));
+        }
+    }
+    best.map(|(_, language)| language)
 }
 
 /// How to install a language server.
@@ -400,6 +466,31 @@ mod tests {
         assert_eq!(name("notes.txt"), None);
         assert_eq!(name("rs"), None);
         assert_eq!(name(""), None);
+    }
+
+    #[test]
+    fn a_packs_longest_suffix_wins_and_a_suffix_is_also_a_name() {
+        let pack = |name, extensions| Language {
+            name,
+            aliases: &[],
+            extensions,
+            file_names: &[],
+            comments: None,
+            grammar: Grammar::BuiltIn(|| tree_sitter_json::LANGUAGE.into()),
+            highlights: &[],
+            injections: "",
+            server: None,
+        };
+        let packs = [
+            pack("kotlin", &["kts"]),
+            pack("gradle", &["gradle.kts", "dockerfile"]),
+        ];
+        let name = |file| by_suffix(file, packs.iter()).map(|l| l.name);
+        assert_eq!(name("a.kts"), Some("kotlin"));
+        assert_eq!(name("build.gradle.kts"), Some("gradle"));
+        assert_eq!(name("Dockerfile"), Some("gradle"));
+        assert_eq!(name("mydockerfile"), None);
+        assert_eq!(name("a.KTS"), Some("kotlin"));
     }
 
     #[test]

@@ -54,6 +54,7 @@ mod highlight;
 mod json_format;
 mod key;
 mod language;
+mod language_pack;
 mod line_input;
 mod linediff;
 mod lsp;
@@ -136,6 +137,8 @@ fn main() {
             file.path = whole;
         }
     }
+    // (Before any file is opened: its language may be a pack's.)
+    language_pack::load();
     // The first file is the document the window opens with; the others
     // follow once it is there.
     let first = (!files.is_empty()).then(|| files.remove(0));
