@@ -168,7 +168,9 @@ impl Application {
             FileOp::NewFolder => create(&path, true).map(|()| (path, true)),
             FileOp::Rename(from) => rename(&from, &path).map(|()| {
                 self.follow_rename(&from, &path);
-                (path, from.is_dir())
+                // (Asked of the new name: nothing has the old one now.)
+                let is_dir = path.is_dir();
+                (path, is_dir)
             }),
         });
         match outcome {
