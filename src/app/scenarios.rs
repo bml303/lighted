@@ -61,6 +61,12 @@ scenarios! {
     the_occurrences_of_a_word_are_selected_and_replaced,
     words_and_lines_are_gone_through_and_deleted,
     lines_are_moved_and_commented_out,
+    the_file_tree_is_gone_through_with_the_keyboard,
+    tabs_are_gone_through_opened_and_closed,
+    files_are_made_renamed_and_deleted,
+    files_are_opened_and_saved_under_other_names,
+    a_file_is_found_by_its_name,
+    a_folder_left_comes_back_with_its_tabs,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -637,6 +643,249 @@ fn lines_are_moved_and_commented_out<D: Drive>() {
         notice.as_deref(),
         Some("No comments known for this kind of file")
     );
+}
+
+fn the_file_tree_is_gone_through_with_the_keyboard<D: Drive>() {
+    let mut t = D::open(&[
+        ("src/deep/x.txt", "x\n"),
+        ("src/y.txt", "y\n"),
+        ("z.txt", "z\n"),
+    ]);
+    // The folder lighted is started on is shown, and has the keyboard.
+    assert_eq!(tree(&mut t), ["src", "z.txt"]);
+    assert_eq!(selected(&mut t), "src");
+    t.press("right");
+    assert_eq!(tree(&mut t), ["src", "deep", "y.txt", "z.txt"]);
+    t.press("down");
+    t.press("enter");
+    assert_eq!(tree(&mut t), ["src", "deep", "x.txt", "y.txt", "z.txt"]);
+    // Left goes to the folder a file is in, then closes it.
+    t.press("down");
+    assert_eq!(selected(&mut t), "x.txt");
+    t.press("left");
+    assert_eq!(selected(&mut t), "deep");
+    t.press("left");
+    assert_eq!(tree(&mut t), ["src", "deep", "y.txt", "z.txt"]);
+    t.press("end");
+    t.press("down");
+    assert_eq!(selected(&mut t), "z.txt", "the last stays the last");
+
+    // Enter on a file opens it, and the document has the keyboard.
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("z.txt"));
+    assert!(!t.state(|state| state.sidebar_focused));
+    t.press("end");
+    t.type_text("!");
+    assert_eq!(t.text(), "z!");
+
+    // Hidden, the text has its room; shown again, it has the keyboard.
+    let left = t.state(|state| state.pane_rect(0).0);
+    assert!(left > 0.0);
+    t.press_key_of(Command::ToggleSidebar);
+    assert_eq!(t.state(|state| state.pane_rect(0).0), 0.0);
+    t.press("enter");
+    assert_eq!(t.text(), "z!\n");
+    t.press_key_of(Command::ToggleSidebar);
+    assert_eq!(t.state(|state| state.pane_rect(0).0), left);
+    assert_eq!(selected(&mut t), "src");
+    assert!(t.state(|state| state.sidebar_focused));
+}
+
+fn tabs_are_gone_through_opened_and_closed<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        t.open_file(file);
+    }
+    close_the_empty_document(&mut t);
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt", "c.txt"]]);
+    // Around both ends.
+    t.press_key_of(Command::NextTab);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+    t.press_key_of(Command::PrevTab);
+    t.press_key_of(Command::PrevTab);
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+
+    // Closed, the next one is shown in its place; the last one's is the
+    // one before it. A file that is open is shown, not opened again.
+    t.press_key_of(Command::CloseTab);
+    assert_eq!(panes(&mut t), [["a.txt", "c.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("c.txt"));
+    t.press_key_of(Command::CloseTab);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+    t.open_file("b.txt");
+    t.open_file("a.txt");
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+
+    // A new one is at the end. Without any, there is an empty one.
+    t.press_key_of(Command::NewTab);
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt", "untitled"]]);
+    assert_eq!(t.text(), "");
+    for _ in 0..4 {
+        t.press_key_of(Command::CloseTab);
+    }
+    assert_eq!(panes(&mut t), [["untitled"]]);
+}
+
+fn files_are_made_renamed_and_deleted<D: Drive>() {
+    let mut t = D::open(&[("dir/a.txt", "a\n"), ("z.txt", "z\n")]);
+    t.open_file("z.txt");
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    // Beside the active document's file, with the folders on the way.
+    run(&mut t, Command::NewFile);
+    t.type_text("new/b.txt");
+    t.press("enter");
+    assert_eq!(t.disk("new/b.txt"), "");
+    assert_eq!(t.active_file().as_deref(), Some("new/b.txt"));
+    assert_eq!(tree(&mut t), ["dir", "new", "b.txt", "z.txt"]);
+    assert_eq!(selected(&mut t), "b.txt");
+
+    // Not over one that is there.
+    t.focus_document();
+    t.open_file("z.txt");
+    run(&mut t, Command::NewFile);
+    t.type_text("z.txt");
+    t.press("enter");
+    let notice = t.notice().expect("a notice");
+    assert!(notice.contains("is there already"), "{notice}");
+    assert_eq!(t.disk("z.txt"), "z\n");
+
+    // Renamed, the extension stays, and so does what is unsaved.
+    t.press("end");
+    t.type_text("!");
+    run(&mut t, Command::RenameFile);
+    t.type_text("y");
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("y.txt"));
+    assert!(!t.folder().join("z.txt").exists());
+    assert_eq!(t.text(), "z!");
+    t.press("primary-s");
+    assert_eq!(t.disk("y.txt"), "z!\n");
+    assert!(
+        !t.folder().join("z.txt").exists(),
+        "saved under the old name"
+    );
+
+    // A folder takes the documents in it along. (After 0.13.0: it was
+    // opened too, as a file, which made an empty tab.)
+    t.click_tree("new");
+    run(&mut t, Command::RenameFile);
+    t.type_text("old");
+    t.press("enter");
+    t.focus_document();
+    t.open_file("old/b.txt");
+    assert_eq!(panes(&mut t), [["y.txt", "b.txt"]]);
+    run(&mut t, Command::NewFolder);
+    t.type_text("inner");
+    t.press("enter");
+    assert!(t.folder().join("old/inner").is_dir());
+
+    // Deleting asks first, and closes the tab. (It goes to a trash of the
+    // scenario's: see `platform::sandbox`.)
+    t.focus_document();
+    run(&mut t, Command::DeleteFile);
+    t.press("escape");
+    assert!(t.folder().join("old/b.txt").exists());
+    run(&mut t, Command::DeleteFile);
+    t.press("enter");
+    assert!(!t.folder().join("old/b.txt").exists());
+    assert_eq!(panes(&mut t), [["y.txt"]]);
+    assert!(!tree(&mut t).contains(&"b.txt".to_string()));
+}
+
+fn files_are_opened_and_saved_under_other_names<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    t.answer_dialog(None);
+    t.press_key_of(Command::OpenFile);
+    assert_eq!(t.active_file(), None);
+    for file in ["b.txt", "a.txt"] {
+        t.answer_dialog(Some(file));
+        t.press_key_of(Command::OpenFile);
+        assert_eq!(t.active_file().as_deref(), Some(file));
+    }
+
+    // Saved as another, the first stays as it was.
+    t.focus_document();
+    t.type_text("1");
+    t.answer_dialog(None);
+    t.press_key_of(Command::SaveAs);
+    assert!(t.dirty(), "cancelled, and saved all the same");
+    t.answer_dialog(Some("c.txt"));
+    t.press_key_of(Command::SaveAs);
+    assert_eq!(t.active_file().as_deref(), Some("c.txt"));
+    assert!(!t.dirty());
+    assert_eq!(t.disk("a.txt"), "a\n");
+    assert_eq!(t.disk("c.txt"), "1a\n");
+    assert!(tree(&mut t).contains(&"c.txt".to_string()));
+
+    // All at once, but for the one without a name.
+    t.type_text("2");
+    t.open_file("b.txt");
+    t.type_text("3");
+    t.press_key_of(Command::NewTab);
+    t.type_text("4");
+    t.press_key_of(Command::SaveAll);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("Saved 2 files; 1 untitled document not saved")
+    );
+    assert_eq!(t.disk("b.txt"), "3b\n");
+    assert_eq!(t.disk("c.txt"), "12a\n");
+    assert!(t.dirty());
+}
+
+fn a_file_is_found_by_its_name<D: Drive>() {
+    let mut t = D::open(&[("src/main.txt", "m\n"), ("src/other.txt", "o\n")]);
+    t.press_key_of(Command::FindFile);
+    t.wait_until("the files to be listed", |t| found(t) == 2);
+    t.type_text("oth");
+    assert_eq!(found(&mut t), 1);
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("src/other.txt"));
+    // Its key closes it, too.
+    t.press_key_of(Command::FindFile);
+    t.press_key_of(Command::FindFile);
+    assert!(t.state(|state| state.palette.is_none()));
+}
+
+fn a_folder_left_comes_back_with_its_tabs<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("other/c.txt", "c\n")]);
+    t.open_file("a.txt");
+    t.open_file("b.txt");
+    close_the_empty_document(&mut t);
+    t.press_key_of(Command::PrevTab);
+    t.answer_dialog(Some("other"));
+    t.press_key_of(Command::OpenFolder);
+    t.wait_until("the other folder", |t| tree(t) == ["c.txt"]);
+    assert_eq!(panes(&mut t), [["untitled"]]);
+
+    // The one folder opened before this one is the first in the list.
+    t.press_key_of(Command::OpenRecentFolder);
+    t.press("enter");
+    t.wait_until("the first folder", |t| {
+        tree(t) == ["other", "a.txt", "b.txt"]
+    });
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+}
+
+/// The names in the file tree, from the top down.
+fn tree<D: Drive>(t: &mut D) -> Vec<String> {
+    t.state(|state| {
+        let entries = state.sidebar_entries.iter();
+        entries.map(|entry| entry.name.clone()).collect()
+    })
+}
+
+/// The name selected in the file tree.
+fn selected<D: Drive>(t: &mut D) -> String {
+    t.state(|state| state.sidebar_entries[state.sidebar_selected].name.clone())
+}
+
+/// How many entries the palette lists.
+fn found<D: Drive>(t: &mut D) -> usize {
+    t.state(|state| state.palette.as_ref().expect("the palette").matches.len())
 }
 
 /// Run `command` as the palette and the menus do, without a key.
