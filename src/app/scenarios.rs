@@ -86,6 +86,7 @@ scenarios! {
     problems_are_gone_through_and_fixed,
     a_document_and_a_part_of_it_are_formatted,
     settings_are_applied_when_their_file_is_saved,
+    the_settings_file_is_not_written_behind_its_tab,
     the_language_server_is_the_one_the_settings_name,
     what_is_set_from_within_is_written_to_the_settings,
     keys_are_bound_in_the_keymap_file,
@@ -1587,6 +1588,28 @@ fn a_document_and_a_part_of_it_are_formatted<D: Drive>() {
         Some("Not formatted: a function has no name")
     );
     assert_eq!(t.text(), text);
+}
+
+/// Asked for again while it is open, the file got the settings it did not
+/// have yet, on the disk: the tab's unsaved changes were then in conflict
+/// with it, and saving was refused.
+fn the_settings_file_is_not_written_behind_its_tab<D: Drive>() {
+    let mut t = D::open(&[]);
+    t.press_key_of(Command::OpenSettings);
+    t.focus_document();
+    let path = t.active(|editor| editor.source.clone()).expect("a file");
+    t.press("primary-a");
+    t.type_text("zoom = 100\n");
+    t.press("primary-s");
+    t.type_text("minimap = false");
+    t.press_key_of(Command::OpenSettings);
+    let disk = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(disk.trim_end(), "zoom = 100");
+    assert!(t.dirty());
+    t.focus_document();
+    t.press("primary-s");
+    let notice = t.notice().expect("a word");
+    assert!(notice.starts_with("Settings applied"), "{notice}");
 }
 
 /// A server set for a language takes the place of the one that runs, and

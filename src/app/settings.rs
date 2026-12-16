@@ -928,9 +928,15 @@ impl Application {
             self.notify("No config directory found for the settings file".to_string());
             return;
         };
+        // (Not when it is open already: the tab would not have them, and
+        // its unsaved changes would be in conflict with the file.)
+        let open = self
+            .editors
+            .iter()
+            .any(|editor| editor.source.as_deref().is_some_and(Self::is_settings_file));
         let before = std::fs::read_to_string(&path).unwrap_or_default();
         let after = with_missing(&before);
-        if after != before {
+        if after != before && !open {
             let written = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
