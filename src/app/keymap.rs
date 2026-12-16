@@ -28,24 +28,31 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 
 /// The default bindings with the user's keymap file applied on top, plus a
 /// one-line description of anything wrong with that file (`None` when it
-/// is fine or doesn't exist).
-pub(crate) fn load_keymap() -> (Keymap, Option<String>) {
+/// is fine or doesn't exist). No keymap for a file that cannot be read at
+/// all: the one in force is to stay. (Saved with a bracket missing, in the
+/// middle of editing it, the file took every key of the user's away.)
+fn load_keymap() -> (Option<Keymap>, Option<String>) {
     let mut keymap = Keymap::default_keymap();
     let Some(path) = keymap_path() else {
-        return (keymap, None);
+        return (Some(keymap), None);
+    };
+    let unchanged = |why: String| {
+        let problem = format!("Keymap {}: {why}; nothing changed", path.display());
+        (None, Some(problem))
     };
     let json = match std::fs::read_to_string(&path) {
         Ok(json) => json,
         // No keymap file is the normal case.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (keymap, None),
-        Err(err) => {
-            return (keymap, Some(format!("Keymap {}: {err}", path.display())));
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Some(keymap), None),
+        Err(err) => return unchanged(err.to_string()),
     };
-    let problems = keymap.apply_user_bindings(&json);
+    let problems = match keymap.apply_user_bindings(&json) {
+        Ok(problems) => problems,
+        Err(why) => return unchanged(why),
+    };
     let problem = (!problems.is_empty())
         .then(|| format!("Keymap {}: {}", path.display(), problems.join("; ")));
-    (keymap, problem)
+    (Some(keymap), problem)
 }
 
 impl Application {
@@ -78,7 +85,9 @@ impl Application {
     /// says so when everything is fine.
     pub(crate) fn reload_keymap(&mut self, confirm: bool) {
         let (keymap, problem) = load_keymap();
-        self.keymap = keymap;
+        if let Some(keymap) = keymap {
+            self.keymap = keymap;
+        }
         if let Some(state) = self.window_state.as_mut() {
             state.set_menu_labels(&self.keymap);
             state.set_palette_labels(&self.keymap);
