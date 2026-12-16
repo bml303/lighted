@@ -651,13 +651,19 @@ fn the_file_tree_is_gone_through_with_the_keyboard<D: Drive>() {
         ("src/y.txt", "y\n"),
         ("z.txt", "z\n"),
     ]);
+    // (Enter renames on a Mac, as in the Finder; Right opens there too.)
+    let open = if cfg!(target_os = "macos") {
+        "right"
+    } else {
+        "enter"
+    };
     // The folder lighted is started on is shown, and has the keyboard.
     assert_eq!(tree(&mut t), ["src", "z.txt"]);
     assert_eq!(selected(&mut t), "src");
     t.press("right");
     assert_eq!(tree(&mut t), ["src", "deep", "y.txt", "z.txt"]);
     t.press("down");
-    t.press("enter");
+    t.press(open);
     assert_eq!(tree(&mut t), ["src", "deep", "x.txt", "y.txt", "z.txt"]);
     // Left goes to the folder a file is in, then closes it.
     t.press("down");
@@ -670,8 +676,8 @@ fn the_file_tree_is_gone_through_with_the_keyboard<D: Drive>() {
     t.press("down");
     assert_eq!(selected(&mut t), "z.txt", "the last stays the last");
 
-    // Enter on a file opens it, and the document has the keyboard.
-    t.press("enter");
+    // A file opened has the keyboard.
+    t.press(open);
     assert_eq!(t.active_file().as_deref(), Some("z.txt"));
     assert!(!t.state(|state| state.sidebar_focused));
     t.press("end");
