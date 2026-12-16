@@ -20,7 +20,7 @@ lighted opens at once, stays out of the way, and has what a day of programming n
 
 The [releases page](https://github.com/bml303/lighted/releases) has lighted for each system, each file with a `.sha256` beside it to check the download against.
 
-**Windows** (10 version 1809 or later, or 11; x64 or ARM64): run the installer, `lighted-*-x86_64-windows.msi`, or `lighted-*-aarch64-windows.msi` for ARM64 (such as a Snapdragon laptop). It installs lighted for you alone, without administrator rights, and puts it in the Start menu and on the `PATH`. The installer is not signed yet, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*). `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
+**Windows** (10 version 1809 or later, or 11; x64 or ARM64): run the installer, `lighted-*-x86_64-windows.msi`, or `lighted-*-aarch64-windows.msi` for ARM64 (such as a Snapdragon laptop). It installs lighted for you alone, without administrator rights, and puts it in the Start menu and on the `PATH`. The installer is not signed, so Windows warns before running it ("Windows protected your PC": *More info*, then *Run anyway*). `lighted-*-windows.zip` has `lighted.exe` alone, to run from wherever it is unpacked.
 
 **macOS** (11 or later, Apple Silicon): unpack `lighted-*-arm64-macos.zip` into Applications. The app is signed and notarized by Apple, so it opens without a warning.
 
