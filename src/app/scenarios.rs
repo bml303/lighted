@@ -16,6 +16,7 @@
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::app::drive::Drive;
+use crate::command::Command;
 use crate::key::KeyPress;
 use crate::view::layout::{MENU_BAR_HEIGHT, TAB_BAR_HEIGHT};
 
@@ -49,6 +50,10 @@ scenarios! {
     find_in_files_with_a_long_selection_is_drawn,
     a_file_changed_by_another_program_is_read_again,
     a_new_document_is_saved_where_the_dialog_says,
+    undo_and_redo_go_through_the_changes,
+    cut_copy_and_paste_within_and_between_documents,
+    a_document_in_two_panes_is_one_document,
+    tabs_move_between_panes,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -197,4 +202,178 @@ fn a_new_document_is_saved_where_the_dialog_says<D: Drive>() {
     assert_eq!(t.disk("new.txt"), "new\n");
     assert_eq!(t.active_file().as_deref(), Some("new.txt"));
     assert_eq!(t.notice(), None);
+}
+
+fn undo_and_redo_go_through_the_changes<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    // Two changes: what is typed in one go is one, Backspace another.
+    t.type_text("ab");
+    t.press("backspace");
+    assert_eq!(t.text(), "aone");
+
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "abone");
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "one");
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "one", "there was nothing more to undo");
+
+    t.press_key_of(Command::Redo);
+    assert_eq!(t.text(), "abone");
+    t.press_key_of(Command::Redo);
+    assert_eq!(t.text(), "aone");
+
+    // A new change takes the place of what was undone.
+    t.press_key_of(Command::Undo);
+    t.type_text("c");
+    assert_eq!(t.text(), "abcone", "the cursor came back with the text");
+    t.press_key_of(Command::Redo);
+    assert_eq!(t.text(), "abcone", "there was nothing to redo");
+    assert_eq!(shown(&mut t), [["abcone"]]);
+
+    t.press("primary-s");
+    assert_eq!(t.disk("notes.txt"), "abcone\n");
+}
+
+fn cut_copy_and_paste_within_and_between_documents<D: Drive>() {
+    let mut t = D::open(&[("from.txt", "one\ntwo\n"), ("to.txt", "three\n")]);
+    t.open_file("from.txt");
+    t.focus_document();
+    t.press("shift-end");
+    t.press_key_of(Command::Copy);
+    assert!(!t.dirty(), "copying changed the document");
+
+    // Pasted twice: the clipboard keeps it. With nothing selected, Copy
+    // and Cut leave it alone.
+    t.press("down");
+    t.press("end");
+    t.press_key_of(Command::Copy);
+    t.press_key_of(Command::Cut);
+    t.press_key_of(Command::Paste);
+    t.press_key_of(Command::Paste);
+    assert_eq!(t.text(), "one\ntwooneone");
+
+    // Several lines, with characters of several bytes, to another file,
+    // in place of what is selected there.
+    t.type_text(" é→");
+    t.press_key_of(Command::SelectAll);
+    t.press_key_of(Command::Cut);
+    assert_eq!(t.text(), "");
+    t.open_file("to.txt");
+    t.focus_document();
+    t.press_key_of(Command::SelectAll);
+    t.press_key_of(Command::Paste);
+    assert_eq!(t.text(), "one\ntwooneone é→");
+    assert_eq!(shown(&mut t), [["one", "twooneone é→"]]);
+
+    // A paste is one change, and so is a cut.
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "three");
+    t.open_file("from.txt");
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "one\ntwooneone é→");
+}
+
+fn a_document_in_two_panes_is_one_document<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\n")]);
+    t.open_file("notes.txt");
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    let documents = t.with(|app| app.editors.len());
+    t.press_key_of(Command::SplitRight);
+    assert_eq!(panes(&mut t), [["notes.txt"], ["notes.txt"]]);
+    assert_eq!(t.state(|state| state.focused_pane()), 1);
+    assert_eq!(t.with(|app| app.editors.len()), documents);
+
+    // What is typed in one is shown in both, and undone from the other.
+    t.type_text("zero ");
+    assert_eq!(shown(&mut t), [["zero one"], ["zero one"]]);
+    t.press_key_of(Command::FocusPrevPane);
+    assert_eq!(t.state(|state| state.focused_pane()), 0);
+    t.press_key_of(Command::Undo);
+    assert_eq!(shown(&mut t), [["one"], ["one"]]);
+    t.press_key_of(Command::Redo);
+
+    // Closing one of the two loses nothing, so it does not ask; closing
+    // the other would.
+    t.press("primary-w");
+    assert!(!t.asking(), "asked, with the document open in another pane");
+    assert_eq!(panes(&mut t), [["notes.txt"]]);
+    assert_eq!(t.text(), "zero one");
+    assert!(t.dirty());
+    t.press("primary-w");
+    assert!(t.asking(), "closing a changed document asks first");
+}
+
+fn tabs_move_between_panes<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    t.open_file("a.txt");
+    t.open_file("b.txt");
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt"]]);
+
+    // Right of the last pane is a new one, if the tab leaves another.
+    t.press_key_of(Command::MoveTabRight);
+    assert_eq!(panes(&mut t), [["a.txt"], ["b.txt"]]);
+    t.press_key_of(Command::MoveTabRight);
+    assert_eq!(panes(&mut t), [["a.txt"], ["b.txt"]]);
+
+    // The keyboard goes with the focus, around the end too.
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+    t.press_key_of(Command::FocusNextPane);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+    t.type_text("1");
+    t.press_key_of(Command::FocusPrevPane);
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+    t.type_text("2");
+    assert_eq!(shown(&mut t), [["1a"], ["2b"]]);
+
+    // So does a click.
+    let (x, y) = t.state(|state| {
+        let (x, w) = state.pane_rect(0);
+        (x + w / 2.0, state.doc_bottom() / 2.0)
+    });
+    t.click(x, y);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+    t.press_key_of(Command::FocusNextPane);
+
+    // A pane whose last tab leaves is gone.
+    t.press_key_of(Command::MoveTabLeft);
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+}
+
+/// Close the tab lighted starts with, the first, once others are open.
+fn close_the_empty_document<D: Drive>(t: &mut D) {
+    t.with(|app| app.close_tab_at(0));
+    t.settle();
+}
+
+/// The names of the documents that are tabs of each pane.
+fn panes<D: Drive>(t: &mut D) -> Vec<Vec<String>> {
+    t.with(|app| {
+        let state = app.window_state.as_ref().expect("the window state");
+        let title = |view: &usize| app.editors[state.views[*view].doc].title();
+        let panes = state.panes.list.iter();
+        panes
+            .map(|pane| pane.tabs.iter().map(title).collect())
+            .collect()
+    })
+}
+
+/// The lines each pane has to draw, which are the view's own copy of the
+/// document's.
+fn shown<D: Drive>(t: &mut D) -> Vec<Vec<String>> {
+    t.state(|state| {
+        let views = state.panes.list.iter().map(|p| &state.views[p.current]);
+        views
+            .map(|view| {
+                let lines = view.text_buffer.lines.iter();
+                lines.map(|line| line.text().to_string()).collect()
+            })
+            .collect()
+    })
 }

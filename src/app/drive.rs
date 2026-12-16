@@ -19,7 +19,7 @@ use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::app::{Application, DialogKind, DialogResult};
-use crate::command::{Chord, ChordKey};
+use crate::command::{Chord, ChordKey, Command};
 use crate::editor::{Editor, PADDING};
 use crate::key::KeyPress;
 use crate::platform::sandbox::{self, Sandbox};
@@ -76,6 +76,21 @@ pub(crate) trait Drive: Sized {
         };
         let keys = keys.replace("primary", primary);
         let chord = Chord::parse(&keys).unwrap_or_else(|| panic!("no such key: {keys}"));
+        self.press_chord(chord);
+    }
+
+    /// Press the key of `command`, the first the keymap has for it: for
+    /// commands whose key on a Mac is not the one elsewhere with Cmd for
+    /// Ctrl.
+    fn press_key_of(&mut self, command: Command) {
+        let chord = self
+            .with(move |app| app.keymap.chord_for(command))
+            .unwrap_or_else(|| panic!("no key for {command:?}"));
+        self.press_chord(chord);
+    }
+
+    /// Press the key of `chord` with its modifiers, and settle.
+    fn press_chord(&mut self, chord: Chord) {
         let mut mods = ModifiersState::empty();
         mods.set(ModifiersState::CONTROL, chord.ctrl);
         mods.set(ModifiersState::SHIFT, chord.shift);
