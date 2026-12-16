@@ -408,6 +408,19 @@ Language servers are not bundled. When a file's server is not installed, the sta
 
 A language lighted does not know can be added as a *language pack*: a folder in `~/.config/lighted/languages/` (on Windows `%APPDATA%\lighted\languages\`), laid out as Zed's language extensions are. lighted reads the packs when it starts.
 
+A script makes a pack from a Zed extension:
+
+```sh
+scripts/language-pack.sh java csharp zig svelte
+```
+
+- It takes the names of extensions at [github.com/zed-extensions](https://github.com/zed-extensions), the URL of any other's repository, or a folder. The same command again updates a pack.
+- It fetches the extension and builds the grammars it names, for all the languages the extension has: `java` also brings Gradle and `.properties` files, `csharp` the project files. None of the extension's own code is run.
+- It needs git and [tree-sitter's command-line tool](https://github.com/tree-sitter/tree-sitter/tree/master/crates/cli) (`npm install -g tree-sitter-cli`); without that, it runs it through `npx`. The first time, the tool downloads a compiler: about 300 MB, 1 GB unpacked, kept in your cache folder (`~/.cache/tree-sitter` on Linux), from where it can be deleted afterwards.
+- The script is in the [repository](https://github.com/bml303/lighted/blob/main/scripts/language-pack.sh), and in the downloads for Linux (`share/lighted/`) and the Mac (`lighted.app/Contents/Resources/scripts/`). On Windows it runs in Git Bash (not tested yet).
+
+A pack can also be put together by hand:
+
 ```
 ~/.config/lighted/languages/java/
   grammars/java.wasm           the tree-sitter grammar, compiled to WASM
@@ -417,8 +430,10 @@ A language lighted does not know can be added as a *language pack*: a folder in 
     injections.scm             the parts written in other languages (optional)
 ```
 
-- The files in `languages/` can be copied from a Zed extension's repository ([Java](https://github.com/zed-extensions/java), [C#](https://github.com/zed-extensions/csharp), [Zig](https://github.com/zed-extensions/zig), [Svelte](https://github.com/zed-extensions/svelte)). Copy only the languages whose grammar you have: for any other, the status bar says that it is missing.
-- The grammar's file is named as `grammar` in `config.toml` says (C#: `c_sharp.wasm`). Many grammars' repositories have a `.wasm` file in their releases ([Java](https://github.com/tree-sitter/tree-sitter-java/releases), [C#](https://github.com/tree-sitter/tree-sitter-c-sharp/releases), [Zig](https://github.com/tree-sitter-grammars/tree-sitter-zig/releases)). Others are built with tree-sitter's command-line tool: `tree-sitter build --wasm`.
+- The grammar's file is named as `grammar` in `config.toml` says (C#: `c_sharp.wasm`). It is built with `tree-sitter build --wasm`, or comes with the releases of the grammar's repository. A language whose grammar is missing is left out, and the status bar says so.
+
+About packs:
+
 - A pack gives a language its colors, its comment marks (Ctrl+/) and its name in Markdown code blocks and snippets.
 - Language servers are not part of a pack. For these languages lighted knows the usual one, and starts it if it is on the `PATH`; for others, name one in the settings (below).
 

@@ -38,6 +38,8 @@ install -m644 LICENSE assets/fonts/LICENSE-FiraCode.txt assets/fonts/LICENSE-Sym
     "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/docs"
 install -m644 docs/GUIDE.md "$app/Contents/Resources/docs/"
+mkdir -p "$app/Contents/Resources/scripts"
+install -m755 scripts/language-pack.sh "$app/Contents/Resources/scripts/"
 
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
     codesign --force --options runtime --timestamp \
