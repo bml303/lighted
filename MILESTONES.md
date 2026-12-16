@@ -207,7 +207,7 @@ Most of the porting for the Mac was also the porting for Windows: what asks the 
 
    *Not chosen:* a setup program (Inno Setup, NSIS), which does in its own scripts what an MSI leaves to Windows, and suits managed machines less; MSIX, which must be signed even outside the Store, and whose sandbox gets in the way of an editor that starts shells, language servers and git.
 
-   **Signing** is a step of its own, as the Developer ID was for the Mac: without a code-signing certificate SmartScreen warns when the download is opened ("Windows protected your PC", then "More info → Run anyway"). A certificate costs a yearly fee; Microsoft's Trusted Signing is the cheapest way, if it is open to the publisher (it was not open everywhere, nor to every kind of publisher). The first releases can go out unsigned.
+   **Signing**: the Windows releases stay unsigned. SmartScreen warns when the download is opened ("Windows protected your PC", then "More info → Run anyway"), which the README says.
 
 ## Language packs
 
