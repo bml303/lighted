@@ -888,10 +888,9 @@ impl Application {
         };
         let server = path
             .to_str()
-            .and_then(crate::language::for_path)
-            .and_then(|language| language.server.as_ref())
+            .and_then(|path| self.server_for(path))
             .ok_or_else(|| format!("lighted has no language server for {given}"))?;
-        let key = server_key(server, &path);
+        let key = server_key(&server, &path);
         if !self.lsp_clients.contains_key(&key) {
             return Err(format!(
                 "{} is not running for {given}. lighted starts it when a file of that \
@@ -953,7 +952,8 @@ impl Application {
     pub(crate) fn mcp_servers_stopped(&mut self) {
         for pending in self.mcp_pending.drain(..) {
             pending.reply.send(Err(
-                "the language server was stopped (the project was closed)".to_string(),
+                "the language server was stopped (the project was closed, or another server set)"
+                    .to_string(),
             ));
         }
     }

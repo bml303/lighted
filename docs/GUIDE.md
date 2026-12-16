@@ -162,6 +162,7 @@ The keys in this guide are the Mac's are the Mac's: **Cmd** wherever they say Ct
   - `indent_guides` — a thin line at each level of indentation (see *Indent guides*), default `true`.
   - `minimap` — the whole document, small, at the right edge of each pane (see *Minimap*), default `true`.
   - `custom_title_bar` — `true` puts the menus in a title bar of lighted's own, in place of the system's (see *Menu bar*), default `true`; `false` brings the system's title bar back. It is read when lighted starts. On a Mac it puts the menus next to the window's own buttons.
+  - `[servers]` — the language servers, by language, in place of the usual ones (see *Language servers of your choice*). A table: it goes at the end of the file, after all other settings.
 - Zooming and toggling word wrap write their setting to the file, so they are remembered. Only the value changes: your comments and the order of the file stay as they are.
 - Before 0.7.6 the file was `settings.json`. At the first start of a newer lighted, its settings move to `settings.toml` (each with its comment), and the old file is kept as `settings.json.old`.
 
@@ -418,8 +419,33 @@ A language lighted does not know can be added as a *language pack*: a folder in 
 
 - The files in `languages/` can be copied from a Zed extension's repository ([Java](https://github.com/zed-extensions/java), [C#](https://github.com/zed-extensions/csharp), [Zig](https://github.com/zed-extensions/zig), [Svelte](https://github.com/zed-extensions/svelte)). Copy only the languages whose grammar you have: for any other, the status bar says that it is missing.
 - The grammar's file is named as `grammar` in `config.toml` says (C#: `c_sharp.wasm`). Many grammars' repositories have a `.wasm` file in their releases ([Java](https://github.com/tree-sitter/tree-sitter-java/releases), [C#](https://github.com/tree-sitter/tree-sitter-c-sharp/releases), [Zig](https://github.com/tree-sitter-grammars/tree-sitter-zig/releases)). Others are built with tree-sitter's command-line tool: `tree-sitter build --wasm`.
-- A pack gives a language its colors, its comment marks (Ctrl+/) and its name in Markdown code blocks and snippets. Language servers for packs are still to come.
+- A pack gives a language its colors, its comment marks (Ctrl+/) and its name in Markdown code blocks and snippets.
+- Language servers are not part of a pack. For these languages lighted knows the usual one, and starts it if it is on the `PATH`; for others, name one in the settings (below).
+
+  | Pack | Language server | Installed with |
+  |---|---|---|
+  | `java` | `jdtls` | Eclipse JDT Language Server (it needs a recent Java itself); on a Mac `brew install jdtls` |
+  | `csharp` | `csharp-ls` | `dotnet tool install --global csharp-ls` |
+  | `zig` | `zls` | the release that fits your Zig |
+  | `svelte` | `svelteserver --stdio` | `npm install -g svelte-language-server` |
+
 - A pack for a language lighted knows takes its place, and keeps the built-in language server.
+
+### Language servers of your choice
+
+The table `[servers]` in the settings says which language server runs for a language: the program and its arguments.
+
+```toml
+[servers]
+python = ["pylsp"]                           # another than the usual one
+bash = ["bash-language-server", "start"]     # one where lighted has none
+go = []                                      # none
+```
+
+- The language is named as in the tables here, in lowercase, by its file extension, or as its language pack's folder is (`java`, `csharp`). JavaScript, TypeScript and TSX (`tsx`) are languages of their own, and so are C and C++ (`cpp`).
+- Saving the settings applies it: a server that is no longer wanted is stopped, and the new one gets the documents that are open.
+- As everything after `[servers]` belongs to it, the table goes at the end of the file. A single line `servers.go = []` does the same, and can stand among the other settings.
+- A server is started for the project a file is in: for the languages in the tables, the nearest folder above the file with the language's project file (`Cargo.toml`, `pom.xml`, …), for others the nearest with a `.git`; failing that, the file's own folder.
 
 ## Themes
 

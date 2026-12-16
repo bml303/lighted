@@ -229,7 +229,10 @@ fn read_language(pack: &Path, folder: &Path, id: &str) -> Result<Language, Strin
             Some(query) => leak(query),
             None => built_in.map_or("", |l| l.injections),
         },
-        server: built_in.and_then(|l| l.server),
+        server: match built_in {
+            Some(language) => language.server,
+            None => language::pack_server(id),
+        },
     })
 }
 
