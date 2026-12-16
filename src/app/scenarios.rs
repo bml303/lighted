@@ -57,6 +57,10 @@ scenarios! {
     find_steps_through_the_matches,
     replace_one_match_after_the_other_and_all_at_once,
     the_find_bar_stays_open_beside_the_documents,
+    several_cursors_type_delete_and_paste_together,
+    the_occurrences_of_a_word_are_selected_and_replaced,
+    words_and_lines_are_gone_through_and_deleted,
+    lines_are_moved_and_commented_out,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -477,7 +481,182 @@ fn the_find_bar_stays_open_beside_the_documents<D: Drive>() {
     assert_eq!(t.text(), "cat\ndog cat", "replaced in the other document");
 }
 
-/// The line, start and end (in bytes) of what is selected, in one line.
+fn several_cursors_type_delete_and_paste_together<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\ntwo\nthree\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press_key_of(Command::AddCursorBelow);
+    t.press_key_of(Command::AddCursorBelow);
+    assert_eq!(cursors(&mut t), [(0, 0), (1, 0), (2, 0)]);
+    t.type_text("- ");
+    assert_eq!(t.text(), "- one\n- two\n- three");
+    assert_eq!(shown(&mut t), [["- one", "- two", "- three"]]);
+    t.press("backspace");
+    assert_eq!(t.text(), "-one\n-two\n-three");
+
+    // What all of them did is undone together, and they are there still.
+    t.press_key_of(Command::Undo);
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "one\ntwo\nthree");
+    assert_eq!(cursors(&mut t), [(0, 0), (1, 0), (2, 0)]);
+
+    // Each copies what it has selected, and gets its own back.
+    t.press("shift-end");
+    t.press_key_of(Command::Copy);
+    t.press("end");
+    t.type_text(" ");
+    t.press_key_of(Command::Paste);
+    assert_eq!(t.text(), "one one\ntwo two\nthree three");
+
+    // Line breaks move the cursors below them.
+    t.press("enter");
+    t.type_text("é");
+    assert_eq!(t.text(), "one one\né\ntwo two\né\nthree three\né");
+    assert_eq!(cursors(&mut t), [(1, 2), (3, 2), (5, 2)]);
+
+    // Escape leaves the last one added.
+    t.press("escape");
+    assert_eq!(cursors(&mut t), [(5, 2)]);
+    t.type_text("!");
+    assert_eq!(t.text(), "one one\né\ntwo two\né\nthree three\né!");
+
+    // Upwards, and no further than the first line.
+    t.press_key_of(Command::DocumentStart);
+    t.press("down");
+    for _ in 0..3 {
+        t.press_key_of(Command::AddCursorAbove);
+    }
+    assert_eq!(cursors(&mut t), [(0, 0), (1, 0)]);
+}
+
+fn the_occurrences_of_a_word_are_selected_and_replaced<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "dog cat\ncat\nconcat é cat\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press("down");
+    // The word first, then on from it and around the end.
+    t.press_key_of(Command::SelectNextOccurrence);
+    assert_eq!(selection(&mut t), (1, 0, 3));
+    assert_eq!(cursors(&mut t).len(), 1);
+    t.press_key_of(Command::SelectNextOccurrence);
+    assert_eq!(selection(&mut t), (2, 3, 6));
+    t.press_key_of(Command::SelectNextOccurrence);
+    assert_eq!(selection(&mut t), (2, 10, 13));
+    t.press_key_of(Command::SelectNextOccurrence);
+    assert_eq!(selection(&mut t), (0, 4, 7));
+    assert_eq!(t.notice(), None);
+    t.press_key_of(Command::SelectNextOccurrence);
+    assert_eq!(cursors(&mut t).len(), 4);
+    assert_eq!(t.notice().as_deref(), Some("No further occurrence"));
+
+    // Two of them are in one line.
+    t.type_text("bird");
+    assert_eq!(t.text(), "dog bird\nbird\nconbird é bird");
+    assert_eq!(cursors(&mut t), [(0, 8), (1, 4), (2, 7), (2, 15)]);
+    assert_eq!(shown(&mut t), [["dog bird", "bird", "conbird é bird"]]);
+    t.press("primary-s");
+    assert_eq!(t.disk("notes.txt"), "dog bird\nbird\nconbird é bird\n");
+}
+
+fn words_and_lines_are_gone_through_and_deleted<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one two three\nfour five six\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press_key_of(Command::DocumentEnd);
+    assert_eq!(cursors(&mut t), [(1, 13)]);
+    t.press_key_of(Command::WordLeft);
+    assert_eq!(cursors(&mut t), [(1, 10)]);
+    t.press_key_of(Command::DeleteWordLeft);
+    assert_eq!(t.text(), "one two three\nfour six");
+    t.press_key_of(Command::DocumentStart);
+    assert_eq!(cursors(&mut t), [(0, 0)]);
+    t.press_key_of(Command::WordRight);
+    assert_eq!(cursors(&mut t), [(0, 3)]);
+
+    // (These have a key on a Mac only; elsewhere they are in the palette.)
+    run(&mut t, Command::LineEnd);
+    assert_eq!(cursors(&mut t), [(0, 13)]);
+    run(&mut t, Command::LineStart);
+    assert_eq!(cursors(&mut t), [(0, 0)]);
+
+    // With several cursors each deletes its own.
+    t.press("end");
+    t.press_key_of(Command::AddCursorBelow);
+    t.press("end");
+    t.press_key_of(Command::DeleteWordLeft);
+    assert_eq!(t.text(), "one two \nfour ");
+    run(&mut t, Command::DeleteToLineStart);
+    assert_eq!(t.text(), "\n");
+    assert_eq!(cursors(&mut t), [(0, 0), (1, 0)]);
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "one two \nfour ");
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "one two three\nfour six");
+}
+
+fn lines_are_moved_and_commented_out<D: Drive>() {
+    let code = "a = 1\n\n[b]\n  c = 2\n";
+    let mut t = D::open(&[("a.toml", code), ("notes.txt", "one\n")]);
+    t.open_file("a.toml");
+    t.focus_document();
+    // The cursor goes with its line, and neither goes past the ends.
+    t.press("right");
+    t.press_key_of(Command::MoveLineUp);
+    assert!(!t.dirty(), "the first line cannot go up");
+    for _ in 0..5 {
+        t.press_key_of(Command::MoveLineDown);
+    }
+    assert_eq!(t.text(), "\n[b]\n  c = 2\na = 1");
+    assert_eq!(cursors(&mut t), [(3, 1)]);
+    assert_eq!(shown(&mut t), [["", "[b]", "  c = 2", "a = 1"]]);
+    t.press_key_of(Command::MoveLineUp);
+    assert_eq!(t.text(), "\n[b]\na = 1\n  c = 2");
+    // Moved several times on end is one change.
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), code.trim_end());
+
+    // The lines selected are commented out, the empty one left alone,
+    // and back in.
+    t.press_key_of(Command::SelectAll);
+    t.press_key_of(Command::ToggleComment);
+    assert_eq!(t.text(), "# a = 1\n\n# [b]\n#   c = 2");
+    t.press_key_of(Command::ToggleComment);
+    assert_eq!(t.text(), code.trim_end());
+    t.press_key_of(Command::DocumentEnd);
+    t.press_key_of(Command::ToggleComment);
+    assert_eq!(t.text(), "a = 1\n\n[b]\n  # c = 2");
+    t.press("primary-s");
+    assert_eq!(t.disk("a.toml"), "a = 1\n\n[b]\n  # c = 2\n");
+
+    // Text has no comments, which is said.
+    t.open_file("notes.txt");
+    t.press_key_of(Command::ToggleComment);
+    assert_eq!(t.text(), "one");
+    let notice = t.notice();
+    assert_eq!(
+        notice.as_deref(),
+        Some("No comments known for this kind of file")
+    );
+}
+
+/// Run `command` as the palette and the menus do, without a key.
+fn run<D: Drive>(t: &mut D, command: Command) {
+    t.with(move |app| app.run_command(command));
+    t.settle();
+}
+
+/// The line and column (in bytes) of every cursor, from the top down.
+fn cursors<D: Drive>(t: &mut D) -> Vec<(usize, usize)> {
+    t.active(|editor| {
+        let cursors = editor.cursors();
+        let mut cursors: Vec<_> = cursors.map(|(c, _)| (c.line, c.index)).collect();
+        cursors.sort();
+        cursors
+    })
+}
+
+/// The line, start and end (in bytes) of what is selected, in one line
+/// (by the main cursor, with several).
 fn selection<D: Drive>(t: &mut D) -> (usize, usize, usize) {
     t.active(|editor| {
         let (from, to) = (
