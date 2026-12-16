@@ -2,7 +2,9 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
-## Not released yet
+## 0.13.1
+
+No new features: two fixes. Every command is now tested in the whole app, with keys and clicks as you make them (#105 to #117), which is how both were found.
 
 - **A keymap or snippets file that is not JSON changes nothing**: saved with a bracket missing, it took all of your own keys, or snippets, away until the next good save. An empty keymap file is one without keys of your own, not a mistake.
 - **Renaming a folder in the file tree no longer opens an empty tab** beside the documents that are open.
