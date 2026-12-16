@@ -44,6 +44,8 @@ mod tabs;
 mod terminal;
 #[cfg(test)]
 pub(crate) mod testkit;
+#[cfg(any(test, feature = "self-test"))]
+mod toy_server;
 mod watch;
 
 use std::sync::Arc;
@@ -183,6 +185,9 @@ pub(crate) struct Application {
     /// Wake-up handle so the LSP reader thread can trigger redraws when
     /// diagnostics arrive asynchronously.
     lsp_wakeup: Option<Wakeup>,
+    /// How language servers are started. `None`: they are not, in a
+    /// scenario (see `app::drive`) that has not asked for its own.
+    start_server: Option<language::StartServer>,
     /// The socket coding agents reach this instance on (see `crate::mcp`),
     /// and the language-server requests made for them that wait for their
     /// answers (see `app::mcp`).
@@ -406,6 +411,9 @@ impl Application {
             preview_highlighters: HashMap::new(),
             watcher,
             lsp_wakeup: Some(wakeup),
+            start_server: Some(|program, args, root, wake| {
+                crate::lsp::LspClient::spawn(program, args, root, wake)
+            }),
             mcp,
             #[cfg(target_os = "macos")]
             mac_menu: None,

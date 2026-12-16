@@ -16,6 +16,7 @@
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::app::drive::Drive;
+use crate::app::toy_server;
 use crate::command::Command;
 use crate::key::KeyPress;
 use crate::view::layout::{MENU_BAR_HEIGHT, TAB_BAR_HEIGHT};
@@ -75,6 +76,13 @@ scenarios! {
     the_changes_of_a_file_are_shown_in_a_tab,
     changes_are_staged_and_committed,
     a_branch_is_made_and_left_again,
+    names_are_completed_as_they_are_typed,
+    the_signature_shows_while_arguments_are_typed,
+    a_name_is_explained_and_its_definition_gone_to,
+    functions_are_found_by_their_names,
+    a_name_is_found_and_changed_wherever_it_is_used,
+    problems_are_gone_through_and_fixed,
+    a_document_and_a_part_of_it_are_formatted,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -1263,6 +1271,404 @@ fn a_branch_is_made_and_left_again<D: Drive>() {
     t.wait_until("the file to be read again", |t| t.text() == "one");
     assert!(!t.dirty());
     assert_eq!(git(&t, &["log", "--format=%s"]), "first\n");
+}
+
+fn names_are_completed_as_they_are_typed<D: Drive>() {
+    let mut t = with_server::<D>();
+    open_in_server(&mut t, "src/main.rs");
+    put_cursor(&mut t, "let six");
+    t.type_text("do");
+    wait_for_completions(&mut t);
+    assert_eq!(completion(&mut t).as_deref(), Some("double"));
+    // Its parameters are there to be typed over, and Tab leaves them.
+    t.press("enter");
+    let line = |t: &mut D| t.active(|editor| editor.lines()[editor.cursor.line].clone());
+    assert_eq!(
+        line(&mut t),
+        "    double(n: i32)let six = add(double(1), four);"
+    );
+    assert_eq!(selection(&mut t), (2, 11, 17));
+    t.type_text("3");
+    t.press("tab");
+    t.type_text("; ");
+    assert_eq!(
+        line(&mut t),
+        "    double(3); let six = add(double(1), four);"
+    );
+
+    // Asked for with nothing typed, all there is. Escape closes the list
+    // and leaves the text alone.
+    t.press_key_of(Command::Complete);
+    wait_for_completions(&mut t);
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        all.extend(completion(&mut t));
+        t.press("down");
+    }
+    assert_eq!(all, ["add", "double", "main"]);
+    assert_eq!(
+        completion(&mut t).as_deref(),
+        Some("add"),
+        "not around again"
+    );
+    t.press("escape");
+    assert_eq!(completion(&mut t), None);
+    assert_eq!(
+        line(&mut t),
+        "    double(3); let six = add(double(1), four);"
+    );
+
+    // What is typed narrows it down, what fits nothing closes it.
+    t.press_key_of(Command::Complete);
+    wait_for_completions(&mut t);
+    t.type_text("m");
+    wait_for_completions(&mut t);
+    assert_eq!(completion(&mut t).as_deref(), Some("main"));
+    t.press("tab");
+    assert_eq!(
+        line(&mut t),
+        "    double(3); main()let six = add(double(1), four);"
+    );
+    t.type_text("zz");
+    t.wait_until("the server's answer", |t| {
+        t.with(|app| app.completion_pending.is_none())
+    });
+    assert_eq!(completion(&mut t), None);
+}
+
+fn the_signature_shows_while_arguments_are_typed<D: Drive>() {
+    let mut t = with_server::<D>();
+    open_in_server(&mut t, "src/main.rs");
+    put_cursor(&mut t, "let six");
+    let add = "fn add(a: i32, b: i32) -> i32";
+    t.type_text("add(");
+    t.wait_until("the signature", |t| popup(t).contains(add));
+    assert!(t.state(|state| state.signature_open()));
+    // The parameter being typed stands out.
+    t.wait_until("the first parameter", |t| bold(t) == "a: i32");
+    t.type_text("1, ");
+    t.wait_until("the second parameter", |t| bold(t) == "b: i32");
+    t.type_text("2)");
+    t.wait_until("the signature to go", |t| popup(t).is_empty());
+
+    // Asked for, within the arguments of another call.
+    put_cursor(&mut t, "2);");
+    run(&mut t, Command::SignatureHelp);
+    t.wait_until("the signature", |t| {
+        popup(t).contains("fn double(n: i32) -> i32")
+    });
+    t.press("escape");
+    assert_eq!(popup(&mut t), "");
+}
+
+fn a_name_is_explained_and_its_definition_gone_to<D: Drive>() {
+    let mut t = with_server::<D>();
+    open_in_server(&mut t, "src/main.rs");
+    // (At its end, after characters of several bytes: a column counted in
+    // those would be past it.)
+    put_cursor(&mut t, "(2)");
+    let place = cursors(&mut t);
+    t.press_key_of(Command::ShowHover);
+    t.wait_until("what it is", |t| {
+        popup(t).contains("fn double(n: i32) -> i32")
+    });
+    t.press("escape");
+    assert_eq!(popup(&mut t), "");
+
+    t.press_key_of(Command::GotoDefinition);
+    t.wait_until("the definition", |t| {
+        t.active_file().as_deref() == Some("src/math.rs")
+    });
+    assert_eq!(cursors(&mut t), [(0, 3)]);
+    t.press_key_of(Command::GoBack);
+    assert_eq!(t.active_file().as_deref(), Some("src/main.rs"));
+    assert_eq!(cursors(&mut t), place);
+    t.press_key_of(Command::GoBack);
+    assert_eq!(t.notice().as_deref(), Some("Nowhere to go back to"));
+
+    // Where there is none, nothing moves.
+    put_cursor(&mut t, "let six");
+    let place = cursors(&mut t);
+    t.press_key_of(Command::GotoDefinition);
+    t.wait_until("the answer", |t| {
+        t.notice().as_deref() == Some("No definition found")
+    });
+    assert_eq!(cursors(&mut t), place);
+
+    // A file that no server knows.
+    t.open_file("notes.txt");
+    t.press_key_of(Command::GotoDefinition);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("No language server for this file")
+    );
+}
+
+fn functions_are_found_by_their_names<D: Drive>() {
+    let mut t = with_server::<D>();
+    open_in_server(&mut t, "src/math.rs");
+    // Those of the file, as it is now: one was just typed.
+    t.type_text("fn new() {}\n");
+    t.press_key_of(Command::GotoSymbol);
+    t.wait_until("the file's functions", palette_open);
+    assert_eq!(found(&mut t), 3);
+    t.type_text("add");
+    assert_eq!(found(&mut t), 1);
+    t.press("enter");
+    assert_eq!(selection(&mut t), (5, 3, 6));
+
+    // Those of the project are looked for by the server.
+    t.press_key_of(Command::GotoProjectSymbol);
+    assert_eq!(found(&mut t), 0);
+    t.type_text("mai");
+    t.wait_until("the project's functions", |t| found(t) == 1);
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("src/main.rs"));
+    assert_eq!(selection(&mut t), (0, 3, 7));
+    t.press_key_of(Command::GoBack);
+    assert_eq!(t.active_file().as_deref(), Some("src/math.rs"));
+    assert_eq!(cursors(&mut t), [(5, 6)]);
+}
+
+fn a_name_is_found_and_changed_wherever_it_is_used<D: Drive>() {
+    let mut t = with_server::<D>();
+    open_in_server(&mut t, "src/main.rs");
+    let (main, math) = (t.disk("src/main.rs"), t.disk("src/math.rs"));
+    // In a file that is open, saved with it, and in one that is not.
+    put_cursor(&mut t, "(2)");
+    t.press_key_of(Command::RenameSymbol);
+    t.type_text("twice");
+    t.press("enter");
+    t.wait_until("the new name", |t| {
+        t.notice().as_deref() == Some("Renamed 3 places in 2 files")
+    });
+    assert!(!t.dirty());
+    assert_eq!(t.disk("src/main.rs"), main.replace("double", "twice"));
+    assert_eq!(t.disk("src/math.rs"), math.replace("double", "twice"));
+
+    // What the server refuses is said, and changes nothing.
+    t.press_key_of(Command::RenameSymbol);
+    t.type_text("2x");
+    t.press("enter");
+    t.wait_until("the server to refuse", |t| {
+        t.notice().as_deref() == Some("Cannot rename: 2x is not a name")
+    });
+    assert_eq!(t.disk("src/main.rs"), main.replace("double", "twice"));
+
+    // Everywhere it is used is listed, and gone to.
+    t.press_key_of(Command::FindReferences);
+    t.wait_until("the places it is used", palette_open);
+    assert_eq!(found(&mut t), 3);
+    t.type_text("math");
+    assert_eq!(found(&mut t), 1);
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("src/math.rs"));
+    assert_eq!(selection(&mut t), (0, 3, 8));
+
+    // With both open, each is changed in its tab, and one change there.
+    t.wait_until("the server to have the file", in_server);
+    t.press_key_of(Command::RenameSymbol);
+    t.type_text("double");
+    t.press("enter");
+    t.wait_until("the old name", |t| {
+        t.notice().as_deref() == Some("Renamed 3 places in 2 files")
+    });
+    assert_eq!(t.disk("src/main.rs"), main);
+    assert_eq!(t.disk("src/math.rs"), math);
+    t.open_file("src/main.rs");
+    t.press_key_of(Command::Undo);
+    assert_eq!(format!("{}\n", t.text()), main.replace("double", "twice"));
+}
+
+fn problems_are_gone_through_and_fixed<D: Drive>() {
+    let mut t = with_server::<D>();
+    run(&mut t, Command::ShowProblems);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("No problems (no language server is running)")
+    );
+    t.write("src/math.rs", "// wrong\n");
+    open_in_server(&mut t, "src/main.rs");
+    t.type_text("// é𝄞 maybe\n// wrong\n");
+    let problems = |t: &mut D| t.active(|editor| editor.diagnostics.len());
+    t.wait_until("the problems typed", |t| problems(t) == 2);
+
+    // One after the other, and around.
+    let (vague, wrong) = ((0, 10, 15), (1, 3, 8));
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(selection(&mut t), vague);
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(selection(&mut t), wrong);
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(selection(&mut t), vague);
+    t.press_key_of(Command::PrevProblem);
+    assert_eq!(selection(&mut t), wrong);
+
+    // The project's are listed, those of files that are not open too:
+    // errors first.
+    run(&mut t, Command::ShowProblems);
+    assert_eq!(found(&mut t), 3);
+    t.press("down");
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("src/math.rs"));
+    assert_eq!(selection(&mut t), (0, 3, 8));
+    t.press_key_of(Command::GoBack);
+    assert_eq!(t.active_file().as_deref(), Some("src/main.rs"));
+
+    // The server offers to fix one. The change is not saved.
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(selection(&mut t), vague);
+    t.press_key_of(Command::CodeActions);
+    t.wait_until("what can be done", palette_open);
+    assert_eq!(found(&mut t), 2);
+    t.press("enter");
+    assert_eq!(
+        t.active(|editor| editor.lines()[0].clone()),
+        "// é𝄞 certainly"
+    );
+    assert!(t.dirty());
+    t.wait_until("the problem to be gone", |t| problems(t) == 1);
+
+    // A command of the server's has the editor change the text.
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(selection(&mut t), wrong);
+    t.press_key_of(Command::CodeActions);
+    t.wait_until("what can be done", palette_open);
+    t.type_text("shout");
+    assert_eq!(found(&mut t), 1);
+    t.press("enter");
+    t.wait_until("the server's change", |t| {
+        t.active(|editor| editor.lines()[1] == "// WRONG")
+    });
+    t.wait_until("no problem to be left", |t| problems(t) == 0);
+    t.press_key_of(Command::NextProblem);
+    assert_eq!(t.notice().as_deref(), Some("No problems in this file"));
+}
+
+fn a_document_and_a_part_of_it_are_formatted<D: Drive>() {
+    let mut t = with_server::<D>();
+    t.write("src/main.rs", "// one  \n// é𝄞  \n// three  \n");
+    open_in_server(&mut t, "src/main.rs");
+    run(&mut t, Command::FormatSelection);
+    assert_eq!(t.notice().as_deref(), Some("Select the text to format"));
+    t.press("down");
+    t.press("shift-end");
+    run(&mut t, Command::FormatSelection);
+    assert_eq!(t.text(), "// one  \n// é𝄞\n// three  ");
+
+    t.press_key_of(Command::FormatDocument);
+    assert_eq!(t.text(), "// one\n// é𝄞\n// three");
+    t.press_key_of(Command::FormatDocument);
+    assert_eq!(t.notice().as_deref(), Some("Nothing to format"));
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "// one  \n// é𝄞\n// three  ");
+
+    // The server is given what was typed last, and refuses it.
+    t.type_text("fn (");
+    let text = t.text();
+    t.press_key_of(Command::FormatDocument);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("Not formatted: a function has no name")
+    );
+    assert_eq!(t.text(), text);
+}
+
+/// lighted on a small Rust project, with a language server for it: the
+/// scenarios' own (see `toy_server`), the same on every machine.
+fn with_server<D: Drive>() -> D {
+    let mut t = D::open(&[
+        ("Cargo.toml", ""),
+        ("notes.txt", "double\n"),
+        (
+            "src/main.rs",
+            "fn main() {\n    \
+             let four = /* é𝄞 */ double(2);\n    \
+             let six = add(double(1), four);\n\
+             }\n",
+        ),
+        (
+            "src/math.rs",
+            "fn double(n: i32) -> i32 {\n    \
+             n * 2\n\
+             }\n\
+             \n\
+             fn add(a: i32, b: i32) -> i32 {\n    \
+             a + b\n\
+             }\n",
+        ),
+    ]);
+    t.with(|app| app.start_server = Some(toy_server::start));
+    t
+}
+
+/// Open a file, with the keyboard, and wait for the server to have it.
+fn open_in_server<D: Drive>(t: &mut D, path: &str) {
+    t.open_file(path);
+    t.focus_document();
+    t.wait_until("the server to have the file", in_server);
+}
+
+/// Whether the document that has the keyboard is open in a server.
+fn in_server<D: Drive>(t: &mut D) -> bool {
+    t.with(|app| app.lsp_uri.is_some())
+}
+
+/// Put the cursor before the first `text` of the document.
+fn put_cursor<D: Drive>(t: &mut D, text: &str) {
+    let text = text.to_string();
+    t.with(move |app| {
+        let state = app.window_state.as_ref().expect("the window state");
+        let lines = app.editors[state.active_doc()].lines().iter().enumerate();
+        let (line, index) = lines
+            .filter_map(|(line, shown)| Some((line, shown.find(&text)?)))
+            .next()
+            .unwrap_or_else(|| panic!("no {text} in the document"));
+        app.select_in_active(line, index, index);
+    });
+    t.settle();
+}
+
+/// Wait for the list of completions, with nothing newer on its way.
+fn wait_for_completions<D: Drive>(t: &mut D) {
+    t.wait_until("the completions", |t| {
+        t.with(|app| app.completion_pending.is_none()) && completion(t).is_some()
+    });
+}
+
+/// The completion selected, if they are listed.
+fn completion<D: Drive>(t: &mut D) -> Option<String> {
+    t.state(|state| Some(state.selected_completion()?.label.clone()))
+}
+
+/// What the popup says (of a name, or the call being typed), if it shows.
+fn popup<D: Drive>(t: &mut D) -> String {
+    t.state(|state| {
+        let lines = state.hover.iter().flat_map(|hover| &hover.buffer.lines);
+        let lines: Vec<&str> = lines.map(|line| line.text()).collect();
+        lines.join("\n")
+    })
+}
+
+/// What of it is bold.
+fn bold<D: Drive>(t: &mut D) -> String {
+    t.state(|state| {
+        let lines = state.hover.iter().flat_map(|hover| &hover.buffer.lines);
+        lines
+            .flat_map(|line| {
+                let is_bold = |at| line.attrs_list().get_span(at).weight == glyphon::Weight::BOLD;
+                let bold = line
+                    .text()
+                    .char_indices()
+                    .filter(move |(at, _)| is_bold(*at));
+                bold.map(|(_, c)| c)
+            })
+            .collect()
+    })
+}
+
+fn palette_open<D: Drive>(t: &mut D) -> bool {
+    t.state(|state| state.palette.is_some())
 }
 
 /// Make the project's folder a git repository with everything in it
