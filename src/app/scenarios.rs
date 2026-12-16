@@ -54,6 +54,9 @@ scenarios! {
     cut_copy_and_paste_within_and_between_documents,
     a_document_in_two_panes_is_one_document,
     tabs_move_between_panes,
+    find_steps_through_the_matches,
+    replace_one_match_after_the_other_and_all_at_once,
+    the_find_bar_stays_open_beside_the_documents,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -344,6 +347,162 @@ fn tabs_move_between_panes<D: Drive>() {
     t.press_key_of(Command::MoveTabLeft);
     assert_eq!(panes(&mut t), [["a.txt", "b.txt"]]);
     assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+}
+
+fn find_steps_through_the_matches<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "a cat\nThe Cat\né concat cat\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press_key_of(Command::Find);
+    t.type_text("cat");
+    assert_eq!(t.text(), "a cat\nThe Cat\né concat cat", "typed into it");
+    assert_eq!(matches(&mut t), 4);
+    assert_eq!(selection(&mut t), (0, 2, 5), "found while it is typed");
+
+    // Enter and Find Next go on, with Shift and Find Previous back, and
+    // around both ends. (Columns are bytes: é is two.)
+    t.press("enter");
+    assert_eq!(selection(&mut t), (1, 4, 7));
+    t.press_key_of(Command::FindNext);
+    assert_eq!(selection(&mut t), (2, 6, 9));
+    t.press("enter");
+    assert_eq!(selection(&mut t), (2, 10, 13));
+    t.press_key_of(Command::FindNext);
+    assert_eq!(selection(&mut t), (0, 2, 5));
+    t.press_key_of(Command::FindPrev);
+    assert_eq!(selection(&mut t), (2, 10, 13));
+    t.press("shift-enter");
+    assert_eq!(selection(&mut t), (2, 6, 9));
+
+    // With a capital in it, only what is written the same is found.
+    for _ in 0..3 {
+        t.press("backspace");
+    }
+    assert_eq!(matches(&mut t), 0);
+    t.type_text("Cat");
+    assert_eq!(matches(&mut t), 1);
+    assert_eq!(selection(&mut t), (1, 4, 7));
+
+    // Escape closes the bar, and what was found is selected still.
+    t.press("escape");
+    assert!(t.state(|state| state.find.is_none()));
+    assert!(!t.dirty(), "finding changed the document");
+    t.type_text("dog");
+    assert_eq!(t.text(), "a cat\nThe dog\né concat cat");
+}
+
+fn replace_one_match_after_the_other_and_all_at_once<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "cat cat\ncat é cat\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press_key_of(Command::Replace);
+    t.type_text("cat");
+    t.press("tab");
+    t.type_text("cats"); // (has what is looked for in it)
+
+    // Enter replaces the match selected and goes on to the next; Find
+    // Next leaves one as it is.
+    assert_eq!(selection(&mut t), (0, 0, 3));
+    t.press("enter");
+    assert_eq!(t.text(), "cats cat\ncat é cat");
+    assert_eq!(selection(&mut t), (0, 5, 8));
+    t.press_key_of(Command::FindNext);
+    t.press("enter");
+    assert_eq!(t.text(), "cats cat\ncats é cat");
+    assert_eq!(selection(&mut t), (1, 8, 11));
+    t.press_key_of(Command::Undo);
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "cat cat\ncat é cat");
+
+    // All at once are one change.
+    t.press_key_of(Command::ReplaceAll);
+    assert_eq!(t.text(), "cats cats\ncats é cats");
+    assert_eq!(shown(&mut t), [["cats cats", "cats é cats"]]);
+    assert_eq!(t.notice().as_deref(), Some("Replaced 4 occurrences"));
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "cat cat\ncat é cat");
+    t.press_key_of(Command::Redo);
+
+    // With nothing in the replace field, what is found is deleted.
+    for _ in 0.."cats".len() {
+        t.press("backspace");
+    }
+    t.press_key_of(Command::ReplaceAll);
+    assert_eq!(t.text(), "s s\ns é s");
+    assert_eq!(matches(&mut t), 0);
+    t.press("primary-s");
+    assert_eq!(t.disk("notes.txt"), "s s\ns é s\n");
+}
+
+fn the_find_bar_stays_open_beside_the_documents<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "cat\ndog\n"), ("b.txt", "a cat, a cat\n")]);
+    t.open_file("b.txt");
+    t.open_file("a.txt");
+    t.focus_document();
+    // What is selected is looked for.
+    t.press("shift-end");
+    t.press_key_of(Command::Copy);
+    t.press_key_of(Command::Replace);
+    assert_eq!(query(&mut t), "cat");
+    assert_eq!(matches(&mut t), 1);
+
+    // A click gives the keyboard to the document (here to its end), and
+    // the matches follow what is typed there. Replace All is the bar's.
+    let (x, y) = t.state(|state| {
+        let (x, w) = state.pane_rect(0);
+        (x + w / 2.0, state.doc_bottom() - 40.0)
+    });
+    t.click(x, y);
+    t.type_text(" cat");
+    assert_eq!(t.text(), "cat\ndog cat");
+    assert_eq!(query(&mut t), "cat");
+    assert_eq!(matches(&mut t), 2);
+    t.press_key_of(Command::ReplaceAll);
+    assert_eq!(t.text(), "cat\ndog cat");
+
+    // In another document they are that one's.
+    t.open_file("b.txt");
+    assert_eq!(matches(&mut t), 2);
+    t.press_key_of(Command::FindNext);
+    assert_eq!(selection(&mut t), (0, 2, 5));
+
+    // Back in the bar, Paste is into its field.
+    t.press_key_of(Command::Replace);
+    t.press("tab");
+    t.press_key_of(Command::Paste);
+    t.type_text("fish");
+    t.press_key_of(Command::ReplaceAll);
+    assert_eq!(t.text(), "a catfish, a catfish");
+    t.open_file("a.txt");
+    assert_eq!(t.text(), "cat\ndog cat", "replaced in the other document");
+}
+
+/// The line, start and end (in bytes) of what is selected, in one line.
+fn selection<D: Drive>(t: &mut D) -> (usize, usize, usize) {
+    t.active(|editor| {
+        let (from, to) = (
+            editor.anchor.min(editor.cursor),
+            editor.anchor.max(editor.cursor),
+        );
+        assert_eq!(from.line, to.line, "more than a line is selected");
+        (from.line, from.index, to.index)
+    })
+}
+
+/// What the find bar looks for.
+fn query<D: Drive>(t: &mut D) -> String {
+    t.state(|state| state.find.as_ref().expect("the find bar").query.clone())
+}
+
+/// How many matches the find bar has, each of which is marked in the
+/// document (all of which is in view).
+fn matches<D: Drive>(t: &mut D) -> usize {
+    let (matches, marked) = t.state(|state| {
+        let find = state.find.as_ref().expect("the find bar");
+        (find.matches.len(), state.find_rects().len())
+    });
+    assert_eq!(marked, matches, "the matches marked are not those found");
+    matches
 }
 
 /// Close the tab lighted starts with, the first, once others are open.
