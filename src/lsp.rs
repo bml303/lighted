@@ -19,7 +19,7 @@
 //!   but our messages are tiny, so this never matters in practice).
 //! - `Drop` kills the server, so closing lighted never leaves a zombie.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -45,9 +45,11 @@ pub struct Diagnostic {
     pub raw: Value,
 }
 
-/// A spawned language server, speaking JSON-RPC over its stdio pipes.
+/// A running language server, speaking JSON-RPC over its stdio pipes.
 pub struct LspClient {
-    child: Child,
+    /// Its process. (`None`: the server of a scenario, a thread. See
+    /// `connect`.)
+    child: Option<Child>,
     /// What goes to the server, for the thread that writes it (see
     /// `crate::writer`): a server that does not read must not hold up
     /// the window.
@@ -113,14 +115,31 @@ impl LspClient {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let writer = crate::writer::start(child.stdin.take()?);
+        let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
+        Self::connect(stdout, stdin, Some(child), root_uri, wake)
+    }
+
+    /// Perform the initialize handshake with the server that writes to
+    /// `output` and reads from `input`: those of the process `child`, or
+    /// any others (see `app::toy_server`). `None` if it does not answer.
+    pub(crate) fn connect<F>(
+        output: impl Read + Send + 'static,
+        input: impl Write + Send + 'static,
+        child: Option<Child>,
+        root_uri: &str,
+        wake: F,
+    ) -> Option<LspClient>
+    where
+        F: Fn() + Send + 'static,
+    {
+        let writer = crate::writer::start(input);
 
         // Reader thread: framing loop -> channel -> wake the UI.
         let (tx, rx) = mpsc::channel();
         let tx_thread = tx.clone();
         std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
+            let mut reader = BufReader::new(output);
             loop {
                 let msg = match read_message(&mut reader) {
                     Incoming::Message(msg) => msg,
@@ -588,7 +607,11 @@ impl LspClient {
                         Some(at) if now >= at + Duration::from_millis(200) => {
                             return Err("the server exited".into());
                         }
-                        None if matches!(self.child.try_wait(), Ok(Some(_))) => {
+                        None if self
+                            .child
+                            .as_mut()
+                            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_)))) =>
+                        {
                             exited_at = Some(now);
                         }
                         _ => {}
@@ -1147,14 +1170,17 @@ impl Drop for LspClient {
     fn drop(&mut self) {
         // Best-effort polite shutdown, then make sure the process is gone.
         let _ = self.notify("exit", json!({}));
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // (A server without a process ends with its input.)
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
 /// What reading the server's output gave.
 #[derive(Debug, PartialEq)]
-enum Incoming {
+pub(crate) enum Incoming {
     Message(Value),
     /// Something that is no message: passed over.
     Unreadable,
@@ -1173,7 +1199,7 @@ const MAX_MESSAGE: usize = 256 << 20;
 /// server cut in the middle of a character pair (which JavaScript's
 /// strings allow, and JSON's reader refuses) was the last one read, and
 /// the server, its output no longer taken, stopped reading in turn.
-fn read_message(reader: &mut BufReader<impl Read>) -> Incoming {
+pub(crate) fn read_message(reader: &mut BufReader<impl Read>) -> Incoming {
     // Headers: read lines until the empty separator line.
     let mut length = None;
     loop {

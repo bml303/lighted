@@ -53,6 +53,8 @@ impl Drive for TestApp {
             false,
         );
         app.dialog_answers = Some(Default::default());
+        // (The servers the machine has would have their own say.)
+        app.start_server = None;
         // What `resumed` does, with a window state without a window.
         let migrated = settings::migrate_json_settings();
         let title = format!("lighted — {}", app.editors[0].title());

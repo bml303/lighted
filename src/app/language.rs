@@ -11,6 +11,12 @@ use crate::lsp;
 /// tries again at once).
 const LSP_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How a server is started: from its program and arguments, for the
+/// workspace at a URI; what it is given last is called after each of the
+/// server's messages (see `LspClient::spawn`).
+pub(crate) type StartServer =
+    fn(&str, &[&str], &str, Box<dyn Fn() + Send>) -> Option<lsp::LspClient>;
+
 /// The workspace a language server should analyze for `file`: the nearest
 /// ancestor directory containing one of `markers` (`Cargo.toml`,
 /// `package.json`, …), or failing that the file's own directory. `file`
@@ -274,22 +280,26 @@ impl Application {
             let Some(proxy) = self.lsp_wakeup.clone() else {
                 return; // window not up yet; try again on the next sync
             };
+            let Some(start_server) = self.start_server else {
+                return; // a scenario without one
+            };
             // Started on a thread: the server is given up to ten
             // seconds to answer `initialize`, and a slow one (a JVM, a
             // cold disk, a server installed on first use) held the window
             // for as long, at a click on a tab. The document is opened in
             // it once it is there (`drain_lsp_started`).
-            let (tx, wake) = (self.lsp_started_tx.clone(), proxy.clone());
+            let (tx, started_wake) = (self.lsp_started_tx.clone(), proxy.clone());
             let (program, args, language_id) = (server.program, server.args, server.language_id);
             let root_uri = lsp::path_to_uri(&root);
             let starting = key.clone();
             let spawned = std::thread::Builder::new()
                 .name("lsp-start".into())
                 .spawn(move || {
-                    let client = lsp::LspClient::spawn(program, args, &root_uri, move || {
+                    let wake = Box::new(move || {
                         // Ignore send errors: the loop may be shutting down.
                         let _ = proxy.send_event(());
                     });
+                    let client = start_server(program, args, &root_uri, wake);
                     let started = Started {
                         key: starting,
                         program,
@@ -298,7 +308,7 @@ impl Application {
                         client,
                     };
                     let _ = tx.send(started);
-                    let _ = wake.send_event(());
+                    let _ = started_wake.send_event(());
                 });
             match spawned {
                 Ok(_) => {
