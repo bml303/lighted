@@ -71,6 +71,10 @@ scenarios! {
     terminals_are_tabs_of_the_panel,
     blocks_are_folded_and_open_where_they_are_needed,
     the_window_is_zoomed_and_clicks_still_hit,
+    changes_are_gone_through_and_taken_back,
+    the_changes_of_a_file_are_shown_in_a_tab,
+    changes_are_staged_and_committed,
+    a_branch_is_made_and_left_again,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -1050,6 +1054,262 @@ fn the_window_is_zoomed_and_clicks_still_hit<D: Drive>() {
     t.press_key_of(Command::ZoomReset);
     assert_eq!(t.state(|state| state.width()), width);
     assert!(!t.dirty());
+}
+
+fn changes_are_gone_through_and_taken_back<D: Drive>() {
+    let text = "one\ntwo\nthree\nfour\n";
+    let mut t = D::open(&[("notes.txt", text)]);
+    make_repository(&mut t);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press_key_of(Command::NextChange);
+    let notice = t.notice().expect("a notice");
+    assert!(notice.starts_with("No changes since"), "{notice}");
+
+    // A line changed and one added are marked once they are saved.
+    t.type_text("1");
+    t.press_key_of(Command::DocumentEnd);
+    t.type_text("\nfive");
+    t.press("primary-s");
+    t.wait_until("the changes to be marked", |t| marked(t) == [0, 4]);
+    t.press_key_of(Command::DocumentStart);
+    t.press_key_of(Command::NextChange);
+    assert_eq!(cursors(&mut t)[0].0, 4);
+    t.press_key_of(Command::NextChange);
+    assert_eq!(cursors(&mut t)[0].0, 0, "around the end");
+    t.press_key_of(Command::PrevChange);
+    assert_eq!(cursors(&mut t)[0].0, 4);
+
+    // Who wrote a line, if it is committed.
+    run(&mut t, Command::BlameLine);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("This line is not committed yet")
+    );
+    t.press_key_of(Command::DocumentStart);
+    t.press("down");
+    run(&mut t, Command::BlameLine);
+    let notice = t.notice().expect("a notice");
+    assert!(
+        notice.contains("Some One") && notice.ends_with(": first"),
+        "{notice}"
+    );
+
+    // Only the change the cursor is in is taken back, as an edit.
+    run(&mut t, Command::RevertChange);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("No change here since the last commit")
+    );
+    t.press("up");
+    run(&mut t, Command::RevertChange);
+    assert_eq!(t.text(), "one\ntwo\nthree\nfour\nfive");
+    assert!(t.dirty());
+    run(&mut t, Command::RevertChange);
+    let notice = t.notice().expect("a notice");
+    assert!(notice.starts_with("Save the file first"), "{notice}");
+    t.press("primary-s");
+    t.wait_until("one change to be left", |t| marked(t) == [4]);
+    t.press_key_of(Command::NextChange);
+    run(&mut t, Command::RevertChange);
+    t.press("primary-s");
+    assert_eq!(t.disk("notes.txt"), text);
+    t.wait_until("no change to be left", |t| marked(t).is_empty());
+}
+
+fn the_changes_of_a_file_are_shown_in_a_tab<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\ntwo\nthree\n")]);
+    make_repository(&mut t);
+    t.open_file("notes.txt");
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    t.press_key_of(Command::ShowDiff);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("notes.txt has no changes since the last commit")
+    );
+
+    t.press("down");
+    t.type_text("2");
+    t.press("primary-s");
+    t.press_key_of(Command::ShowDiff);
+    // What was there and what is now, to be read only.
+    assert_eq!(t.text(), "one\ntwo\n2two\nthree");
+    assert_eq!(cursors(&mut t), [(1, 0)]);
+    t.type_text("x");
+    assert_eq!(t.text(), "one\ntwo\n2two\nthree");
+
+    // Enter goes to the line in the file. Saved again, the tab follows,
+    // and is the one shown again.
+    t.press("down");
+    t.press("enter");
+    assert_eq!(t.active_file().as_deref(), Some("notes.txt"));
+    assert_eq!(cursors(&mut t), [(1, 0)]);
+    t.type_text("2");
+    t.press("primary-s");
+    t.press_key_of(Command::ShowDiff);
+    assert_eq!(t.text(), "one\ntwo\n22two\nthree");
+    assert_eq!(panes(&mut t)[0].len(), 2);
+}
+
+fn changes_are_staged_and_committed<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    make_repository(&mut t);
+    t.write("a.txt", "changed\n");
+    t.write("c.txt", "new\n");
+    // The list of changes takes the file tree's place, and gives it back.
+    t.press_key_of(Command::ShowChanges);
+    let changes = ["⎇ main", "✓ Commit…", "Changes (2)", "a.txt", "c.txt"];
+    t.wait_until("the changes to be listed", |t| tree(t) == changes);
+    t.press_key_of(Command::ShowChanges);
+    t.wait_until("the file tree", |t| tree(t) == ["a.txt", "b.txt", "c.txt"]);
+    t.press_key_of(Command::ShowChanges);
+    t.wait_until("the changes to be listed", |t| tree(t) == changes);
+
+    // Space stages the file selected, and takes it back.
+    for _ in 0..3 {
+        t.press("down");
+    }
+    assert_eq!(selected(&mut t), "a.txt");
+    let one_staged = [
+        "⎇ main",
+        "✓ Commit…",
+        "Staged (1)",
+        "a.txt",
+        "Changes (1)",
+        "c.txt",
+    ];
+    t.press("space");
+    t.wait_until("a.txt to be staged", |t| tree(t) == one_staged);
+    assert_eq!(git(&t, &["status", "--porcelain"]), "M  a.txt\n?? c.txt\n");
+    t.press("space");
+    t.wait_until("a.txt to be taken back", |t| tree(t) == changes);
+    t.press("space");
+    t.wait_until("a.txt to be staged", |t| tree(t) == one_staged);
+
+    // What is staged is committed, and nothing else.
+    t.press("home");
+    t.press("down");
+    t.press("enter");
+    t.type_text("second");
+    t.press("enter");
+    t.wait_until("the commit", |t| {
+        t.notice().as_deref() == Some("Committed: second")
+    });
+    assert_eq!(git(&t, &["log", "--format=%s"]), "second\nfirst\n");
+    assert_eq!(git(&t, &["status", "--porcelain"]), "?? c.txt\n");
+    t.wait_until("the list to follow", |t| {
+        tree(t) == ["⎇ main", "✓ Commit…", "Changes (1)", "c.txt"]
+    });
+
+    // The file being edited is staged and taken back by one command. It
+    // is committed as it was saved, which is said.
+    t.open_file("c.txt");
+    t.focus_document();
+    run(&mut t, Command::StageFile);
+    assert_eq!(t.notice().as_deref(), Some("Staged c.txt"));
+    assert_eq!(git(&t, &["status", "--porcelain"]), "A  c.txt\n");
+    run(&mut t, Command::StageFile);
+    assert_eq!(t.notice().as_deref(), Some("Unstaged c.txt"));
+    run(&mut t, Command::StageAll);
+    assert_eq!(git(&t, &["status", "--porcelain"]), "A  c.txt\n");
+    t.type_text("not saved ");
+    run(&mut t, Command::Commit);
+    t.type_text("third");
+    t.press("enter");
+    t.wait_until("the commit", |t| {
+        t.notice().as_deref()
+            == Some("Committed: third (1 unsaved file was committed as saved last)")
+    });
+    assert_eq!(git(&t, &["show", "HEAD:c.txt"]), "new\n");
+    assert!(t.dirty());
+    t.wait_until("the list to be empty", |t| {
+        tree(t) == ["⎇ main", "No changes"]
+    });
+    run(&mut t, Command::Commit);
+    assert_eq!(t.notice().as_deref(), Some("Nothing to commit"));
+}
+
+fn a_branch_is_made_and_left_again<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\n")]);
+    make_repository(&mut t);
+    t.open_file("notes.txt");
+    t.focus_document();
+    // A name that no branch has makes one.
+    run(&mut t, Command::SwitchBranch);
+    t.type_text("other");
+    t.press("enter");
+    t.wait_until("the new branch", |t| {
+        t.notice().as_deref() == Some("Created and switched to other")
+    });
+    t.wait_until("its name to be shown", |t| branch(t) == "other");
+
+    // With nothing staged, every change is committed.
+    t.type_text("zero ");
+    t.press("primary-s");
+    run(&mut t, Command::Commit);
+    t.type_text("on the other");
+    t.press("enter");
+    t.wait_until("the commit", |t| {
+        t.notice().as_deref() == Some("Committed: on the other")
+    });
+
+    // Back on the first, the document is that branch's again.
+    run(&mut t, Command::SwitchBranch);
+    t.type_text("main");
+    t.press("enter");
+    t.wait_until("the first branch", |t| branch(t) == "main");
+    assert_eq!(git(&t, &["branch", "--show-current"]), "main\n");
+    t.wait_until("the file to be read again", |t| t.text() == "one");
+    assert!(!t.dirty());
+    assert_eq!(git(&t, &["log", "--format=%s"]), "first\n");
+}
+
+/// Make the project's folder a git repository with everything in it
+/// committed. What the user set up for git (who they are, signing, hooks,
+/// other line ends) is not for it.
+fn make_repository<D: Drive>(t: &mut D) {
+    git(t, &["init", "-q", "-b", "main", "--template="]);
+    for (name, value) in [
+        ("user.name", "Some One"),
+        ("user.email", "someone@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", ".git/no-hooks"),
+        ("core.excludesFile", ".git/no-excludes"),
+        ("core.autocrlf", "false"),
+        ("core.fsmonitor", "false"),
+    ] {
+        git(t, &["config", name, value]);
+    }
+    git(t, &["add", "--all"]);
+    git(t, &["commit", "-q", "-m", "first"]);
+    // (The app was started before it was one.)
+    t.with(|app| app.refresh_git());
+    t.wait_until("the branch to be shown", |t| branch(t) == "main");
+}
+
+/// What `git` prints, run in the project's folder as another program
+/// would.
+fn git<D: Drive>(t: &D, args: &[&str]) -> String {
+    let out = crate::platform::command("git")
+        .arg("-C")
+        .arg(t.folder())
+        .args(args)
+        .output()
+        .expect("run git");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "git {args:?}: {said}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The branch the status bar shows.
+fn branch<D: Drive>(t: &mut D) -> String {
+    t.state(|state| state.branch.clone())
+}
+
+/// The lines marked as changed in the document that has the keyboard.
+fn marked<D: Drive>(t: &mut D) -> Vec<usize> {
+    t.state(|state| state.views[state.active].gutter_lines.clone())
 }
 
 /// Have terminals start the system's plain shell, not the user's own
