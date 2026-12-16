@@ -39,17 +39,18 @@ pub(crate) fn snippets_path() -> Option<PathBuf> {
 pub(crate) type Snippets = HashMap<String, HashMap<String, String>>;
 
 /// Read a snippets file. What cannot be understood is left out and
-/// described in the list returned with the rest.
-pub(crate) fn parse(json: &str) -> (Snippets, Vec<String>) {
+/// described in the list returned with the rest. Text that is no JSON
+/// object is an error. (An empty file is one without snippets.)
+fn parse(json: &str) -> Result<(Snippets, Vec<String>), String> {
     let mut snippets = Snippets::new();
     let mut problems = Vec::new();
     if json.trim().is_empty() {
-        return (snippets, problems);
+        return Ok((snippets, problems));
     }
     let languages = match serde_json::from_str::<Value>(json) {
         Ok(Value::Object(languages)) => languages,
-        Ok(_) => return (snippets, vec!["the file must be a JSON object".to_string()]),
-        Err(err) => return (snippets, vec![format!("not valid JSON ({err})")]),
+        Ok(_) => return Err("the file must be a JSON object".to_string()),
+        Err(err) => return Err(format!("not valid JSON ({err})")),
     };
     for (name, entries) in languages {
         let Value::Object(entries) = entries else {
@@ -74,18 +75,28 @@ pub(crate) fn parse(json: &str) -> (Snippets, Vec<String>) {
             }
         }
     }
-    (snippets, problems)
+    Ok((snippets, problems))
 }
 
 impl Application {
     /// (Re)load the snippets file. Problems are reported in the status
-    /// bar; with `confirm`, so is success.
+    /// bar; with `confirm`, so is success. A file that cannot be read at
+    /// all changes nothing. (Saved with a bracket missing, in the middle of
+    /// editing it, it left no snippets.)
     pub(crate) fn reload_snippets(&mut self, confirm: bool) {
-        let json = snippets_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .unwrap_or_default();
-        let (snippets, problems) = parse(&json);
-        self.snippets = snippets;
+        let json = match snippets_path().map(std::fs::read_to_string) {
+            Some(Ok(json)) => Ok(json),
+            // No snippets file is the normal case.
+            Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+            _ => Ok(String::new()),
+        };
+        let problems = match json.and_then(|json| parse(&json)) {
+            Ok((snippets, problems)) => {
+                self.snippets = snippets;
+                problems
+            }
+            Err(why) => vec![why, "nothing changed".to_string()],
+        };
         if !problems.is_empty() {
             let problem = format!("Snippets: {}", problems.join("; "));
             eprintln!("lighted: {problem}");
@@ -189,15 +200,17 @@ mod tests {
             r##"{ "rust": { "pfn": "pub fn $1() {}", "t": ["#[test]", "fn ${1:name}() {", "\t$0", "}"] },
                  "*": { "todo": "TODO: $0", "bad": 5, "lines": ["a", 1] },
                  "python": "nope" }"##,
-        );
+        )
+        .expect("a JSON object");
         assert_eq!(snippets["rust"]["pfn"], "pub fn $1() {}");
         assert_eq!(snippets["rust"]["t"], "#[test]\nfn ${1:name}() {\n\t$0\n}");
         assert_eq!(snippets["*"].len(), 1);
         assert_eq!(problems.len(), 3, "{problems:?}");
-        assert_eq!(parse(""), (Snippets::new(), Vec::new()));
-        assert_eq!(parse("[]").1.len(), 1);
+        assert_eq!(parse(""), Ok((Snippets::new(), Vec::new())));
+        assert!(parse("[]").is_err());
+        assert!(parse("{").is_err());
         // The file a new one starts with is a good one.
-        let (snippets, problems) = parse(SNIPPETS_TEMPLATE);
+        let (snippets, problems) = parse(SNIPPETS_TEMPLATE).expect("a JSON object");
         assert!(problems.is_empty());
         assert_eq!(snippets["*"]["todo"], "TODO(${1:name}): $0");
     }

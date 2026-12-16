@@ -1717,11 +1717,21 @@ fn keys_are_bound_in_the_keymap_file<D: Drive>() {
     assert!(!palette_open(&mut t));
     assert!(wraps(&mut t));
 
+    // 0.13.0: saved with a bracket missing, in the middle of editing it,
+    // it took every key of the user's away.
+    t.press("end");
+    t.press("backspace");
+    t.press("primary-s");
+    let notice = t.notice().expect("what is wrong");
+    assert!(notice.contains("not valid JSON"), "{notice}");
+    assert!(notice.ends_with("nothing changed"), "{notice}");
+    t.press("f7");
+    assert!(!wraps(&mut t));
+    t.press("f7");
+
     // Emptied, all is as it was.
-    // (Deleted first: a bracket typed over a selection goes around it.)
     t.press_key_of(Command::SelectAll);
     t.press("backspace");
-    t.type_text("{}");
     t.press("primary-s");
     assert_eq!(t.notice().as_deref(), Some("Keymap applied"));
     t.press("f7");
@@ -1745,6 +1755,13 @@ fn a_word_expands_into_a_snippet<D: Drive>() {
         t.notice().as_deref(),
         Some("Snippets: \"bad\" must be text or a list of lines")
     );
+
+    // 0.13.0: saved with a bracket missing, it left no snippets at all.
+    t.press("end");
+    t.press("backspace");
+    t.press("primary-s");
+    let notice = t.notice().expect("what is wrong");
+    assert!(notice.ends_with("nothing changed"), "{notice}");
 
     // Tab expands the word, and goes from one place to fill in to the
     // next; Shift+Tab goes back.

@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## Not released yet
+
+- **A keymap or snippets file that is not JSON changes nothing**: saved with a bracket missing, it took all of your own keys, or snippets, away until the next good save. An empty keymap file is one without keys of your own, not a mistake.
+- **Renaming a folder in the file tree no longer opens an empty tab** beside the documents that are open.
+
 ## 0.13.0
 
 No new features: the first release of the stabilizing milestone. The whole of the code was read through for what loses work, what makes the window wait for something outside it, and what crashes; this is what was found and fixed (#102), each fix with a test where one can be written.

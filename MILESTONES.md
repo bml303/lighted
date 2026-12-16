@@ -207,7 +207,7 @@ Most of the porting for the Mac was also the porting for Windows: what asks the 
 
    *Not chosen:* a setup program (Inno Setup, NSIS), which does in its own scripts what an MSI leaves to Windows, and suits managed machines less; MSIX, which must be signed even outside the Store, and whose sandbox gets in the way of an editor that starts shells, language servers and git.
 
-   **Signing** is a step of its own, as the Developer ID was for the Mac: without a code-signing certificate SmartScreen warns when the download is opened ("Windows protected your PC", then "More info → Run anyway"). A certificate costs a yearly fee; Microsoft's Trusted Signing is the cheapest way, if it is open to the publisher (it was not open everywhere, nor to every kind of publisher). The first releases can go out unsigned.
+   **Signing**: the Windows releases stay unsigned. SmartScreen warns when the download is opened ("Windows protected your PC", then "More info → Run anyway"), which the README says.
 
 ## Language packs
 
@@ -267,7 +267,7 @@ Written down in the README (a short *Compatibility* section) before 1.0, and kep
 
 ### Platforms
 
-- **Windows**: winget. The installer stays unsigned: the SignPath Foundation and Certum both declined to give lighted a certificate (December 2026). (Monitors of different scales: done in 0.12.6.)
+- **Windows**: winget. The installer stays unsigned.
 - **Linux**: only the tarball so far. A Flatpak or an AppImage would install lighted as other apps are; not for 1.0, soon after.
 - **The oldest systems supported**, written down in 0.12.1: Ubuntu 22.04 (glibc 2.35: the aarch64 release ran there, window included, with 22.04's own libraries), macOS 11 (the program's minimum is 11.0, and nothing in it is newer) and Windows 10 1809, not 1803 as said before: the terminal needs the pseudo-console (ConPTY), which came with 1809.
 

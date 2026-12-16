@@ -846,12 +846,18 @@ impl Keymap {
     /// in the returned list so the user can be told. User bindings take
     /// precedence over the defaults, both for key presses and for the
     /// shortcut shown next to a command in menus.
-    pub(crate) fn apply_user_bindings(&mut self, json: &str) -> Vec<String> {
+    ///
+    /// Text that is no JSON object is an error, and binds nothing. (An
+    /// empty file is one without bindings.)
+    pub(crate) fn apply_user_bindings(&mut self, json: &str) -> Result<Vec<String>, String> {
         let mut problems = Vec::new();
+        if json.trim().is_empty() {
+            return Ok(problems);
+        }
         let entries = match serde_json::from_str::<serde_json::Value>(json) {
             Ok(serde_json::Value::Object(entries)) => entries,
-            Ok(_) => return vec!["the keymap must be a JSON object".to_string()],
-            Err(err) => return vec![format!("not valid JSON ({err})")],
+            Ok(_) => return Err("the keymap must be a JSON object".to_string()),
+            Err(err) => return Err(format!("not valid JSON ({err})")),
         };
         for (key, value) in entries {
             let Some(chord) = Chord::parse(&key) else {
@@ -878,7 +884,7 @@ impl Keymap {
                 self.bindings.insert(0, (chord, command));
             }
         }
-        problems
+        Ok(problems)
     }
 
     /// The command bound to `chord`, if any. A chord with Shift that is
@@ -1036,6 +1042,7 @@ mod tests {
                 "ctrl-q": null
             }"#,
         );
+        let problems = problems.expect("a JSON object");
         assert!(problems.is_empty(), "{problems:?}");
         let press = |text| keymap.lookup(&Chord::parse(text).unwrap());
         assert_eq!(press("ctrl-shift-d"), Some(Command::ToggleSidebar));
@@ -1056,6 +1063,7 @@ mod tests {
         let problems = keymap.apply_user_bindings(
             r#"{ "hyper-x": "save", "ctrl-j": "frobnicate", "ctrl-k": 7, "ctrl-l": "save" }"#,
         );
+        let problems = problems.expect("a JSON object");
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert_eq!(keymap.bindings.len(), before + 1); // only ctrl-l was added
         assert_eq!(
@@ -1063,9 +1071,10 @@ mod tests {
             Some(Command::Save)
         );
 
-        assert_eq!(keymap.apply_user_bindings("[1, 2]").len(), 1);
-        assert_eq!(keymap.apply_user_bindings("{ nope").len(), 1);
-        assert_eq!(keymap.bindings.len(), before + 1); // untouched by both
+        assert!(keymap.apply_user_bindings("[1, 2]").is_err());
+        assert!(keymap.apply_user_bindings("{ nope").is_err());
+        assert_eq!(keymap.apply_user_bindings("\n"), Ok(Vec::new()));
+        assert_eq!(keymap.bindings.len(), before + 1); // untouched by all
     }
 
     #[test]
