@@ -168,7 +168,9 @@ impl Application {
             FileOp::NewFolder => create(&path, true).map(|()| (path, true)),
             FileOp::Rename(from) => rename(&from, &path).map(|()| {
                 self.follow_rename(&from, &path);
-                (path, from.is_dir())
+                // (Asked of the new name: nothing has the old one now.)
+                let is_dir = path.is_dir();
+                (path, is_dir)
             }),
         });
         match outcome {
@@ -190,7 +192,7 @@ impl Application {
 
     /// Enter on the question: move `path` to the trash.
     pub(crate) fn delete_chosen(&mut self, path: PathBuf) {
-        if let Err(err) = trash::delete(&path) {
+        if let Err(err) = move_to_trash(&path) {
             self.notify(format!(
                 "Could not delete {}: {err}",
                 self.shown_path(&path)
@@ -261,6 +263,20 @@ impl Application {
         }
         state.window.request_redraw();
     }
+}
+
+/// Move `path` to the system's trash; in a test's sandbox (see
+/// `platform::sandbox`) to a folder of the sandbox's, `trash`.
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    #[cfg(any(test, feature = "self-test"))]
+    if let Some(dir) = crate::platform::sandbox::dir() {
+        let trash = dir.join("trash");
+        let name = path.file_name().unwrap_or_default();
+        return std::fs::create_dir_all(&trash)
+            .and_then(|()| std::fs::rename(path, trash.join(name)))
+            .map_err(|err| err.to_string());
+    }
+    trash::delete(path).map_err(|err| err.to_string())
 }
 
 /// Create the file (empty) or directory `path`, with the directories on
