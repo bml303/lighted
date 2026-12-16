@@ -224,6 +224,14 @@ impl Pane {
     /// folder and read as lighted reads files), laid out as far as is
     /// shown.
     fn open(name: &str, text: &str, font_system: FontSystem) -> Pane {
+        Pane::open_timed(name, text, font_system).0
+    }
+
+    /// `open`, and how long it took, from the file on the disk to the
+    /// layout. The file is read once before the clock starts: a virus
+    /// scanner looks at a new file when it is first read, which on Windows
+    /// took longer than all the rest, but not every time.
+    fn open_timed(name: &str, text: &str, font_system: FontSystem) -> (Pane, Duration) {
         let theme = Theme::default();
         let dir = std::env::temp_dir().join(format!(
             "lighted-stress-{}-{:?}",
@@ -233,6 +241,8 @@ impl Pane {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap();
+        std::fs::read(&path).unwrap();
+        let start = Instant::now();
         let editor = Editor::load(Some(&path));
         std::fs::remove_dir_all(&dir).ok();
         assert!(
@@ -261,7 +271,8 @@ impl Pane {
             &pane.folds,
         );
         pane.buffer.shape_until_scroll(&mut pane.font_system, false);
-        pane
+        let took = start.elapsed();
+        (pane, took)
     }
 
     /// Change the text with `change`, then bring the view up to date as
@@ -392,34 +403,39 @@ fn exercise(name: &str, text: &str) {
     pane.change(|editor| editor.insert_text(""));
 }
 
-/// How long `work` takes, the best of three runs.
-fn best_of_three(mut work: impl FnMut() -> Duration) -> Duration {
-    (0..3).map(|_| work()).min().unwrap()
-}
-
 /// `work` on `size` and on twice that: the second may take at most three
 /// times as long (linear work takes twice as long, quadratic four times).
 /// Sizes are chosen for the first to take some milliseconds at least, so
 /// the timer's resolution and noise do not decide.
+///
+/// Each time is the best of three runs, the sizes in turn, as a processor
+/// may change its speed meanwhile (a laptop on its battery). Should it do
+/// so in the middle, they are measured again: work that does grow too fast
+/// does so every time.
 fn assert_grows_linearly(what: &str, size: usize, work: impl Fn(usize) -> Duration) {
-    let small = best_of_three(|| work(size));
-    let large = best_of_three(|| work(size * 2));
-    let ratio = large.as_secs_f64() / small.as_secs_f64().max(0.002);
-    println!("{what}: {small:?} for {size}, {large:?} for twice that ({ratio:.2}×)");
-    assert!(
-        ratio < 3.0,
-        "{what}: twice the size took {ratio:.1} times as long ({small:?}, then {large:?})"
-    );
+    let mut tries = 3;
+    loop {
+        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+        for _ in 0..3 {
+            small = small.min(work(size));
+            large = large.min(work(size * 2));
+        }
+        let ratio = large.as_secs_f64() / small.as_secs_f64().max(0.002);
+        println!("{what}: {small:?} for {size}, {large:?} for twice that ({ratio:.2}×)");
+        if ratio < 3.0 {
+            return;
+        }
+        tries -= 1;
+        assert!(
+            tries > 0,
+            "{what}: twice the size took {ratio:.1} times as long ({small:?}, then {large:?})"
+        );
+    }
 }
 
 /// How long opening `text` takes: colors and layout of what is shown.
 fn time_open(name: &str, text: &str) -> Duration {
-    let font_system = FontSystem::new();
-    let start = Instant::now();
-    let pane = Pane::open(name, text, font_system);
-    let took = start.elapsed();
-    drop(pane);
-    took
+    Pane::open_timed(name, text, FontSystem::new()).1
 }
 
 // --- the tests ------------------------------------------------------------------
