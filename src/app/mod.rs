@@ -231,6 +231,10 @@ pub(crate) struct Application {
     /// `request_dialog`); any other has `None` here.
     #[cfg(any(test, feature = "self-test"))]
     dialog_answers: Option<std::collections::VecDeque<Option<std::path::PathBuf>>>,
+    /// In a scenario: the windows New Window would have started, by their
+    /// arguments (see `new_window`).
+    #[cfg(any(test, feature = "self-test"))]
+    new_windows: Vec<Vec<std::ffi::OsString>>,
 
     /// File dialogs (Phase 5d): results arrive on `dialog_rx` from the
     /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
@@ -434,6 +438,8 @@ impl Application {
             clipboard: None,
             #[cfg(any(test, feature = "self-test"))]
             dialog_answers: None,
+            #[cfg(any(test, feature = "self-test"))]
+            new_windows: Vec::new(),
             dialog_tx,
             dialog_rx,
             folder_tx,

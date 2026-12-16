@@ -463,7 +463,9 @@ impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("lighted-app-test-{}-{n}", std::process::id()));
+        // (Short: the socket in it has a path of at most 103 bytes on a
+        // Mac, whose temporary folder takes half of them.)
+        let dir = std::env::temp_dir().join(format!("lighted-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("make the test's folder");
         Self(dir)

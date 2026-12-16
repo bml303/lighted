@@ -260,12 +260,24 @@ impl Application {
     /// process of its own, as each window is: windows find each other
     /// through their sockets (see `mcp::bridge`).
     pub(crate) fn new_window(&mut self) {
-        let started = std::env::current_exe().and_then(|exe| {
+        let started = std::env::current_exe().map(|exe| {
             let mut command = std::process::Command::new(exe);
             command
                 .arg("--new-window")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null());
+            command
+        });
+        // (A scenario's app starts none: it would be one outside of the
+        // sandbox, with the user's own files.)
+        #[cfg(any(test, feature = "self-test"))]
+        if self.dialog_answers.is_some() {
+            let command = started.expect("the path of this program");
+            let arguments = command.get_args().map(Into::into).collect();
+            self.new_windows.push(arguments);
+            return;
+        }
+        let started = started.and_then(|mut command| {
             // (Not stopped along with this one by a Ctrl+C in the terminal
             // it was started from.)
             #[cfg(unix)]

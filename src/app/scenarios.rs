@@ -13,12 +13,14 @@
 //! assert_eq!(t.disk("src/main.rs"), "xfn main() {}\n");
 //! ```
 
+use serde_json::{Value, json};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::app::drive::Drive;
 use crate::app::toy_server;
 use crate::command::Command;
 use crate::key::KeyPress;
+use crate::mcp::socket;
 use crate::view::layout::{MENU_BAR_HEIGHT, TAB_BAR_HEIGHT};
 
 /// The scenarios: a list of them for the self-test (`all`), and a test of
@@ -87,6 +89,14 @@ scenarios! {
     what_is_set_from_within_is_written_to_the_settings,
     keys_are_bound_in_the_keymap_file,
     a_word_expands_into_a_snippet,
+    the_selection_grows_by_the_syntax_and_shrinks_again,
+    brackets_are_gone_between,
+    a_markdown_file_is_previewed,
+    an_agents_changes_are_accepted_and_rejected,
+    an_agents_question_is_answered,
+    a_selection_is_sent_to_the_agent,
+    a_new_window_is_another_lighted,
+    quitting_keeps_or_asks_about_unsaved_changes,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -1783,6 +1793,335 @@ fn a_word_expands_into_a_snippet<D: Drive>() {
     assert_eq!(t.text().trim_end(), "pfn");
     t.type_text("todo\tyou\tall");
     assert!(t.text().ends_with("TODO(you): all"), "{}", t.text());
+}
+
+fn the_selection_grows_by_the_syntax_and_shrinks_again<D: Drive>() {
+    let mut t = D::open(&[("main.rs", "fn main() {\n    call(one, [two]);\n}\n")]);
+    t.open_file("main.rs");
+    t.focus_document();
+    put_cursor(&mut t, "wo]");
+    let selected = |t: &mut D| t.active(|editor| editor.selected_text());
+    let mut grown = Vec::new();
+    for _ in 0..5 {
+        t.press_key_of(Command::ExpandSelection);
+        grown.push(selected(&mut t).expect("a selection"));
+    }
+    let larger = [
+        "two",
+        "[two]",
+        "one, [two]",
+        "(one, [two])",
+        "call(one, [two])",
+    ];
+    assert_eq!(grown, larger);
+    for larger in larger.iter().rev().skip(1) {
+        t.press_key_of(Command::ShrinkSelection);
+        assert_eq!(selected(&mut t).as_deref(), Some(*larger));
+    }
+    // To where the cursor was, and no further.
+    for _ in 0..2 {
+        t.press_key_of(Command::ShrinkSelection);
+        assert_eq!(selected(&mut t), None);
+        assert_eq!(cursors(&mut t), [(1, 16)]);
+    }
+}
+
+fn brackets_are_gone_between<D: Drive>() {
+    let mut t = D::open(&[("main.rs", "fn main() {\n    call(\")\", [two]);\n}\n")]);
+    t.open_file("main.rs");
+    t.focus_document();
+    // There and back. (The one in the string is none.)
+    put_cursor(&mut t, "(\")\"");
+    t.press_key_of(Command::GotoBracket);
+    assert_eq!(cursors(&mut t), [(1, 20)]);
+    t.press_key_of(Command::GotoBracket);
+    assert_eq!(cursors(&mut t), [(1, 8)]);
+    // Away from any, to the pair around; from its start, over lines.
+    put_cursor(&mut t, "call");
+    t.press_key_of(Command::GotoBracket);
+    assert_eq!(cursors(&mut t), [(0, 10)]);
+    t.press_key_of(Command::GotoBracket);
+    assert_eq!(cursors(&mut t), [(2, 1)]);
+}
+
+fn a_markdown_file_is_previewed<D: Drive>() {
+    let mut t = D::open(&[
+        ("a.md", "# Title\n\nSome **bold** words\n"),
+        ("b.txt", "b\n"),
+    ]);
+    t.open_file("a.md");
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    t.press_key_of(Command::TogglePreview);
+    let previews = |t: &mut D| t.active(|editor| editor.preview.is_some());
+    assert!(previews(&mut t));
+    assert!(t.text().contains("Title"), "{}", t.text());
+    assert!(t.text().contains("Some bold words"), "{}", t.text());
+    let text = t.text();
+    t.type_text("x");
+    assert_eq!(t.text(), text, "typed into a preview");
+
+    // It follows what is typed in the file.
+    t.press_key_of(Command::PrevTab);
+    assert!(!previews(&mut t));
+    t.type_text("New\n\n");
+    t.press_key_of(Command::NextTab);
+    assert!(previews(&mut t));
+    assert!(t.text().starts_with("New"), "{}", t.text());
+
+    // Closed from itself, or from the file.
+    t.press_key_of(Command::TogglePreview);
+    assert_eq!(t.active_file().as_deref(), Some("a.md"));
+    assert_eq!(panes(&mut t)[0].len(), 1);
+    t.press_key_of(Command::TogglePreview);
+    t.press_key_of(Command::PrevTab);
+    t.press_key_of(Command::TogglePreview);
+    assert_eq!(t.active_file().as_deref(), Some("a.md"));
+    assert_eq!(panes(&mut t), [["a.md"]]);
+
+    t.open_file("b.txt");
+    t.press_key_of(Command::TogglePreview);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("Preview is for Markdown and SVG files")
+    );
+}
+
+fn an_agents_changes_are_accepted_and_rejected<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "one\ntwo\n"), ("b.txt", "three\n")]);
+    t.open_file("a.txt");
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    t.press_key_of(Command::AcceptChange);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("No proposed change is waiting for this file")
+    );
+
+    // To a file that is open and one that is not, each shown in a tab.
+    // Nothing is changed until the user accepts.
+    let both = [("a.txt", "two", "TWO"), ("b.txt", "three", "THREE")];
+    let id = propose(&mut t, &both);
+    assert_eq!(panes(&mut t)[0].len(), 3);
+    assert_eq!(t.text(), "three\nTHREE");
+    assert_eq!(t.disk("a.txt"), "one\ntwo\n");
+    t.press_key_of(Command::AcceptChange);
+    assert_eq!(t.notice().as_deref(), Some("Accepted the proposed change"));
+    assert_eq!(panes(&mut t), [["a.txt"]]);
+    assert_eq!(t.disk("a.txt"), "one\nTWO\n");
+    assert_eq!(t.disk("b.txt"), "THREE\n");
+    assert_eq!(decision(&mut t, id)["status"], "accepted");
+
+    // Among changes that are not saved, it is not saved either, and is
+    // undone by itself.
+    t.type_text("zero ");
+    propose(&mut t, &[("a.txt", "TWO", "2")]);
+    t.press_key_of(Command::AcceptChange);
+    assert_eq!(t.text(), "zero one\n2");
+    assert!(t.dirty());
+    assert_eq!(t.disk("a.txt"), "one\nTWO\n");
+    t.press_key_of(Command::Undo);
+    assert_eq!(t.text(), "zero one\nTWO");
+
+    // Rejected, also from the file's own tab.
+    let id = propose(&mut t, &[("a.txt", "TWO", "2")]);
+    t.open_file("a.txt");
+    run(&mut t, Command::RejectChange);
+    assert_eq!(panes(&mut t), [["a.txt"]]);
+    assert_eq!(decision(&mut t, id)["status"], "rejected");
+
+    // With a reason, told to the agent that waits for it.
+    let id = propose(&mut t, &[("a.txt", "TWO", "2")]);
+    let arguments = json!({ "id": id, "wait_seconds": 20 });
+    let waiting = start_call(&mut t, "proposal_status", arguments);
+    t.wait_until("the agent to wait", |t| {
+        t.with(|app| !app.waiters.is_empty())
+    });
+    t.press_key_of(Command::RejectChangeWithReason);
+    t.type_text("too short");
+    assert!(!waiting.is_finished(), "told before it was decided");
+    t.press("enter");
+    let told = answer_to(&mut t, waiting);
+    assert_eq!(told["reason"], "the user rejected it: too short");
+    assert_eq!(t.text(), "zero one\nTWO");
+}
+
+fn an_agents_question_is_answered<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press_key_of(Command::AnswerAgent);
+    assert_eq!(
+        t.notice().as_deref(),
+        Some("No agent is waiting for an answer")
+    );
+
+    // It does not take the keyboard from who is typing.
+    let question = json!({ "question": "Which?", "choices": ["this", "that"] });
+    let asking = start_call(&mut t, "ask_user", question.clone());
+    let waits = |t: &mut D| t.with(|app| app.question_status_line().is_some());
+    t.wait_until("the question", waits);
+    t.type_text("that\n");
+    assert_eq!(t.text(), "that\n");
+
+    // Escape leaves it waiting.
+    t.press_key_of(Command::AnswerAgent);
+    assert_eq!(found(&mut t), 2);
+    t.press("escape");
+    assert!(waits(&mut t));
+    t.press_key_of(Command::AnswerAgent);
+    t.press("down");
+    t.press("enter");
+    assert_eq!(
+        answer_to(&mut t, asking),
+        json!({ "status": "answered", "answer": "that" })
+    );
+    assert!(!waits(&mut t));
+
+    // An answer of the user's own.
+    let asking = start_call(&mut t, "ask_user", question);
+    t.wait_until("the question", waits);
+    t.press_key_of(Command::AnswerAgent);
+    t.type_text("neither one");
+    t.press("enter");
+    assert_eq!(answer_to(&mut t, asking)["answer"], "neither one");
+    assert_eq!(t.text(), "that\n");
+}
+
+fn a_selection_is_sent_to_the_agent<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\ntwo\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    let listen = start_call(&mut t, "channel_listen", json!({}));
+    let last = answer_to(&mut t, listen)["last"].clone();
+    let listening = start_call(&mut t, "channel_listen", json!({ "after": last }));
+    t.wait_until("the agent to listen", |t| {
+        t.with(|app| !app.listeners.is_empty())
+    });
+
+    t.press("down");
+    t.press("shift-end");
+    t.press_key_of(Command::SendToAgent);
+    t.type_text("Look at this");
+    t.press("enter");
+    assert_eq!(t.notice().as_deref(), Some("Sent to the agent"));
+    let told = answer_to(&mut t, listening);
+    assert_eq!(
+        told["messages"][0]["content"],
+        "Look at this\n\nThe user's selection, notes.txt, line 2:\n```\ntwo\n```"
+    );
+
+    // With none listening, that is said.
+    t.press_key_of(Command::SendToAgent);
+    t.type_text("Hello?");
+    t.press("enter");
+    let notice = t.notice().expect("a word");
+    assert!(notice.starts_with("No agent is listening"), "{notice}");
+    assert_eq!(t.text(), "one\ntwo");
+}
+
+/// (What would be started is looked at, and not started: it would be a
+/// lighted with the user's own files.)
+fn a_new_window_is_another_lighted<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\n")]);
+    t.open_file("notes.txt");
+    let before = panes(&mut t);
+    t.press_key_of(Command::NewWindow);
+    assert_eq!(t.with(|app| app.new_windows.clone()), [["--new-window"]]);
+    assert_eq!(panes(&mut t), before);
+    assert_eq!(t.notice(), None);
+}
+
+fn quitting_keeps_or_asks_about_unsaved_changes<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    // Whether the command quits. (Taken back at once: the self-test would
+    // end with it.)
+    let quits = |t: &mut D| {
+        let quits = t.with(|app| {
+            app.run_command(Command::Quit);
+            std::mem::take(&mut app.should_quit)
+        });
+        t.settle();
+        quits
+    };
+    t.with(|app| app.settings.hot_exit = false);
+    t.type_text("unsaved words ");
+    assert!(!quits(&mut t));
+    assert!(t.asking(), "quitting would lose the changes");
+    t.press("escape");
+    assert!(!t.asking());
+    assert!(t.dirty());
+
+    // With hot exit they are kept among lighted's own files, and the
+    // file is left alone.
+    let user = crate::platform::sandbox::dir().expect("the sandbox");
+    t.with(|app| app.settings.hot_exit = true);
+    let quit = quits(&mut t);
+    assert!(quit, "{:?}", t.notice());
+    assert!(!t.asking());
+    assert!(holds(&user, "unsaved words one"), "the changes are lost");
+    assert_eq!(t.disk("notes.txt"), "one\n");
+
+    t.with(|app| app.settings.hot_exit = false);
+    t.press("primary-s");
+    assert!(quits(&mut t), "with nothing to lose");
+}
+
+/// Whether a file in `folder`, or in those in it, has `text` in it.
+fn holds(folder: &std::path::Path, text: &str) -> bool {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.map(|entry| entry.path()).any(|path| {
+        if path.is_dir() {
+            return holds(&path, text);
+        }
+        std::fs::read_to_string(&path).is_ok_and(|held| held.contains(text))
+    })
+}
+
+/// A call of an agent's that waits for its answer.
+type Call = std::thread::JoinHandle<Result<Value, socket::CallError>>;
+
+/// Have an agent working in the project's folder call a tool, over
+/// lighted's socket as `lighted --mcp` does.
+fn start_call<D: Drive>(t: &mut D, tool: &'static str, arguments: Value) -> Call {
+    let folder = t.folder().to_path_buf();
+    let socket = socket::sockets().pop().expect("the app's socket");
+    std::thread::spawn(move || {
+        let patience = std::time::Duration::from_secs(30);
+        socket::call(&socket, tool, &arguments, &folder, patience)
+    })
+}
+
+/// What it is answered.
+fn answer_to<D: Drive>(t: &mut D, call: Call) -> Value {
+    t.wait_until("the agent's answer", |_| call.is_finished());
+    call.join().expect("the call").expect("an answer")
+}
+
+/// Have an agent propose changes: in which file, what text becomes what.
+/// Returns the proposal's id.
+fn propose<D: Drive>(t: &mut D, changes: &[(&str, &str, &str)]) -> u64 {
+    let edits: Vec<Value> = changes
+        .iter()
+        .map(|(path, old, new)| json!({ "path": path, "old_text": old, "new_text": new }))
+        .collect();
+    let arguments = json!({ "summary": "Other words", "edits": edits });
+    let call = start_call(t, "propose_change", arguments);
+    let said = answer_to(t, call);
+    let said = said.as_str().expect("words");
+    let id = said
+        .split_whitespace()
+        .nth(1)
+        .and_then(|id| id.parse().ok());
+    id.unwrap_or_else(|| panic!("no id in: {said}"))
+}
+
+/// What the agent is told became of proposal `id`.
+fn decision<D: Drive>(t: &mut D, id: u64) -> Value {
+    let call = start_call(t, "proposal_status", json!({ "id": id }));
+    answer_to(t, call)
 }
 
 /// Set `key` to `value` in the settings file, which has the keyboard, by

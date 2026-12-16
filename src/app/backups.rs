@@ -47,13 +47,12 @@ pub(crate) struct Backups {
 
 impl Backups {
     pub(crate) fn new() -> Backups {
-        // (Tests never touch the user's backups: those that want
-        // backups give a folder of their own.)
-        let dir = if cfg!(test) {
-            None
-        } else {
-            backup::backup_dir()
-        };
+        // (Tests never touch the user's backups: they have some only in a
+        // sandbox, or give a folder of their own.)
+        #[cfg(test)]
+        let dir = crate::platform::sandbox::dir().and_then(|_| backup::backup_dir());
+        #[cfg(not(test))]
+        let dir = backup::backup_dir();
         // Nothing is written yet: what is there under this process's
         // number is a crashed lighted's (see `disown_previous`).
         if let Some(dir) = &dir {
