@@ -67,6 +67,10 @@ scenarios! {
     files_are_opened_and_saved_under_other_names,
     a_file_is_found_by_its_name,
     a_folder_left_comes_back_with_its_tabs,
+    a_shell_runs_in_the_terminal_beside_the_document,
+    terminals_are_tabs_of_the_panel,
+    blocks_are_folded_and_open_where_they_are_needed,
+    the_window_is_zoomed_and_clicks_still_hit,
 }
 
 fn typing_into_a_file_and_saving_it<D: Drive>() {
@@ -874,6 +878,213 @@ fn a_folder_left_comes_back_with_its_tabs<D: Drive>() {
     });
     assert_eq!(panes(&mut t), [["a.txt", "b.txt"]]);
     assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+}
+
+fn a_shell_runs_in_the_terminal_beside_the_document<D: Drive>() {
+    let mut t = D::open(&[("notes.txt", "one\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    let bottom = t.state(|state| state.doc_bottom());
+    plain_shell(&mut t);
+    t.press_key_of(Command::ToggleTerminal);
+    assert!(t.state(|state| state.terminal.open && state.terminal.focused));
+    assert!(t.state(|state| state.doc_bottom()) < bottom);
+
+    // It is in the project's folder, and what it prints is shown.
+    no_history(&mut t);
+    t.type_text("echo here> made.txt\n");
+    let made = t.folder().join("made.txt");
+    t.wait_until("the shell to write a file", |_| {
+        std::fs::read_to_string(&made).is_ok_and(|text| text.trim() == "here")
+    });
+    t.type_text("echo there\n");
+    t.wait_until("the output to be shown", |t| printed(t, "there"));
+    assert!(!t.dirty(), "typed into the document");
+
+    // A click gives the keyboard to the document, and its key back to the
+    // terminal, then hides it. The shell stays.
+    let (x, y) = t.state(|state| {
+        let (x, w) = state.pane_rect(0);
+        (x + w / 2.0, state.doc_bottom() / 2.0)
+    });
+    t.click(x, y);
+    t.type_text("!");
+    assert_eq!(t.text(), "one!");
+    t.press_key_of(Command::ToggleTerminal);
+    assert!(t.state(|state| state.terminal.open && state.terminal.focused));
+    t.press_key_of(Command::ToggleTerminal);
+    assert!(!t.state(|state| state.terminal.open));
+    assert_eq!(t.state(|state| state.doc_bottom()), bottom);
+    t.type_text("?");
+    assert_eq!(t.text(), "one!?");
+    t.press_key_of(Command::ToggleTerminal);
+    assert!(printed(&mut t, "there"));
+
+    // Its screen is the size of the panel, zoomed too.
+    let before = t.state(|state| state.terminal_grid());
+    t.press_key_of(Command::ZoomIn);
+    let (grid, size) = t.with(|app| {
+        let state = app.window_state.as_ref().expect("the window state");
+        (state.terminal_grid(), app.terminals[0].size())
+    });
+    assert_eq!(size, grid);
+    assert_ne!(grid, before);
+
+    // The panel closes with the last shell.
+    t.type_text("exit\n");
+    t.wait_until("the terminal to close", |t| {
+        t.with(|app| app.terminals.is_empty())
+    });
+    assert!(!t.state(|state| state.terminal.open));
+    t.type_text(".");
+    assert_eq!(t.text(), "one!?.");
+}
+
+fn terminals_are_tabs_of_the_panel<D: Drive>() {
+    let mut t = D::open(&[]);
+    plain_shell(&mut t);
+    for word in ["first", "second"] {
+        t.press_key_of(Command::NewTerminal);
+        no_history(&mut t);
+        t.type_text(&format!("echo {word}\n"));
+        t.wait_until("the output to be shown", |t| printed(t, word));
+    }
+    assert_eq!(t.with(|app| app.terminals.len()), 2);
+    assert!(!printed(&mut t, "first"));
+    // Around both ends.
+    t.press_key_of(Command::NextTerminal);
+    assert!(printed(&mut t, "first") && !printed(&mut t, "second"));
+    t.press_key_of(Command::PrevTerminal);
+    assert!(printed(&mut t, "second"));
+
+    // One that ends leaves the other, with the keyboard.
+    t.type_text("exit\n");
+    t.wait_until("the second terminal to close", |t| {
+        t.with(|app| app.terminals.len()) == 1
+    });
+    assert!(t.state(|state| state.terminal.open && state.terminal.focused));
+    assert!(printed(&mut t, "first"));
+    t.type_text("echo again\n");
+    t.wait_until("the first one to go on", |t| printed(t, "again"));
+}
+
+fn blocks_are_folded_and_open_where_they_are_needed<D: Drive>() {
+    let text = "a {\n  b {\n    c\n  }\n}\nd {\n  e\n}";
+    let mut t = D::open(&[("notes.txt", &format!("{text}\n"))]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press("down");
+    t.press("down");
+    // The block the cursor is in, then the one around it; the cursor
+    // stays in sight, and steps over what is hidden.
+    t.press_key_of(Command::Fold);
+    assert_eq!(hidden(&mut t), [2]);
+    assert_eq!(cursors(&mut t), [(1, 5)]);
+    t.press_key_of(Command::Fold);
+    assert_eq!(hidden(&mut t), [1, 2, 3]);
+    assert_eq!(cursors(&mut t), [(0, 3)]);
+    t.press("down");
+    assert_eq!(cursors(&mut t)[0].0, 4);
+    t.press_key_of(Command::Unfold);
+    assert_eq!(t.notice().as_deref(), Some("No fold on this line"));
+    t.press("up");
+    assert_eq!(cursors(&mut t)[0].0, 0);
+    t.press_key_of(Command::Unfold);
+    assert_eq!(hidden(&mut t), [2], "the one inside is folded still");
+    t.press_key_of(Command::UnfoldAll);
+    assert!(hidden(&mut t).is_empty());
+    t.press_key_of(Command::UnfoldAll);
+    assert_eq!(t.notice().as_deref(), Some("Nothing is folded"));
+
+    // Folds go with their lines, and what is found in one opens it.
+    t.press_key_of(Command::FoldAll);
+    assert_eq!(hidden(&mut t), [1, 2, 3, 6]);
+    t.press_key_of(Command::DocumentStart);
+    t.press("enter");
+    assert_eq!(hidden(&mut t), [2, 3, 4, 7]);
+    t.press_key_of(Command::Undo);
+    assert_eq!(hidden(&mut t), [1, 2, 3, 6]);
+    t.press_key_of(Command::Find);
+    t.type_text("e");
+    assert_eq!(selection(&mut t), (6, 2, 3));
+    assert_eq!(hidden(&mut t), [1, 2, 3]);
+    t.press("escape");
+
+    // What is hidden is in the document all the same.
+    assert_eq!(t.text(), text);
+    t.type_text("f");
+    t.press("primary-s");
+    assert_eq!(t.disk("notes.txt"), format!("{}\n", text.replace('e', "f")));
+}
+
+fn the_window_is_zoomed_and_clicks_still_hit<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let width = t.state(|state| state.width());
+    for _ in 0..5 {
+        t.press_key_of(Command::ZoomIn);
+    }
+    assert_eq!(t.notice().as_deref(), Some("Zoom 150%"));
+    // Everything is larger, so that less has room.
+    let zoomed = t.state(|state| state.width());
+    assert!((zoomed * 1.5 - width).abs() < 2.0, "{zoomed} of {width}");
+    t.click_tree("b.txt");
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+
+    t.press_key_of(Command::ZoomReset);
+    assert_eq!(t.notice().as_deref(), Some("Zoom 100%"));
+    assert_eq!(t.state(|state| state.width()), width);
+    t.press_key_of(Command::ZoomOut);
+    assert_eq!(t.notice().as_deref(), Some("Zoom 90%"));
+    t.click_tree("a.txt");
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+
+    // No further than these.
+    for _ in 0..10 {
+        t.press_key_of(Command::ZoomOut);
+    }
+    assert_eq!(t.notice().as_deref(), Some("Zoom 50%"));
+    for _ in 0..30 {
+        t.press_key_of(Command::ZoomIn);
+    }
+    assert_eq!(t.notice().as_deref(), Some("Zoom 300%"));
+    t.press_key_of(Command::ZoomReset);
+    assert_eq!(t.state(|state| state.width()), width);
+    assert!(!t.dirty());
+}
+
+/// Have terminals start the system's plain shell, not the user's own
+/// with what they set up for it.
+fn plain_shell<D: Drive>(t: &mut D) {
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    t.with(move |app| app.settings.terminal_shell = Some(shell.to_string()));
+}
+
+/// Have the shell keep what is typed out of the user's history (which
+/// `/bin/sh` has where it is bash).
+fn no_history<D: Drive>(t: &mut D) {
+    if !cfg!(windows) {
+        t.type_text("unset HISTFILE\n");
+    }
+}
+
+/// Whether the terminal shown has `word` printed by `echo`, at the end
+/// of a line: not the command as it was typed. (After a prompt it may be:
+/// what is typed before the shell is ready runs once it is.)
+fn printed<D: Drive>(t: &mut D, word: &str) -> bool {
+    let word = word.to_string();
+    t.state(move |state| {
+        let mut rows = state.terminal.buffer.lines.iter().map(|row| row.text());
+        rows.any(|row| row.trim_end().ends_with(&word) && !row.contains("echo"))
+    })
+}
+
+/// The lines that folds hide in the view that has the keyboard.
+fn hidden<D: Drive>(t: &mut D) -> Vec<usize> {
+    t.state(|state| {
+        let view = &state.views[state.active];
+        let lines = 0..view.text_buffer.lines.len();
+        lines.filter(|line| view.folds.hidden(*line)).collect()
+    })
 }
 
 /// The names in the file tree, from the top down.
