@@ -141,7 +141,7 @@ impl Application {
             .source
             .as_deref()
             .and_then(crate::language::for_path)
-            .and_then(|language| crate::language::comment_marks(language.name));
+            .and_then(|language| language.comments);
         let Some((open, close)) = marks else {
             self.notify("No comments known for this kind of file".to_string());
             return;

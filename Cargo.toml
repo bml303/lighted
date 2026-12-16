@@ -43,7 +43,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 taplo = { version = "0.14", default-features = false }
 toml_edit = "0.25"
 trash = "5.4.0"
-tree-sitter = "0.27.2"
+# With wasmtime, which runs the grammars of language packs.
+tree-sitter = { version = "0.27.2", features = ["wasm"] }
 tree-sitter-bash = "0.25.1"
 tree-sitter-c = "0.24.2"
 tree-sitter-cpp = "0.23.4"

@@ -42,10 +42,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    InputEdit, Node, Parser, Point, Query, QueryCursor, QueryProperty, StreamingIterator, Tree,
+};
 
 use crate::editor::{Change, Pos, line_change, map_pos};
 use crate::language;
+use crate::language_pack;
 use crate::theme::{Rgb, Theme};
 
 /// How long a row is (in bytes) for an edit in it to re-color only the
@@ -141,8 +144,16 @@ struct Region {
 
 /// The first highlighting query for `language` that compiles against its
 /// grammar: a Zed extension's (it may be written for another grammar
-/// version), then the bundled one.
+/// version), then the bundled one. A language pack's is the only one.
 fn load_query(language: &language::Language, grammar: &tree_sitter::Language) -> Option<Query> {
+    if let language::Grammar::Pack(_) = language.grammar {
+        return pack_query(
+            language,
+            "highlights",
+            &language.highlights.concat(),
+            grammar,
+        );
+    }
     let query = zed_query_source(language.name)
         .into_iter()
         .chain([language.highlights.concat()])
@@ -154,6 +165,24 @@ fn load_query(language: &language::Language, grammar: &tree_sitter::Language) ->
         );
     }
     query
+}
+
+/// A query of a language pack; what is wrong with it is reported.
+fn pack_query(
+    language: &language::Language,
+    file: &str,
+    source: &str,
+    grammar: &tree_sitter::Language,
+) -> Option<Query> {
+    Query::new(grammar, source)
+        .map_err(|err| {
+            let line = err.row + 1;
+            language_pack::report(format!(
+                "Language pack: {file}.scm of {}, line {line}, does not fit its grammar",
+                language.name
+            ));
+        })
+        .ok()
 }
 
 fn input_edit(change: &Change) -> InputEdit {
@@ -177,18 +206,26 @@ impl Highlighter {
     /// anything unrecognized degrades gracefully to no highlighting. Call
     /// `reset` with the text before asking for spans.
     pub fn new(path: Option<&str>, theme: &Theme) -> Self {
+        Self::for_language(path.and_then(language::for_path), theme)
+    }
+
+    /// Create a highlighter for a language (`None`: no highlighting).
+    fn for_language(language: Option<&language::Language>, theme: &Theme) -> Self {
         let mut parser = Parser::new();
         let mut query = None;
         let mut injections = None;
-        if let Some(language) = path.and_then(language::for_path) {
-            let grammar = (language.grammar)();
-            // A grammar failure here would be a build-time bug; panic loudly.
-            parser
-                .set_language(&grammar)
-                .expect("failed to set language");
+        if let Some(language) = language
+            && let Some(grammar) = language.grammar.get()
+            && language_pack::set_language(&mut parser, &grammar)
+        {
             query = load_query(language, &grammar);
             if query.is_some() && !language.injections.is_empty() {
-                injections = Query::new(&grammar, language.injections).ok();
+                injections = match language.grammar {
+                    language::Grammar::BuiltIn(_) => Query::new(&grammar, language.injections).ok(),
+                    language::Grammar::Pack(_) => {
+                        pack_query(language, "injections", language.injections, &grammar)
+                    }
+                };
             }
         }
 
@@ -411,7 +448,7 @@ impl Highlighter {
         self.grammars
             .entry(language.name)
             .or_insert_with(|| {
-                let grammar = (language.grammar)();
+                let grammar = language.grammar.get()?;
                 let query = load_query(language, &grammar)?;
                 Some(Rc::new(Grammar {
                     language: grammar,
@@ -517,7 +554,7 @@ impl Highlighter {
                 .map(|i| doubtful.swap_remove(i));
             let parser = &mut self.layer_parser;
             let ready = parser.language().is_some_and(|l| *l == grammar.language)
-                || parser.set_language(&grammar.language).is_ok();
+                || language_pack::set_language(parser, &grammar.language);
             if !ready || parser.set_included_ranges(&region.ranges).is_err() {
                 continue;
             }
@@ -843,21 +880,30 @@ fn find_regions(
     loop {
         matches.advance();
         let Some(mat) = matches.get() else { break };
+        // (Zed's own queries leave out the `injection.`, in captures and
+        // in settings.)
         let node_of = |name: &str| {
             mat.captures()
                 .iter()
-                .find(|cap| names.get(cap.index as usize).copied() == Some(name))
+                .find(|cap| {
+                    names
+                        .get(cap.index as usize)
+                        .is_some_and(|n| n.strip_prefix("injection.").unwrap_or(n) == name)
+                })
                 .map(|cap| cap.node)
         };
-        let Some(content) = node_of("injection.content") else {
+        let Some(content) = node_of("content") else {
             continue;
         };
         let settings = query.property_settings(mat.pattern_index);
-        let setting = |key: &str| settings.iter().find(|p| &*p.key == key);
+        let setting = |key: &str| {
+            let is = |p: &&QueryProperty| p.key.strip_prefix("injection.").unwrap_or(&p.key) == key;
+            settings.iter().find(is)
+        };
         // The language: fixed by the pattern, or read from the document.
-        let tag = match setting("injection.language").and_then(|p| p.value.as_deref()) {
+        let tag = match setting("language").and_then(|p| p.value.as_deref()) {
             Some(tag) => tag.to_string(),
-            None => match node_of("injection.language") {
+            None => match node_of("language") {
                 Some(node) => {
                     let text: Vec<u8> = NodeText::new(lines, node).flatten().copied().collect();
                     String::from_utf8_lossy(&text).into_owned()
@@ -905,7 +951,7 @@ fn find_regions(
             extent: (content.start_position(), content.end_position()),
             start_byte: content.start_byte(),
             ranges,
-            overlay: setting("injection.overlay").is_some(),
+            overlay: setting("overlay").is_some(),
         });
     }
     regions
@@ -1103,6 +1149,53 @@ mod tests {
     }
 
     #[test]
+    fn a_language_packs_files_are_colored_with_what_they_embed() {
+        let theme = Theme::default();
+        let packs = language_pack::tests::test_pack();
+        let fresh = |lines: &[String]| {
+            let mut h = Highlighter::for_language(Some(&packs[0]), &theme);
+            h.reset(lines);
+            h
+        };
+        let text = "<!-- c -->\n<script>\nlet a = 1;\n</script>\n<script lang=\"ts\">\n\
+                    let b: number = 2;\n</script>\n<style>\np { color: red; }\n</style>";
+        let lines = lines(text);
+        let h = fresh(&lines);
+        let embedded: Vec<_> = h.layers.iter().map(|l| l.language).collect();
+        assert_eq!(embedded, ["javascript", "typescript", "css"]);
+        let color = |row: usize, part: &str| {
+            let spans = h.line(row).iter();
+            let mut of = spans.filter(|s| &lines[row][s.range.clone()] == part);
+            of.next().map(|s| s.color)
+        };
+        assert_eq!(color(0, "<!-- c -->"), Some(theme.syntax["comment"]));
+        assert_eq!(color(1, "script"), Some(theme.syntax["tag"]));
+        assert_eq!(color(2, "let"), Some(theme.syntax["keyword"]));
+        assert_eq!(color(5, "let"), Some(theme.syntax["keyword"]));
+        assert!(color(8, "color").is_some());
+
+        // Typed into, each letter of it, it looks as if opened that way.
+        let mut editor = Editor::new_empty();
+        editor.paste(text);
+        let mut h = fresh(editor.lines());
+        for (row, typed) in [(2, "/* x"), (9, " <b>"), (0, "<script>x"), (5, "\"")] {
+            for letter in typed.chars() {
+                let before = editor.revision();
+                let end = editor.lines()[row].len();
+                editor.cursor = glyphon::Cursor::new(row, end);
+                editor.anchor = editor.cursor;
+                editor.paste(&letter.to_string());
+                let changes: Vec<Change> = editor.changes_since(before).unwrap().to_vec();
+                h.update(&changes, editor.lines());
+                let whole = fresh(editor.lines());
+                for row in 0..editor.lines().len() {
+                    assert_eq!(h.line(row), whole.line(row), "row {row} after {letter:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bundled_rust_query_compiles() {
         // Guards the .scm file against grammar drift: if tree-sitter-rust
         // changes node kinds, this test fails instead of the app going dark.
@@ -1195,7 +1288,7 @@ mod tests {
             );
             // The bundled query itself must compile (a Zed extension's
             // query, if installed, is tried first but may not).
-            let grammar = (language.grammar)();
+            let grammar = language.grammar.get().unwrap();
             if let Err(err) = Query::new(&grammar, &language.highlights.concat()) {
                 panic!("{}: {err}", language.name);
             }

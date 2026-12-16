@@ -830,6 +830,14 @@ impl Application {
     pub(crate) fn after_events(&mut self) -> std::time::Instant {
         // Tabs or the file tree's folder may have changed.
         self.sync_watches();
+        // A language pack may have turned out not to work (at the start,
+        // or with the first file that needs it). Not over a question.
+        if self.prompt.is_none()
+            && self.window_state.is_some()
+            && let Some(problems) = crate::language_pack::take_problems()
+        {
+            self.notify(problems);
+        }
         // (The event loop sleeps until something happens — or it is
         // time to write the session again.)
         let next_save = self.save_session_now_and_then();
