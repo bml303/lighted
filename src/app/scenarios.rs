@@ -86,6 +86,7 @@ scenarios! {
     problems_are_gone_through_and_fixed,
     a_document_and_a_part_of_it_are_formatted,
     settings_are_applied_when_their_file_is_saved,
+    the_language_server_is_the_one_the_settings_name,
     what_is_set_from_within_is_written_to_the_settings,
     keys_are_bound_in_the_keymap_file,
     a_word_expands_into_a_snippet,
@@ -1586,6 +1587,54 @@ fn a_document_and_a_part_of_it_are_formatted<D: Drive>() {
         Some("Not formatted: a function has no name")
     );
     assert_eq!(t.text(), text);
+}
+
+/// A server set for a language takes the place of the one that runs, and
+/// what that one said goes with it.
+fn the_language_server_is_the_one_the_settings_name<D: Drive>() {
+    let mut t = with_server::<D>();
+    open_in_server(&mut t, "src/math.rs");
+    let running = |t: &mut D| t.with(|app| app.lsp_server.clone().unwrap_or_default());
+    assert!(running(&mut t).starts_with("rust-analyzer "));
+    t.press("primary-end");
+    t.type_text("\nwrong");
+    t.wait_until("the error to be marked", |t| {
+        t.active(|editor| !editor.diagnostics.is_empty())
+    });
+
+    let set = |t: &mut D, servers: &str| {
+        t.press_key_of(Command::OpenSettings);
+        t.focus_document();
+        t.press("primary-a");
+        let servers = servers.to_string();
+        t.with(move |app| {
+            let doc = app.window_state.as_ref().unwrap().active_doc();
+            app.editors[doc].paste(&servers);
+            app.sync_active_after_edit();
+        });
+        t.press("primary-s");
+        let notice = t.notice().expect("a word");
+        assert!(notice.starts_with("Settings applied"), "{notice}");
+        t.open_file("src/math.rs");
+        t.focus_document();
+    };
+    // None: the document is in no server, and nothing is marked in it.
+    set(&mut t, "servers.rust = []\n");
+    assert!(!in_server(&mut t));
+    assert!(t.active(|editor| editor.diagnostics.is_empty()));
+    assert!(t.with(|app| app.lsp_clients.is_empty() && app.problems.is_empty()));
+    // Another: it is told of the document as it is, and marks it.
+    set(&mut t, "[servers]\nrust = [\"other\", \"--stdio\"]\n");
+    t.wait_until("the other server to have the file", in_server);
+    assert!(running(&mut t).starts_with("other --stdio "));
+    t.wait_until("the error to be marked again", |t| {
+        t.active(|editor| !editor.diagnostics.is_empty())
+    });
+    // The usual one again.
+    set(&mut t, "# servers.rust = []\n");
+    t.wait_until("the usual server to have the file", in_server);
+    assert!(running(&mut t).starts_with("rust-analyzer "));
+    assert_eq!(t.with(|app| app.lsp_clients.len()), 1);
 }
 
 // (The indentation, the fonts and the ligatures are the process's, not the

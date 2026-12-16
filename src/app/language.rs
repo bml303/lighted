@@ -25,16 +25,29 @@ fn workspace_root(file: &std::path::Path, markers: &[&str]) -> std::path::PathBu
     let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
     let dir = file.parent().unwrap_or(&file);
     dir.ancestors()
-        .find(|dir| markers.iter().any(|marker| dir.join(marker).exists()))
+        .find(|dir| markers.iter().any(|marker| has_marker(dir, marker)))
         .unwrap_or(dir)
         .to_path_buf()
 }
 
+/// Is `marker` in `dir`: a file or folder of that name, or for `*.sln`
+/// any with that extension?
+fn has_marker(dir: &std::path::Path, marker: &str) -> bool {
+    let Some(extension) = marker.strip_prefix("*.") else {
+        return dir.join(marker).exists();
+    };
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .map(|file| std::path::PathBuf::from(file.file_name()))
+        .any(|name| name.extension().is_some_and(|e| e == extension))
+}
+
 /// The key in `lsp_clients` of the server `server` runs for `file`: there
-/// is one per kind of server and workspace.
+/// is one per command and workspace.
 pub(crate) fn server_key(server: &language::Server, file: &std::path::Path) -> String {
     let root = workspace_root(file, server.root_markers);
-    format!("{} {}", server.program, root.display())
+    let command = [&[server.program], server.args].concat().join(" ");
+    format!("{command} {}", root.display())
 }
 
 /// A server started on its thread, or not (`client` is `None`): for the
@@ -99,6 +112,92 @@ fn uri_of(editor: &crate::editor::Editor) -> Option<String> {
 }
 
 impl Application {
+    /// The language server for the file at `path`: what the settings say
+    /// for its language, else the usual one.
+    pub(crate) fn server_for(&self, path: &str) -> Option<language::Server> {
+        let language = language::for_path(path)?;
+        match self.servers.get(language.name) {
+            Some(set) => *set,
+            None => language.server,
+        }
+    }
+
+    /// Have the language servers the settings name (by language, the
+    /// command) in place of the usual ones. Documents whose server is
+    /// another one now are closed in the old one, and servers left
+    /// without a document are stopped; `ensure_lsp` starts the new ones.
+    pub(crate) fn set_servers(
+        &mut self,
+        commands: &std::collections::BTreeMap<&'static str, Vec<String>>,
+    ) {
+        self.servers = commands
+            .iter()
+            .filter_map(|(name, command)| {
+                let language = language::for_tag(name)?;
+                Some((*name, language.server_run_with(command)))
+            })
+            .collect();
+        // Tried again, and said again if it is missing.
+        self.lsp_unavailable.clear();
+        self.lsp_failed_at.clear();
+        self.lsp_hint_doc = None;
+
+        let moved: Vec<u64> = self
+            .lsp_open
+            .iter()
+            .filter(|(id, open)| {
+                let source = self.editors.iter().find(|e| e.id == **id);
+                let source = source.and_then(|e| e.source.as_deref());
+                let key = source.and_then(|source| {
+                    let server = self.server_for(source)?;
+                    Some(server_key(&server, std::path::Path::new(source)))
+                });
+                key.as_ref() != Some(&open.server)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in moved {
+            let Some(open) = self.lsp_open.remove(&id) else {
+                continue;
+            };
+            if let Some(client) = self.lsp_clients.get_mut(&open.server) {
+                client.did_close(&open.uri);
+            }
+            self.hints_pending.remove(&id);
+            for editor in self.editors.iter_mut().filter(|e| e.id == id) {
+                editor.diagnostics.clear();
+            }
+        }
+        // (Dropping a client stops its server.)
+        let before = self.lsp_clients.len();
+        let open = &self.lsp_open;
+        self.lsp_clients
+            .retain(|key, _| open.values().any(|o| o.server == *key));
+        if self.lsp_clients.len() == before {
+            return;
+        }
+        self.mcp_servers_stopped();
+        self.definition_pending = None;
+        self.clear_hints();
+        // What the stopped ones said, also of files that are not open.
+        // (The settings file's problems are lighted's own.)
+        let mut kept: Vec<String> = self.lsp_open.values().map(|o| o.uri.clone()).collect();
+        kept.extend(self.settings_checked.values().map(|(_, uri)| uri.clone()));
+        let roots: Vec<String> = self.lsp_clients.keys().cloned().collect();
+        let problems = std::mem::take(&mut self.problems);
+        self.problems = problems
+            .into_iter()
+            .filter(|(uri, _)| {
+                let of_running = || {
+                    let path = lsp::uri_to_path(uri)?;
+                    let server = self.server_for(path.to_str()?)?;
+                    Some(roots.contains(&server_key(&server, &path)))
+                };
+                kept.contains(uri) || of_running().unwrap_or(false)
+            })
+            .collect();
+    }
+
     /// Make sure every document is open in the language server for its
     /// language, starting servers as documents need them, and that
     /// documents that are gone (or were saved under another name) are
@@ -153,8 +252,7 @@ impl Application {
         let server = editor
             .source
             .as_deref()
-            .and_then(language::for_path)
-            .and_then(|language| Some((language.name, language.server.as_ref()?)));
+            .and_then(|source| Some((language::for_path(source)?.name, self.server_for(source)?)));
         let missing = server.filter(|(_, server)| {
             self.lsp_unavailable
                 .get(server.program)
@@ -239,7 +337,7 @@ impl Application {
         let Some(source) = editor.source.as_deref().filter(|_| !editor.large) else {
             return;
         };
-        let Some(server) = language::for_path(source).and_then(|l| l.server.as_ref()) else {
+        let Some(server) = self.server_for(source) else {
             return;
         };
         let uri = lsp::path_to_uri(std::path::Path::new(source));
@@ -252,7 +350,7 @@ impl Application {
         // A server analyzes one workspace, so there is one per kind of
         // server and workspace: a file of another project gets its own.
         let root = workspace_root(std::path::Path::new(source), server.root_markers);
-        let key = server_key(server, std::path::Path::new(source));
+        let key = server_key(&server, std::path::Path::new(source));
         if self.lsp_starting.contains(&key) {
             return; // on its way: see `drain_lsp_started`
         }
@@ -477,6 +575,15 @@ mod tests {
         assert!(!is_current(4, Some(31), 30, 4));
         // The document is gone.
         assert!(!is_current(4, None, 30, 4));
+    }
+
+    #[test]
+    fn a_marker_can_be_any_file_with_an_extension() {
+        let here = std::env::current_dir().unwrap();
+        assert!(has_marker(&here, "*.toml"));
+        assert!(!has_marker(&here, "*.sln"));
+        let find = std::path::Path::new("src/find.rs");
+        assert_eq!(workspace_root(find, &["*.sln", "*.toml"]), here);
     }
 
     #[test]

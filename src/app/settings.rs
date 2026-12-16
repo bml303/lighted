@@ -8,10 +8,10 @@
 
 use std::path::PathBuf;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use toml_edit::{Document, DocumentMut, Item, Value};
+use toml_edit::{Document, DocumentMut, Item, TableLike, Value};
 
 use crate::app::Application;
 use crate::app::keymap::config_dir;
@@ -64,6 +64,9 @@ pub(crate) struct Settings {
     /// lighted's own title bar, with the menus in it, in place of the
     /// system's. Read when the window opens.
     pub(crate) custom_title_bar: bool,
+    /// The language servers to run in place of the usual ones, by
+    /// language: the program and its arguments, or nothing for none.
+    pub(crate) servers: BTreeMap<&'static str, Vec<String>>,
 }
 
 impl Default for Settings {
@@ -92,6 +95,7 @@ impl Default for Settings {
             // on Linux, GNOME leaves title bars to the apps, and elsewhere
             // `false` brings the desktop's back.
             custom_title_bar: true,
+            servers: BTreeMap::new(),
         }
     }
 }
@@ -244,7 +248,18 @@ const ABOUT: &[About] = &[
         example: None,
         expects: "true or false",
     },
+    About {
+        key: SERVERS,
+        what: "The language server for a language, in place of the usual one: \
+               the program and its arguments; [] for none. Several can go in \
+               a table [servers] at the end of this file, one a line.",
+        example: Some("[\"jdtls\"]"),
+        expects: "a table of languages",
+    },
 ];
+
+/// The one setting that is a table: each language in it is a setting.
+const SERVERS: &str = "servers";
 
 /// What the file starts with.
 const HEADER: &str = "\
@@ -373,6 +388,12 @@ pub(crate) fn check(text: &str) -> Checked {
     let settings = &mut checked.settings;
     for (key, item) in document.iter() {
         let key_at = document.key(key).and_then(|k| k.span()).unwrap_or(0..0);
+        if key == SERVERS
+            && let Some(table) = item.as_table_like()
+        {
+            check_servers(table, settings, &mut checked.problems);
+            continue;
+        }
         let Some(value) = item.as_value() else {
             checked.problems.push(Problem {
                 at: key_at,
@@ -452,6 +473,48 @@ pub(crate) fn check(text: &str) -> Checked {
         checked.values.insert(key.to_string(), value_at);
     }
     checked
+}
+
+/// Read `table`, the servers by language, into `settings`.
+fn check_servers(table: &dyn TableLike, settings: &mut Settings, problems: &mut Vec<Problem>) {
+    for (name, item) in table.iter() {
+        let name_at = table.key(name).and_then(|k| k.span()).unwrap_or(0..0);
+        let Some(language) = crate::language::for_tag(name) else {
+            let message = if ABOUT.iter().any(|about| about.key == name) {
+                format!("{name} is in the table [servers]: settings go above it")
+            } else {
+                format!("servers: no language \"{name}\" (a language pack can add one)")
+            };
+            problems.push(Problem {
+                at: name_at,
+                message,
+                error: false,
+            });
+            continue;
+        };
+        // (A program without arguments will do without the brackets.)
+        let words: Option<Vec<String>> = match item.as_value() {
+            Some(Value::String(program)) => Some(vec![program.value().clone()]),
+            Some(Value::Array(words)) => words
+                .iter()
+                .map(|word| word.as_str().map(String::from))
+                .collect(),
+            _ => None,
+        };
+        match words.filter(|w| w.first().is_none_or(|program| !program.trim().is_empty())) {
+            Some(words) => {
+                settings.servers.insert(language.name, words);
+            }
+            None => problems.push(Problem {
+                at: item.span().unwrap_or(name_at),
+                message: format!(
+                    "servers.{name} must be a program and its arguments in quotes, \
+                     such as [\"program\", \"--stdio\"]"
+                ),
+                error: true,
+            }),
+        }
+    }
 }
 
 /// The settings `text` holds, plus what is wrong with it, one message per
@@ -537,6 +600,10 @@ fn entry(about: &About, settings: &Settings) -> String {
     text.push_str(&line);
     text.push('\n');
     match (settings.value(about.key), about.example) {
+        // (With a language, so that the line is right anywhere in the file.)
+        (None, Some(example)) if about.key == SERVERS => {
+            text.push_str(&format!("# {SERVERS}.java = {example}\n"));
+        }
         (Some(value), _) => text.push_str(&format!("{} = {value}\n", about.key)),
         (None, example) => text.push_str(&format!(
             "# {} = {}\n",
@@ -557,17 +624,50 @@ fn template(settings: &Settings) -> String {
     text
 }
 
-/// Does `text` have setting `key` commented out (`# key = …`)?
+/// Does `text` have setting `key` commented out (`# key = …`, or for the
+/// table `# servers.java = …` or `# [servers]`)?
 fn commented_out(text: &str, key: &str) -> bool {
     text.lines().any(|line| {
-        line.trim_start()
-            .strip_prefix('#')
-            .and_then(|rest| rest.trim_start().strip_prefix(key))
-            .is_some_and(|rest| rest.trim_start().starts_with('='))
+        let Some(line) = line.trim_start().strip_prefix('#') else {
+            return false;
+        };
+        let line = line.trim();
+        (key == SERVERS && line == "[servers]")
+            || line.strip_prefix(key).is_some_and(|rest| {
+                rest.trim_start().starts_with('=')
+                    || (key == SERVERS && rest.starts_with('.') && rest.contains('='))
+            })
     })
 }
 
-/// `text` with the settings it does not mention yet added at its end,
+/// Where in `text` a setting can be added: at the end, or if it has a
+/// table, before that (and the comment above it), since what follows a
+/// table's name is in the table.
+fn end_of_settings(text: &str) -> usize {
+    let Ok(document) = Document::parse(text) else {
+        return text.len();
+    };
+    let tables = document.iter().filter_map(|(_, item)| match item {
+        Item::Table(table) if !table.is_dotted() => table.span(),
+        Item::ArrayOfTables(tables) => tables.span(),
+        _ => None,
+    });
+    let Some(header) = tables.map(|span| span.start).min() else {
+        return text.len();
+    };
+    let mut at = text[..header].rfind('\n').map_or(0, |i| i + 1);
+    while let Some(above) = text[..at].strip_suffix('\n') {
+        let line = above.rfind('\n').map_or(0, |i| i + 1);
+        if !above[line..].trim_start().starts_with('#') {
+            break;
+        }
+        at = line;
+    }
+    at
+}
+
+/// `text` with the settings it does not mention yet added at its end (or
+/// before its first table),
 /// with their defaults (or commented out). An empty file becomes the
 /// whole template; a file that is no valid TOML is left as it is.
 fn with_missing(text: &str) -> String {
@@ -577,7 +677,8 @@ fn with_missing(text: &str) -> String {
     let Ok(document) = text.parse::<DocumentMut>() else {
         return text.to_string();
     };
-    let mut text = text.to_string();
+    let (text, tables) = text.split_at(end_of_settings(text));
+    let (mut text, before) = (text.to_string(), text.len());
     for about in ABOUT {
         if document.contains_key(about.key) || commented_out(&text, about.key) {
             continue;
@@ -588,7 +689,10 @@ fn with_missing(text: &str) -> String {
         text.push('\n');
         text.push_str(&entry(about, &Settings::default()));
     }
-    text
+    if text.len() > before && !tables.is_empty() {
+        text.push('\n');
+    }
+    text + tables
 }
 
 /// `text` with the settings `keys` set to their values in `settings`.
@@ -704,6 +808,9 @@ impl Application {
         let mut problems = Vec::new();
         let old = std::mem::replace(&mut self.settings, new.clone());
         crate::editor::set_indent_width(new.indent_width);
+        if old.servers != new.servers {
+            self.set_servers(&new.servers);
+        }
         let Some(state) = self.window_state.as_mut() else {
             return problems;
         };
@@ -992,6 +1099,7 @@ mod tests {
                 indent_guides: true,
                 minimap: true,
                 custom_title_bar: true,
+                servers: BTreeMap::new(),
             }
         );
     }
@@ -1041,6 +1149,63 @@ mod tests {
         let broken = parse("zoom = 100\nnope\n").1;
         assert!(broken[0].starts_with("not valid TOML"), "{broken:?}");
         assert!(broken[0].ends_with("(line 2)"), "{broken:?}");
+    }
+
+    #[test]
+    fn servers_are_set_by_language() {
+        let table = "zoom = 100\n[servers]\nrust = [\"ra\", \"--x\"]\npy = \"pylsp\"\ngo = []\n";
+        let dotted =
+            "servers.rust = [\"ra\", \"--x\"]\nservers.python = [\"pylsp\"]\nservers.go = []\n";
+        for text in [table, dotted] {
+            let (settings, problems) = parse(text);
+            assert_eq!(problems, Vec::<String>::new());
+            let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+            assert_eq!(
+                settings.servers,
+                BTreeMap::from([
+                    ("go", words(&[])),
+                    ("python", words(&["pylsp"])),
+                    ("rust", words(&["ra", "--x"])),
+                ])
+            );
+        }
+        let (settings, problems) =
+            parse("[servers]\nrust = 1\ngo = [\"\"]\nklingon = [\"k\"]\nzoom = 120\n");
+        assert!(settings.servers.is_empty());
+        let must = "must be a program and its arguments in quotes, \
+                    such as [\"program\", \"--stdio\"]";
+        assert_eq!(
+            problems,
+            [
+                format!("servers.rust {must} (line 2)"),
+                format!("servers.go {must} (line 3)"),
+                "servers: no language \"klingon\" (a language pack can add one) (line 4)".into(),
+                "zoom is in the table [servers]: settings go above it (line 5)".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_are_added_above_a_table() {
+        let before = "theme = \"x\"\n\n# Mine:\n[servers]\nrust = [\"ra\"]\n";
+        let after = with_missing(before);
+        assert!(
+            after.ends_with("\n\n# Mine:\n[servers]\nrust = [\"ra\"]\n"),
+            "{after}"
+        );
+        assert!(!after.contains("servers.java"), "{after}");
+        let (settings, problems) = parse(&after);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(settings.servers["rust"], ["ra"]);
+        assert_eq!(with_missing(&after), after);
+        // The zoom, written from within.
+        let zoomed = Settings {
+            zoom: 1.5,
+            ..Settings::default()
+        };
+        let (settings, problems) = parse(&with_values(before, &zoomed, &["zoom"]));
+        assert_eq!((settings.zoom, problems), (1.5, Vec::new()));
+        assert_eq!(settings.servers["rust"], ["ra"]);
     }
 
     #[test]
@@ -1176,6 +1341,7 @@ mod tests {
             indent_guides: false,
             minimap: false,
             custom_title_bar: true,
+            servers: BTreeMap::new(),
         };
         assert_eq!(parse(&template(&settings)), (settings, Vec::new()));
     }

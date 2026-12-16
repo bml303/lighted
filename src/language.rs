@@ -20,6 +20,7 @@ pub(crate) struct Server {
     pub(crate) language_id: &'static str,
     /// Files that mark the root of a project in this language; the server
     /// is started for the nearest ancestor directory containing one.
+    /// (`*.sln`: any file with that extension.)
     pub(crate) root_markers: &'static [&'static str],
 }
 
@@ -324,6 +325,80 @@ pub(crate) static LANGUAGES: &[Language] = &[
     },
 ];
 
+/// The usual servers of languages that come as packs: a pack says nothing
+/// about servers (in a Zed extension, code of its own starts them).
+const PACK_SERVERS: &[(&str, Server)] = &[
+    (
+        "java",
+        Server {
+            program: "jdtls",
+            args: &[],
+            language_id: "java",
+            root_markers: &[
+                "pom.xml",
+                "build.gradle",
+                "build.gradle.kts",
+                "settings.gradle",
+                "settings.gradle.kts",
+                ".git",
+            ],
+        },
+    ),
+    (
+        "csharp",
+        Server {
+            program: "csharp-ls",
+            args: &[],
+            language_id: "csharp",
+            root_markers: &["*.sln", "*.slnx", ".git"],
+        },
+    ),
+    (
+        "zig",
+        Server {
+            program: "zls",
+            args: &[],
+            language_id: "zig",
+            root_markers: &["build.zig", ".git"],
+        },
+    ),
+    (
+        "svelte",
+        Server {
+            program: "svelteserver",
+            args: &["--stdio"],
+            language_id: "svelte",
+            root_markers: &["package.json"],
+        },
+    ),
+];
+
+/// The usual server of the language `name`, which comes as a pack.
+pub(crate) fn pack_server(name: &str) -> Option<Server> {
+    let (_, server) = PACK_SERVERS.iter().find(|(of, _)| *of == name)?;
+    Some(*server)
+}
+
+impl Language {
+    /// This language's server started with `command`, a program and its
+    /// arguments, as the settings have it; `None` if that is empty: no
+    /// server. (Kept as long as lighted runs: for a changed setting.)
+    pub(crate) fn server_run_with(&self, command: &[String]) -> Option<Server> {
+        let (program, args) = command.split_first()?;
+        let leak = |text: &String| &*String::leak(text.clone());
+        Some(Server {
+            program: leak(program),
+            args: Vec::leak(args.iter().map(leak).collect()),
+            language_id: match (&self.server, self.name) {
+                (Some(server), _) => server.language_id,
+                (None, "bash") => "shellscript",
+                (None, name) => name,
+            },
+            root_markers: self.server.as_ref().map_or(&[".git"], |s| s.root_markers),
+        })
+    }
+}
+
 /// A file name of the language a Markdown code block names after its
 /// opening fence (`rust`, `py`, `sh` …): a language's name or one of its
 /// extensions.
@@ -412,6 +487,13 @@ pub(crate) fn install_hint(program: &str) -> Option<Install> {
         "clangd" => Install::Run("xcode-select --install"),
         #[cfg(not(target_os = "macos"))]
         "clangd" => Install::From("the distribution's clangd package"),
+        #[cfg(target_os = "macos")]
+        "jdtls" => Install::Run("brew install jdtls"),
+        #[cfg(not(target_os = "macos"))]
+        "jdtls" => Install::From("Eclipse JDT Language Server"),
+        "csharp-ls" => Install::Run("dotnet tool install --global csharp-ls"),
+        "zls" => Install::From("the release that fits your Zig"),
+        "svelteserver" => Install::Run("npm install -g svelte-language-server"),
         _ => return None,
     })
 }
@@ -441,6 +523,7 @@ fn display_name(language: &str) -> String {
         "typescript" | "tsx" => "TypeScript".to_string(),
         "cpp" => "C++".to_string(),
         "c" => "C".to_string(),
+        "csharp" => "C#".to_string(),
         _ => {
             let mut chars = language.chars();
             chars.next().map_or_else(String::new, |first| {
@@ -526,10 +609,9 @@ mod tests {
             )
         );
         // Every server lighted knows has a hint.
-        for language in LANGUAGES {
-            if let Some(server) = &language.server {
-                assert!(install_hint(server.program).is_some(), "{}", server.program);
-            }
+        let built_in = LANGUAGES.iter().filter_map(|l| l.server.as_ref());
+        for server in built_in.chain(PACK_SERVERS.iter().map(|(_, server)| server)) {
+            assert!(install_hint(server.program).is_some(), "{}", server.program);
         }
     }
 }
