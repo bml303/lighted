@@ -8,6 +8,7 @@ use glyphon::{Attrs, Buffer, Family, Metrics, Shaping};
 
 use crate::command::{Command, Keymap, fuzzy_score};
 use crate::line_input::LineInput;
+use crate::pack_source::Offer;
 use crate::project::{Hit, SearchFile, rank_files, search};
 use crate::view::WindowState;
 use crate::view::layout::{MENU_FONT, MENU_PADDING_X, MENU_ROW_HEIGHT, MenuRect, TOP_BAR_HEIGHT};
@@ -154,6 +155,13 @@ pub(crate) enum PaletteMode {
         folders: Vec<std::path::PathBuf>,
         shown: Vec<String>,
     },
+    /// The language packs there are to download (see `app::packs`);
+    /// `shown` is how each is listed. `loading`: the list is on its way.
+    Packs {
+        offers: Vec<Offer>,
+        shown: Vec<String>,
+        loading: bool,
+    },
 }
 
 /// A symbol to go to.
@@ -245,6 +253,8 @@ pub(crate) enum PaletteChoice {
     },
     /// A folder to open in the file tree.
     Folder(std::path::PathBuf),
+    /// A language pack to download.
+    Pack(Offer),
 }
 
 /// The palette while it is open.
@@ -437,6 +447,7 @@ impl WindowState {
                 scored.into_iter().map(|(_, i)| i).collect()
             }
             PaletteMode::RecentFolders { shown: names, .. }
+            | PaletteMode::Packs { shown: names, .. }
             | PaletteMode::Branches { names, .. } => {
                 let mut scored: Vec<(i32, usize)> = names
                     .iter()
@@ -613,6 +624,7 @@ impl WindowState {
             PaletteMode::RecentFolders { folders, .. } => {
                 PaletteChoice::Folder(folders.get(index)?.clone())
             }
+            PaletteMode::Packs { offers, .. } => PaletteChoice::Pack(offers.get(index)?.clone()),
             PaletteMode::Symbols { symbols, .. } => {
                 let symbol = symbols.get(index)?;
                 PaletteChoice::Symbol {
@@ -733,6 +745,8 @@ impl WindowState {
                 PaletteMode::Symbols { .. } => "\n  no matching symbols",
                 PaletteMode::RecentFolders { .. } if empty_query => "\n  no folders opened before",
                 PaletteMode::RecentFolders { .. } => "\n  no matching folders",
+                PaletteMode::Packs { loading: true, .. } => "\n  looking for language packs…",
+                PaletteMode::Packs { .. } => "\n  no matching language packs",
             });
         }
         for index in palette.matches.iter().skip(palette.top).take(PALETTE_ROWS) {
@@ -788,6 +802,9 @@ impl WindowState {
                 }
                 PaletteMode::Symbols { symbols, .. } => {
                     text.extend(symbols[*index].label.chars().take(columns));
+                }
+                PaletteMode::Packs { shown, .. } => {
+                    text.extend(shown[*index].chars().take(columns));
                 }
                 PaletteMode::RecentFolders { shown, .. } => {
                     text.push_str(&fit_path(&shown[*index], columns));

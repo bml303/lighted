@@ -242,10 +242,11 @@ None of it runs code of the pack's own, so a language pack is a folder, not a pl
 3. **Language servers from the settings** (1 session): the `[servers]` table, for packs and to override the built-in languages; the settings file's checks know it. *Built*: the table, applied when the settings are saved; and the usual servers of Java, C#, Zig and Svelte are known, so that their packs need no setting.
 4. **Getting a pack** (1 session): `scripts/language-pack.sh <repository>` clones an extension, builds its grammar to WASM and installs the folder; the README's section on languages says how, and which servers to install. *Built*: it takes several extensions at once, by name, URL or folder, and installs every language they have a grammar for, at the commits they name; the guide says how. With Java, C#, Zig and Svelte that is ten languages.
 
+5. **Packs from lighted itself**: Get Language Pack… in the palette lists packs and installs the one picked, the same on all three systems, with the grammars built already: no git, no Node, no compiler. *Built*: lighted's own repository builds and publishes them (`scripts/language-packs.txt`, five packs, 1.2 MB in all), not Zed's extension service, so lighted depends on nobody's terms. Swift is new among them. The script stays for every other extension.
+
 ### Open
 
-- **The script on Windows.** It needs Git, and Git for Windows brings Git Bash, so a PowerShell script of its own would save nobody an installation, only cost a second script to keep in step. First: run it in Git Bash on Windows (it knows `%APPDATA%`, but has not run there). If it works, the guide says so and the Windows downloads carry it, as those for Linux and the Mac do.
-- **Packs from lighted itself**, if a script turns out to be the wrong way: a command (in the palette, say) that installs a pack, in Rust, the same on all three systems. A step further, lighted could fetch grammars already built instead of building them, and need neither Git, nor Node, nor a compiler. Zed's extension service offers such builds; before using it, its terms are to be read, and whether lighted should depend on it decided.
+- **The script on Windows**, now only for packs that are not published. It needs Git, and Git for Windows brings Git Bash, so a PowerShell script of its own would save nobody an installation, only cost a second script to keep in step. First: run it in Git Bash on Windows (it knows `%APPDATA%`, but has not run there). If it works, the guide says so and the Windows downloads carry it, as those for Linux and the Mac do.
 
 ## 1.0
 

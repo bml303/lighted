@@ -1,0 +1,12 @@
+# The language packs lighted offers (Get Language Pack…), one a line:
+#   EXTENSION COMMIT WHAT IT BRINGS
+# EXTENSION is the extension's name at https://github.com/zed-extensions,
+# COMMIT the one the pack is made from. scripts/build-language-packs.sh
+# builds them; changed here, on main, they are built and published anew
+# (.github/workflows/language-packs.yml). What is listed must have a
+# licence that lets it be passed on.
+swift  302c7978f1bc3d512960531ce11000ca333d5268 Swift
+java   e7a8e30f4545f6039967555574ea12d3fa39ca29 Java, Gradle, .properties
+csharp 268591cef0faf367018b5a410333b72a43ccd665 C#, its project files
+zig    996432e66cb5bb2eed5a30ad2afaaa90349a3817 Zig
+svelte ca6c2c6c891583a23820d9b23772e116426cc57d Svelte

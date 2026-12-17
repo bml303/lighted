@@ -802,6 +802,21 @@ impl Application {
         }
     }
 
+    /// Color and shape everything again: the theme, a font or the
+    /// languages there are have changed.
+    pub(crate) fn restyle(&mut self) {
+        if let Some(state) = self.window_state.as_mut() {
+            state.restyle(&self.editors);
+        }
+        // Previews and the terminal are colored elsewhere.
+        self.preview_highlighters.clear();
+        for editor in &mut self.editors {
+            if let Some(preview) = editor.preview.as_mut() {
+                preview.seen = None;
+            }
+        }
+    }
+
     /// Make `new` the settings in force, changing whatever differs from
     /// the current ones. Returns what could not be applied.
     fn apply_settings(&mut self, new: Settings) -> Vec<String> {
@@ -861,15 +876,11 @@ impl Application {
             restyle = true;
         }
         if restyle {
-            state.restyle(&self.editors);
-            // Previews and the terminal are colored elsewhere.
-            self.preview_highlighters.clear();
-            for editor in &mut self.editors {
-                if let Some(preview) = editor.preview.as_mut() {
-                    preview.seen = None;
-                }
-            }
+            self.restyle();
         }
+        let Some(state) = self.window_state.as_mut() else {
+            return problems;
+        };
         // (Also after a new font: the size of a character is measured.)
         if restyle || new.font_size != state.font_size {
             state.terminal_percent = new.terminal_font_size;

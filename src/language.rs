@@ -371,6 +371,20 @@ const PACK_SERVERS: &[(&str, Server)] = &[
             root_markers: &["package.json"],
         },
     ),
+    (
+        "swift",
+        Server {
+            program: "sourcekit-lsp",
+            args: &[],
+            language_id: "swift",
+            root_markers: &[
+                "Package.swift",
+                "buildServer.json",
+                "compile_commands.json",
+                ".git",
+            ],
+        },
+    ),
 ];
 
 /// The usual server of the language `name`, which comes as a pack.
@@ -493,6 +507,10 @@ pub(crate) fn install_hint(program: &str) -> Option<Install> {
         "jdtls" => Install::From("Eclipse JDT Language Server"),
         "csharp-ls" => Install::Run("dotnet tool install --global csharp-ls"),
         "zls" => Install::From("the release that fits your Zig"),
+        #[cfg(target_os = "macos")]
+        "sourcekit-lsp" => Install::Run("xcode-select --install"),
+        #[cfg(not(target_os = "macos"))]
+        "sourcekit-lsp" => Install::From("the Swift toolchain (swift.org)"),
         "svelteserver" => Install::Run("npm install -g svelte-language-server"),
         _ => return None,
     })

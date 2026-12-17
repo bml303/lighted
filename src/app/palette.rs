@@ -233,6 +233,7 @@ impl Application {
             PaletteChoice::Answer { id, text } => self.answer_question(id, text),
             PaletteChoice::Branch { name, create } => self.switch_branch(name, create),
             PaletteChoice::Folder(folder) => self.recent_folder_chosen(folder),
+            PaletteChoice::Pack(offer) => self.get_language_pack(offer),
             PaletteChoice::Symbol {
                 path,
                 line,

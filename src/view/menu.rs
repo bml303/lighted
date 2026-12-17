@@ -38,6 +38,7 @@ pub(crate) const MENUS: &[MenuDef] = &[
             Command::OpenSettings,
             Command::OpenKeymap,
             Command::OpenSnippets,
+            Command::GetLanguagePack,
             Command::Quit,
         ],
     },

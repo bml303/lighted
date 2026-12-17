@@ -921,6 +921,7 @@ impl Application {
             Command::OpenKeymap => self.open_keymap_file(),
             Command::OpenSettings => self.open_settings_file(),
             Command::OpenSnippets => self.open_snippets_file(),
+            Command::GetLanguagePack => self.offer_language_packs(),
             Command::ZoomIn => self.zoom(Some(1.0)),
             Command::ZoomOut => self.zoom(Some(-1.0)),
             Command::ZoomReset => self.zoom(None),

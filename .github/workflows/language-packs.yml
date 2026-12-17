@@ -1,0 +1,80 @@
+# The language packs lighted offers to download (Get Language Pack…):
+# built from scripts/language-packs.txt, tried with lighted itself, and
+# published as the files of the release `language-packs`, which is no
+# release of lighted. A pull request only builds and tries them.
+name: Language packs
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/language-packs.yml
+      - scripts/language-packs.txt
+      - scripts/language-pack.sh
+      - scripts/build-language-packs.sh
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: language-packs-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # (tree-sitter's command-line tool is run through npx.)
+      - name: Build
+        run: scripts/build-language-packs.sh dist
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: They work in lighted
+        run: LIGHTED_PACKS_BUILT=$PWD/dist cargo test --locked the_packs_offered -- --ignored
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: language-packs
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: language-packs
+          path: dist
+
+      # The packs first, then the list that names them, then away with
+      # those it no longer names: nobody is sent to a file that is not there.
+      - name: Publish
+        run: |
+          gh release view language-packs > /dev/null 2>&1 ||
+            gh release create language-packs --target "$GITHUB_SHA" --latest=false \
+              --title "Language packs" \
+              --notes "What **Get Language Pack…** in lighted downloads. Not a version of lighted: those are [here](https://github.com/$GH_REPO/releases/latest)."
+          gh release upload language-packs dist/*.tar.gz --clobber
+          gh release upload language-packs dist/index.json --clobber
+          gh release view language-packs --json assets --jq '.assets[].name' |
+            while read -r name; do
+              [ -f "dist/$name" ] || gh release delete-asset language-packs "$name" --yes
+            done

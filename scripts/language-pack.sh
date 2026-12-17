@@ -1,5 +1,7 @@
 #!/bin/sh
-# Install a language pack for lighted from a Zed language extension:
+# Install a language pack for lighted from a Zed language extension, one
+# that lighted does not offer itself (Get Language Pack… in its palette,
+# which needs none of the tools this does):
 #   scripts/language-pack.sh EXTENSION...
 # EXTENSION is the extension's name at https://github.com/zed-extensions
 # (java, csharp, zig, svelte …), the URL of its git repository, or a
@@ -124,6 +126,12 @@ install_pack() {
             tail -n 5 "$work/log" | sed 's/^/    /'
             [ ! -e "$pack" ] || fail "$pack stays as it was"
         fi
+        # (Its licence goes with it.)
+        for file in "$work/grammars/$name"/LICENSE* "$work/grammars/$name"/LICENCE* "$work/grammars/$name"/COPYING*; do
+            [ -f "$file" ] && [ -f "$work/pack/grammars/$name.wasm" ] || continue
+            cp "$file" "$work/pack/grammars/$name.LICENSE"
+            break
+        done
         rm -rf "$work/grammars/$name"
     done 3< "$work/list"
 

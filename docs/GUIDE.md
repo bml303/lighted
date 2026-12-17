@@ -238,7 +238,7 @@ In files whose language server is running:
   }
   ```
 - Keys are modifiers (`ctrl`, `shift`, `alt`, `cmd`) and a key joined by `-`: `cmd` is Cmd on a Mac and the Super key elsewhere, `alt` is Option on a Mac (`option` and `super` are accepted too); a character (`s`, `=`, `/`) or one of `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `f1`…`f12`.
-- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `new-window`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `open-recent-folder`, `new-file`, `new-folder`, `rename-file`, `delete-file`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `expand-selection`, `shrink-selection`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-bracket`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `format-selection`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
+- Command names: `new-terminal`, `next-terminal`, `prev-terminal`, `new-tab`, `new-window`, `close-tab`, `next-tab`, `prev-tab`, `open-file`, `open-folder`, `open-recent-folder`, `new-file`, `new-folder`, `rename-file`, `delete-file`, `find-file`, `save`, `save-as`, `save-all`, `quit`, `undo`, `redo`, `cut`, `copy`, `paste`, `select-all`, `expand-selection`, `shrink-selection`, `find`, `replace`, `find-next`, `find-prev`, `replace-all`, `find-in-files`, `complete`, `show-hover`, `goto-definition`, `go-back`, `goto-bracket`, `goto-symbol`, `goto-project-symbol`, `find-references`, `rename-symbol`, `format-document`, `format-selection`, `code-actions`, `signature-help`, `toggle-sidebar`, `toggle-terminal`, `toggle-word-wrap`, `toggle-preview`, `split-right`, `focus-next-pane`, `focus-prev-pane`, `move-tab-right`, `move-tab-left`, `show-palette`, `open-keymap`, `open-settings`, `open-snippets`, `get-language-pack`, `zoom-in`, `zoom-out`, `zoom-reset`, `delete-word-left`, `delete-to-line-start`, `line-start`, `line-end`, `word-left`, `word-right`, `document-start`, `document-end`, `move-line-up`, `move-line-down`, `toggle-comment`, `add-cursor-above`, `add-cursor-below`, `select-next-occurrence`, `show-diff`, `show-changes`, `stage-file`, `stage-all`, `commit`, `switch-branch`, `show-problems`, `next-problem`, `prev-problem`, `fold`, `unfold`, `fold-all`, `unfold-all`, `next-change`, `prev-change`, `revert-change`, `blame-line`.
 - Problems in the file (unknown key or command, invalid JSON) are reported in the status bar; the rest of the file still applies.
 
 ## Indent guides
@@ -339,7 +339,7 @@ The document area split into columns, each with its own tabs:
 
 ## Menu bar
 
-- **File** — New Tab / New Window / Open File… / Open Folder… / Open Recent Folder… / Go to File… / New File… / New Folder… / Rename… / Delete… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Quit (`Ctrl+Q`)
+- **File** — New Tab / New Window / Open File… / Open Folder… / Open Recent Folder… / Go to File… / New File… / New Folder… / Rename… / Delete… / Save / Save As… / Save All / Close Tab / Open Settings File / Open Keymap File / Open Snippets File / Get Language Pack… / Quit (`Ctrl+Q`)
 - **Git** — Source Control / Show Changes in File / Stage or Unstage File / Stage All Changes / Commit… / Switch Branch… / Go to Next Change / Go to Previous Change / Revert Change at Cursor / Blame Line
 - **Edit** — Undo / Redo / Cut / Copy / Paste / Select All / Expand Selection / Shrink Selection / Select Next Occurrence / Add Cursor Above / Add Cursor Below / Toggle Line Comment / Quick Fix… / Rename Symbol… / Format Document / Format Selection / Find / Replace / Find in Files…
 - **Go** — Go to File… / Go to Symbol in File… / Go to Symbol in Project… / Go to Definition / Go Back / Go to Matching Bracket / Find References / Problems… / Go to Next Problem / Go to Previous Problem / Show Hover / Show Signature / Next Tab / Previous Tab
@@ -406,17 +406,28 @@ Language servers are not bundled. When a file's server is not installed, the sta
 
 ### Language packs
 
-A language lighted does not know can be added as a *language pack*: a folder in `~/.config/lighted/languages/` (on Windows `%APPDATA%\lighted\languages\`), laid out as Zed's language extensions are. lighted reads the packs when it starts.
+A language lighted does not know can be added as a *language pack*: **Get Language Pack…** in the command palette (or the File menu) lists those there are, and downloads the one you pick. Nothing else has to be installed, and files that are open get their colors at once. Picked again, a pack is updated; the list says which are installed, and which have a newer version.
 
-A script makes a pack from a Zed extension:
+| Pack | Languages |
+|---|---|
+| Swift | Swift |
+| Java | Java, Gradle, `.properties` |
+| C# | C#, its project files |
+| Zig | Zig |
+| Svelte | Svelte |
+
+- The packs are Zed's language extensions, their grammars compiled already, and come from [lighted's repository](https://github.com/bml303/lighted/releases/tag/language-packs). lighted asks for the list when you run the command, and at no other time. `$LIGHTED_PACKS_URL` names another place to get them from.
+- They are put in `~/.config/lighted/languages/` (on Windows `%APPDATA%\lighted\languages\`), a folder each, laid out as Zed's extensions are. To remove one, delete its folder. Other windows read them when they start.
+
+For an extension that is not in the list, a script makes the pack on your machine:
 
 ```sh
-scripts/language-pack.sh java csharp zig svelte
+scripts/language-pack.sh elixir
 ```
 
 - It takes the names of extensions at [github.com/zed-extensions](https://github.com/zed-extensions), the URL of any other's repository, or a folder. The same command again updates a pack.
-- It fetches the extension and builds the grammars it names, for all the languages the extension has: `java` also brings Gradle and `.properties` files, `csharp` the project files. None of the extension's own code is run.
-- It needs git and [tree-sitter's command-line tool](https://github.com/tree-sitter/tree-sitter/tree/master/crates/cli) (`npm install -g tree-sitter-cli`); without that, it runs it through `npx`. The first time, the tool downloads a compiler: about 300 MB, 1 GB unpacked, kept in your cache folder (`~/.cache/tree-sitter` on Linux), from where it can be deleted afterwards.
+- It fetches the extension and builds the grammars it names, for all the languages the extension has. None of the extension's own code is run.
+- Unlike the command, it needs git and [tree-sitter's command-line tool](https://github.com/tree-sitter/tree-sitter/tree/master/crates/cli) (`npm install -g tree-sitter-cli`); without that, it runs it through `npx`. The first time, the tool downloads a compiler: about 300 MB, 1 GB unpacked, kept in your cache folder (`~/.cache/tree-sitter` on Linux), from where it can be deleted afterwards.
 - The script is in the [repository](https://github.com/bml303/lighted/blob/main/scripts/language-pack.sh), and in the downloads for Linux (`share/lighted/`) and the Mac (`lighted.app/Contents/Resources/scripts/`). On Windows it runs in Git Bash (not tested yet).
 
 A pack can also be put together by hand:
@@ -442,6 +453,7 @@ About packs:
   | `java` | `jdtls` | Eclipse JDT Language Server (it needs a recent Java itself); on a Mac `brew install jdtls` |
   | `csharp` | `csharp-ls` | `dotnet tool install --global csharp-ls` |
   | `zig` | `zls` | the release that fits your Zig |
+  | `swift` | `sourcekit-lsp` | comes with Swift: on a Mac with Xcode or `xcode-select --install`, elsewhere with the toolchain from swift.org |
   | `svelte` | `svelteserver --stdio` | `npm install -g svelte-language-server` |
 
 - A pack for a language lighted knows takes its place, and keeps the built-in language server.

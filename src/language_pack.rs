@@ -18,15 +18,15 @@
 //! uses it has a `WasmStore` of its own, which `set_language` sees to.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use toml_edit::{DocumentMut, Item};
 use tree_sitter::{Parser, WasmStore, wasmtime};
 
 use crate::language::{self, Grammar, Language};
 
-/// The languages of the packs, once `load` has read them.
-static PACKS: OnceLock<Vec<&'static Language>> = OnceLock::new();
+/// The languages of the packs, as `load` last read them.
+static PACKS: RwLock<Vec<&'static Language>> = RwLock::new(Vec::new());
 
 /// What went wrong with packs and is still to be said in the status bar.
 static PROBLEMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -99,20 +99,31 @@ pub(crate) fn set_language(parser: &mut Parser, grammar: &tree_sitter::Language)
     parser.set_language(grammar).is_ok()
 }
 
-/// Read the packs in the config folder. Once, before any file is opened.
+/// Where the packs are: a folder in the config folder.
+pub(crate) fn packs_dir() -> Option<PathBuf> {
+    Some(crate::app::keymap::config_dir()?.join("languages"))
+}
+
+/// Read the packs in the config folder: before any file is opened, and
+/// again when one was added. What was read before is kept as long as
+/// lighted runs (highlighters may have it), so not for every little thing.
 pub(crate) fn load() {
-    let Some(dir) = crate::app::keymap::config_dir() else {
+    let Some(dir) = packs_dir() else {
         return;
     };
-    let (languages, problems) = read_packs(&dir.join("languages"));
+    let (languages, problems) = read_packs(&dir);
     problems.into_iter().for_each(report);
     let leaked = languages.into_iter().map(|l| &*Box::leak(Box::new(l)));
-    let _ = PACKS.set(leaked.collect());
+    let leaked = leaked.collect();
+    if let Ok(mut packs) = PACKS.write() {
+        *packs = leaked;
+    }
 }
 
 /// The languages of the packs that are loaded.
 pub(crate) fn languages() -> impl Iterator<Item = &'static Language> {
-    PACKS.get().into_iter().flatten().copied()
+    let packs = PACKS.read().map(|packs| packs.clone());
+    packs.unwrap_or_default().into_iter()
 }
 
 /// Say `problem` on standard error, and in the status bar when there is
@@ -128,6 +139,22 @@ pub(crate) fn report(problem: String) {
 pub(crate) fn take_problems() -> Option<String> {
     let problems = std::mem::take(&mut *PROBLEMS.lock().ok()?);
     (!problems.is_empty()).then(|| problems.join("; "))
+}
+
+/// The languages of the pack in the folder `pack`, by the names of their
+/// folders, or what is wrong with it.
+pub(crate) fn check(pack: &Path) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for folder in folders(&pack.join("languages")) {
+        let id = folder.file_name().unwrap_or_default().to_string_lossy();
+        let id = id.to_lowercase();
+        read_language(pack, &folder, &id).map_err(|why| format!("{id}: {why}"))?;
+        names.push(id);
+    }
+    if names.is_empty() {
+        return Err("no languages in it".to_string());
+    }
+    Ok(names)
 }
 
 /// The folders in `dir`, by name; none if it is not there.
@@ -320,6 +347,43 @@ pub(crate) mod tests {
             assert!(set_language(&mut parser, grammar));
             assert!(!parser.parse(text, None).unwrap().root_node().has_error());
         }
+    }
+
+    /// Every language of the packs lighted offers loads and has queries
+    /// that fit its grammar. For the packs scripts/build-language-packs.sh
+    /// built, before they are published:
+    /// `LIGHTED_PACKS_BUILT=OUT cargo test the_packs_offered -- --ignored`
+    #[test]
+    #[ignore]
+    fn the_packs_offered_work() {
+        let built = std::env::var("LIGHTED_PACKS_BUILT").expect("LIGHTED_PACKS_BUILT");
+        let built = Path::new(&built);
+        let index = std::fs::read(built.join("index.json")).unwrap();
+        let packs = Packs::new("packs-offered", &[]);
+        let offers = crate::pack_source::parse_index(&index).unwrap();
+        for offer in &offers {
+            let archive = std::fs::read(built.join(&offer.file)).unwrap();
+            crate::pack_source::install(&packs.0, offer, &archive).unwrap();
+        }
+        let (languages, mut problems) = read_packs(&packs.0);
+        assert!(languages.len() >= offers.len());
+        for language in &languages {
+            let Some(grammar) = language.grammar.get() else {
+                continue; // reported
+            };
+            let mut parser = Parser::new();
+            assert!(set_language(&mut parser, &grammar), "{}", language.name);
+            assert!(parser.parse("x", None).is_some(), "{}", language.name);
+            let highlights = language.highlights.concat();
+            assert!(!highlights.is_empty(), "{}: no colors", language.name);
+            for query in [highlights.as_str(), language.injections] {
+                if let Err(err) = tree_sitter::Query::new(&grammar, query) {
+                    problems.push(format!("{}: {err}", language.name));
+                }
+            }
+        }
+        problems.extend(take_problems());
+        assert_eq!(problems, Vec::<String>::new());
     }
 
     #[test]

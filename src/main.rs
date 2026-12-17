@@ -61,6 +61,7 @@ mod lsp;
 mod markdown;
 mod mcp;
 mod media;
+mod pack_source;
 mod platform;
 mod project;
 mod snippet;

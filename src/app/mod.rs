@@ -24,6 +24,7 @@ mod mac_menu;
 mod mcp;
 mod navigate;
 mod outline;
+mod packs;
 mod palette;
 mod preview;
 mod problems;
@@ -254,6 +255,13 @@ pub(crate) struct Application {
     scm_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     /// One of them is running.
     scm_busy: bool,
+    /// Language packs, listed or downloaded on a thread (see `app::packs`),
+    /// and where they come from.
+    pack_tx: std::sync::mpsc::Sender<packs::News>,
+    pack_rx: std::sync::mpsc::Receiver<packs::News>,
+    /// One of them is being downloaded.
+    pack_busy: bool,
+    pub(crate) pack_source: String,
     /// The project's files, listed or read on a thread for the palette
     /// (see `load_project`).
     project_tx: std::sync::mpsc::Sender<crate::project::Loaded>,
@@ -355,6 +363,7 @@ impl Application {
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
         let (folder_tx, folder_rx) = std::sync::mpsc::channel();
         let (scm_tx, scm_rx) = std::sync::mpsc::channel();
+        let (pack_tx, pack_rx) = std::sync::mpsc::channel();
         let (project_tx, project_rx) = std::sync::mpsc::channel();
         let (lsp_started_tx, lsp_started_rx) = std::sync::mpsc::channel();
         let watcher = {
@@ -451,6 +460,10 @@ impl Application {
             scm_tx,
             scm_rx,
             scm_busy: false,
+            pack_tx,
+            pack_rx,
+            pack_busy: false,
+            pack_source: crate::pack_source::address(),
             project_tx,
             project_rx,
             dialog_open: false,
@@ -819,6 +832,7 @@ impl Application {
         self.drain_dialogs();
         self.drain_folders();
         self.drain_scm();
+        self.drain_packs();
         self.drain_project();
         self.drain_lsp_started();
         self.drain_lsp();

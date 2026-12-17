@@ -22,6 +22,7 @@ use crate::command::Command;
 use crate::key::KeyPress;
 use crate::mcp::socket;
 use crate::view::layout::{MENU_BAR_HEIGHT, TAB_BAR_HEIGHT};
+use crate::view::palette::PaletteMode;
 
 /// The scenarios: a list of them for the self-test (`all`), and a test of
 /// each. (One that is not named here is dead code, which the compiler says.)
@@ -88,6 +89,7 @@ scenarios! {
     settings_are_applied_when_their_file_is_saved,
     the_settings_file_is_not_written_behind_its_tab,
     the_language_server_is_the_one_the_settings_name,
+    a_language_pack_is_downloaded_and_used_at_once,
     what_is_set_from_within_is_written_to_the_settings,
     keys_are_bound_in_the_keymap_file,
     a_word_expands_into_a_snippet,
@@ -1658,6 +1660,65 @@ fn the_language_server_is_the_one_the_settings_name<D: Drive>() {
     t.wait_until("the usual server to have the file", in_server);
     assert!(running(&mut t).starts_with("rust-analyzer "));
     assert_eq!(t.with(|app| app.lsp_clients.len()), 1);
+}
+
+fn a_language_pack_is_downloaded_and_used_at_once<D: Drive>() {
+    use crate::pack_source::toy;
+    let mut t = D::open(&[("a.sveltetoy", "<p class=\"x\">hi</p>\n")]);
+    t.open_file("a.sveltetoy");
+    let colored =
+        |t: &mut D| t.state(|state| !state.views[state.active].highlighter.line(0).is_empty());
+    assert!(!colored(&mut t));
+
+    // The tests' pack under another name, for other files: what is
+    // installed is the process's, and other tests have Svelte files.
+    let archive = toy::archive(&[
+        ("extension.toml", b"version = \"1.0\""),
+        (
+            "grammars/svelte.wasm",
+            include_bytes!("../../tests/packs/svelte/grammars/svelte.wasm"),
+        ),
+        (
+            "languages/sveltetoy/config.toml",
+            b"grammar = \"svelte\"\npath_suffixes = [\"sveltetoy\"]",
+        ),
+        (
+            "languages/sveltetoy/highlights.scm",
+            include_bytes!("../../tests/packs/svelte/languages/svelte/highlights.scm"),
+        ),
+    ]);
+    let offer = toy::offer("sveltetoy", "1.0", &archive);
+    let address = toy::serve(&offer, archive);
+    t.with(move |app| app.pack_source = address);
+    let listed = |t: &mut D| {
+        t.state(|state| match &state.palette.as_ref()?.mode {
+            PaletteMode::Packs { shown, .. } => shown.first().cloned(),
+            _ => None,
+        })
+    };
+    run(&mut t, Command::GetLanguagePack);
+    t.wait_until("the packs to be listed", |t| listed(t).is_some());
+    assert_eq!(listed(&mut t).as_deref(), Some("SVELTETOY"));
+    t.press("enter");
+    t.wait_until("the pack", |t| {
+        t.notice().as_deref() == Some("SVELTETOY is installed")
+    });
+    // The file that was open all along has its colors.
+    assert!(colored(&mut t));
+
+    run(&mut t, Command::GetLanguagePack);
+    t.wait_until("the packs to be listed", |t| listed(t).is_some());
+    assert_eq!(listed(&mut t).as_deref(), Some("SVELTETOY  (installed)"));
+    t.press("escape");
+
+    // Nobody there: said, and the palette does not wait for ever.
+    t.with(|app| app.pack_source = "http://127.0.0.1:1".to_string());
+    run(&mut t, Command::GetLanguagePack);
+    t.wait_until("the failure", |t| {
+        t.notice()
+            .is_some_and(|n| n.starts_with("Could not look for language packs"))
+    });
+    assert!(t.state(|state| state.palette.is_none()));
 }
 
 // (The indentation, the fonts and the ligatures are the process's, not the
