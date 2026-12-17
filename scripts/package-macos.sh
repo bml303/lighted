@@ -42,7 +42,9 @@ mkdir -p "$app/Contents/Resources/scripts"
 install -m755 scripts/language-pack.sh "$app/Contents/Resources/scripts/"
 
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+    # (With what the hardened runtime has to allow: see the file.)
     codesign --force --options runtime --timestamp \
+        --entitlements assets/macos/lighted.entitlements \
         --sign "$MACOS_SIGN_IDENTITY" "$app"
 else
     codesign --force --sign - "$app"

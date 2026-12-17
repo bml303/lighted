@@ -11,8 +11,8 @@ What changed in each version, newest first. Every release has a version of its o
 - **Language servers for packs**: for Java, C#, Zig and Svelte lighted knows the usual server (`jdtls`, `csharp-ls`, `zls`, `svelteserver`) and starts it if it is installed.
 - **Another language server, or none**: the table `[servers]` in the settings names the server of any language, with its arguments. Saving applies it: the old server is stopped, and the new one gets the documents that are open.
 - **What is wrong with a pack** is said in the status bar, and the other packs are read all the same.
-- **Not yet in the Mac app as downloaded**: packs are tested on the Mac, but not in the signed app, which may not let their grammars run. That is for a later release.
-- The download is larger, by about 3 MB: the WebAssembly runtime that runs the grammars.
+- **The Mac app may make machine code**: the grammars are compiled when they are needed, which the signed app is now allowed to do (`com.apple.security.cs.allow-unsigned-executable-memory`). Without it, the app was ended at once by macOS when it opened a file of a pack.
+- Building lighted needs CMake as well. The download is larger, by about 3 MB: the WebAssembly runtime that runs the grammars.
 
 And a fix:
 
