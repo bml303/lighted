@@ -415,6 +415,8 @@ A language lighted does not know can be added as a *language pack*: **Get Langua
 | C# | C#, its project files |
 | Zig | Zig |
 | Svelte | Svelte |
+| Vue | Vue |
+| Astro | Astro |
 
 - The packs are Zed's language extensions, their grammars compiled already, and come from [lighted's repository](https://github.com/bml303/lighted/releases/tag/language-packs). lighted asks for the list when you run the command, and at no other time. `$LIGHTED_PACKS_URL` names another place to get them from.
 - They are put in `~/.config/lighted/languages/` (on Windows `%APPDATA%\lighted\languages\`), a folder each, laid out as Zed's extensions are. To remove one, delete its folder. Other windows read them when they start.

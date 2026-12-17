@@ -10,3 +10,5 @@ java   e7a8e30f4545f6039967555574ea12d3fa39ca29 Java, Gradle, .properties
 csharp 268591cef0faf367018b5a410333b72a43ccd665 C#, its project files
 zig    996432e66cb5bb2eed5a30ad2afaaa90349a3817 Zig
 svelte ca6c2c6c891583a23820d9b23772e116426cc57d Svelte
+vue    7a57c87c8dde8b33002ea0a8e3d6e6e247fc9cca Vue
+astro  1f08b4175c2c79d79af4ca950db30f5a83999d5f Astro
