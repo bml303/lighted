@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.1
+
+**Get Language Pack…**, in the command palette and the File menu: language packs downloaded by lighted itself.
+
+- **Nothing to install first**: the packs come with their grammars built already, so git, Node, tree-sitter's tool and its compiler are no longer needed. Pick one from the list, and the files that are open have their colors at once. The list says what is installed, and what has a newer version.
+- **Swift** is new, next to Java, C#, Zig and Svelte. Its language server, `sourcekit-lsp`, is started if it is there.
+- lighted asks GitHub for the list when you run the command, and at no other time.
+- The script `language-pack.sh` stays, for Zed extensions that are not in the list. The packs it makes now hold the licences of their grammars.
+
 ## 0.14.0
 
 **Language packs**: languages lighted does not know, added without a new lighted (#119 to #122). A pack is a folder in the config folder, laid out as Zed's language extensions are; the [guide](docs/GUIDE.md#language-packs) says how to get and make them.
