@@ -100,11 +100,18 @@ pub struct CompletionItem {
 }
 
 impl LspClient {
-    /// Spawn `program` and perform the initialize handshake.
+    /// Spawn `program` and perform the initialize handshake. `options`
+    /// are the server's own (`initializationOptions`; null: none).
     /// `wake` is called after every inbound message — the UI uses it to wake
     /// the event loop (winit proxy) so async diagnostics trigger a redraw.
     /// Returns `None` if the program can't be started (e.g. not installed).
-    pub fn spawn<F>(program: &str, args: &[&str], root_uri: &str, wake: F) -> Option<LspClient>
+    pub fn spawn<F>(
+        program: &str,
+        args: &[&str],
+        options: Value,
+        root_uri: &str,
+        wake: F,
+    ) -> Option<LspClient>
     where
         F: Fn() + Send + 'static,
     {
@@ -117,7 +124,7 @@ impl LspClient {
             .ok()?;
         let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
-        Self::connect(stdout, stdin, Some(child), root_uri, wake)
+        Self::connect(stdout, stdin, Some(child), options, root_uri, wake)
     }
 
     /// Perform the initialize handshake with the server that writes to
@@ -127,6 +134,7 @@ impl LspClient {
         output: impl Read + Send + 'static,
         input: impl Write + Send + 'static,
         child: Option<Child>,
+        options: Value,
         root_uri: &str,
         wake: F,
     ) -> Option<LspClient>
@@ -169,15 +177,15 @@ impl LspClient {
             range_formatting: false,
             backlog: Vec::new(),
         };
-        client.initialize(root_uri).ok()?;
+        client.initialize(root_uri, options).ok()?;
         Some(client)
     }
 
     /// The `initialize` request + `initialized` notification. It waits
     /// for the server's answer, up to ten seconds: servers are started on
     /// a thread of their own (`open_in_server`).
-    fn initialize(&mut self, root_uri: &str) -> Result<(), String> {
-        let params = json!({
+    fn initialize(&mut self, root_uri: &str, options: Value) -> Result<(), String> {
+        let mut params = json!({
             "processId": std::process::id(),
             "rootUri": root_uri,
             "capabilities": {
@@ -230,6 +238,9 @@ impl LspClient {
                 }
             },
         });
+        if !options.is_null() {
+            params["initializationOptions"] = options;
+        }
         let result = self.request("initialize", params)?;
         self.incremental_sync = wants_incremental_sync(&result);
         self.completion_triggers =
@@ -636,14 +647,17 @@ impl LspClient {
     /// Frame + write one message.
     fn send(&mut self, msg: &Value) -> Result<(), String> {
         trace("->", msg);
-        let body = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
-        let mut framed = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
-        framed.extend_from_slice(&body);
         // (Written by a thread: see `crate::writer`.)
         self.writer
-            .send(framed)
+            .send(frame(msg))
             .map_err(|_| "the server no longer reads".to_string())
     }
+}
+
+/// A message as it goes over the wire: its length, then the JSON.
+pub(crate) fn frame(message: &Value) -> Vec<u8> {
+    let body = message.to_string();
+    format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
 /// With `LIGHTED_LSP_LOG` set, print the start of every message exchanged
@@ -1143,7 +1157,7 @@ pub fn parse_completions(result: &Value) -> Vec<CompletionItem> {
 /// Did the server's `initialize` result ask for incremental document sync?
 /// `textDocumentSync` is either the sync kind itself or an options object
 /// with a `change` field; kind 2 is "incremental".
-fn wants_incremental_sync(initialize_result: &Value) -> bool {
+pub(crate) fn wants_incremental_sync(initialize_result: &Value) -> bool {
     let sync = &initialize_result["capabilities"]["textDocumentSync"];
     sync.as_i64().or_else(|| sync["change"].as_i64()) == Some(2)
 }
@@ -1453,7 +1467,8 @@ mod tests {
     #[ignore]
     fn rust_analyzer_takes_incremental_changes() {
         let root = path_to_uri(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
-        let client = LspClient::spawn("rust-analyzer", &[], &root, || {}).expect("rust-analyzer");
+        let client = LspClient::spawn("rust-analyzer", &[], Value::Null, &root, || {})
+            .expect("rust-analyzer");
         assert!(client.incremental_sync());
     }
 
@@ -1473,8 +1488,9 @@ mod tests {
 
         let mut editor = crate::editor::Editor::load(Some(&file));
         let uri = path_to_uri(&file);
-        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
-            .expect("rust-analyzer");
+        let mut client =
+            LspClient::spawn("rust-analyzer", &[], Value::Null, &path_to_uri(&dir), || {})
+                .expect("rust-analyzer");
         client.did_open(&uri, "rust", &editor.text());
 
         // Wait for a publishDiagnostics for our file matching `want`.
@@ -1529,8 +1545,9 @@ mod tests {
         let text = "fn main() {\n    let mut v = Vec::new();\n    v.pu\n    v.push(1);\n}\n";
         std::fs::write(&file, text).unwrap();
         let uri = path_to_uri(&file);
-        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
-            .expect("rust-analyzer");
+        let mut client =
+            LspClient::spawn("rust-analyzer", &[], Value::Null, &path_to_uri(&dir), || {})
+                .expect("rust-analyzer");
         assert!(client.is_completion_trigger('.'));
         assert!(!client.is_completion_trigger('x'));
         client.did_open(&uri, "rust", text);
@@ -1580,8 +1597,9 @@ mod tests {
                     fn main() {\n    let _ = double(4);\n}\n";
         std::fs::write(&file, text).unwrap();
         let uri = path_to_uri(&file);
-        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
-            .expect("rust-analyzer");
+        let mut client =
+            LspClient::spawn("rust-analyzer", &[], Value::Null, &path_to_uri(&dir), || {})
+                .expect("rust-analyzer");
         client.did_open(&uri, "rust", text);
 
         // Ask (on `double` in line 6) until the server has loaded the
@@ -1693,8 +1711,9 @@ mod tests {
         let text = "fn main() {\nlet x   = 1;\n        let _ = x;\n}\n";
         std::fs::write(&file, text).unwrap();
         let uri = path_to_uri(&file);
-        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
-            .expect("rust-analyzer");
+        let mut client =
+            LspClient::spawn("rust-analyzer", &[], Value::Null, &path_to_uri(&dir), || {})
+                .expect("rust-analyzer");
         client.did_open(&uri, "rust", text);
         let id = client.formatting(&uri, 4, true).unwrap();
         let answer = client.wait_for(id, std::time::Duration::from_secs(60));
@@ -1750,8 +1769,9 @@ mod tests {
         let text = "fn twice(count: u8) -> u8 {\n    count * 2\n}\nfn main() {\n    let x = twice(4);\n    let _ = x;\n}\n";
         std::fs::write(&file, text).unwrap();
         let uri = path_to_uri(&file);
-        let mut client = LspClient::spawn("rust-analyzer", &[], &path_to_uri(&dir), || {})
-            .expect("rust-analyzer");
+        let mut client =
+            LspClient::spawn("rust-analyzer", &[], Value::Null, &path_to_uri(&dir), || {})
+                .expect("rust-analyzer");
         client.did_open(&uri, "rust", text);
         // (The server answers before it has analyzed anything: ask until
         // the hints are there.)
@@ -2077,7 +2097,7 @@ mod tests {
             ("sh", &["-c", "exit 1"])
         };
         let started = std::time::Instant::now();
-        assert!(LspClient::spawn(program, args, "file:///", || {}).is_none());
+        assert!(LspClient::spawn(program, args, Value::Null, "file:///", || {}).is_none());
         assert!(
             started.elapsed() < std::time::Duration::from_secs(3),
             "{:?}",

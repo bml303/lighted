@@ -402,7 +402,7 @@ claude mcp add --scope user lighted -- lighted --mcp
 | HTML, CSS | `.html`, `.htm`, `.css` | — |
 | Markdown | `.md`, `.markdown` (block structure only: headings, lists, code fences) | — |
 
-Language servers are not bundled. When a file's server is not installed, the status bar says so, tinted, each time such a file becomes the active one — "Python needs pyright-langserver: npm install -g pyright" — and a click on it copies the command. The commands: `rustup component add rust-analyzer`, `npm install -g pyright`, `npm install -g typescript-language-server typescript`, `go install golang.org/x/tools/gopls@latest`, and for clangd on a Mac `xcode-select --install`, on Linux the distribution's `clangd` package. Once it is installed, lighted starts it when its window comes back to the front, or a file of that language is opened.
+Language servers are not bundled. When a file's server is not installed, the status bar says so, tinted, each time such a file becomes the active one — "Python needs pyright-langserver: npm install -g pyright" — and a click on it copies the command. The commands: `rustup component add rust-analyzer`, `npm install -g pyright`, `npm install -g typescript-language-server typescript@6` (the server does not work with TypeScript 7), `go install golang.org/x/tools/gopls@latest`, and for clangd on a Mac `xcode-select --install`, on Linux the distribution's `clangd` package. Once it is installed, lighted starts it when its window comes back to the front, or a file of that language is opened.
 
 ### Language packs
 
@@ -457,6 +457,10 @@ About packs:
   | `zig` | `zls` | the release that fits your Zig |
   | `swift` | `sourcekit-lsp` | comes with Swift: on a Mac with Xcode or `xcode-select --install`, elsewhere with the toolchain from swift.org |
   | `svelte` | `svelteserver --stdio` | `npm install -g svelte-language-server` |
+  | `vue` | `vue-language-server --stdio` | `npm install -g @vue/language-server typescript-language-server typescript@6` |
+  | `astro` | `astro-ls --stdio` | `npm install -g @astrojs/language-server typescript@6` |
+
+- Vue's and Astro's servers use the project's TypeScript, or if it has none (or version 7, which they cannot use), the one installed with them. For Vue, lighted runs TypeScript's server beside Vue's own. Astro's formats only in a project that has `prettier` and `prettier-plugin-astro`.
 
 - A pack for a language lighted knows takes its place, and keeps the built-in language server.
 

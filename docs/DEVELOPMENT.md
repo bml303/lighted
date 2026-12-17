@@ -168,6 +168,7 @@ attributes of that line — no extra render passes.
 - `src/highlight.rs` — query-based tree-sitter highlighting: loads a `.scm` query (Zed asset or bundled), runs it, emits colored byte-range spans.
 - `src/theme.rs` — Zed theme JSON loader: picks up themes from Zed's extensions dir (or `$LIGHTED_THEME`), falls back to a built-in palette.
 - `src/lsp.rs` — minimal LSP client: JSON-RPC over stdio, reader thread, `publishDiagnostics` parsing.
+- `src/web_servers.rs` — what the servers of Vue and Astro need to start: where TypeScript is, and for Vue two servers behind one client. The test with the real ones, if they are on the PATH: `cargo test vues_and_astros -- --ignored`.
 - `src/project.rs` — the project's file list (`git ls-files`, or a directory walk), fuzzy ranking of paths for the file finder, and the project-wide text search.
 - `src/find.rs` — find in file: smart-case matching and next/previous selection (pure functions).
 - `src/line_input.rs` — a one-line input with a cursor and a selection: what is typed in the palette.

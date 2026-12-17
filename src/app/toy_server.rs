@@ -40,7 +40,7 @@ pub(crate) fn start(
         .name("toy-server".into())
         .spawn(move || server.serve(input))
         .ok()?;
-    LspClient::connect(from_server, to_server, None, root_uri, wake)
+    LspClient::connect(from_server, to_server, None, Value::Null, root_uri, wake)
 }
 
 struct Server {

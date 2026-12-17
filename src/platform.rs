@@ -666,6 +666,23 @@ pub(crate) fn command(program: &str) -> std::process::Command {
     std::process::Command::new(program)
 }
 
+/// The file `program` is, links followed: a path as it is, a name looked
+/// up on the PATH (as `command` does).
+pub(crate) fn locate(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = if program.contains(std::path::is_separator) {
+        PathBuf::from(program)
+    } else if cfg!(windows) {
+        let extensions = std::env::var("PATHEXT").unwrap_or_default();
+        find_on_path(program, &path, &extensions, |file| file.is_file())?
+    } else {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(program))
+            .find(|file| file.is_file())?
+    };
+    canonicalize(found).ok()
+}
+
 /// Where Windows' command line would find `program`: in the folders of
 /// `path` (a PATH), as it is or with one of the `extensions` (a PATHEXT,
 /// such as `.COM;.EXE;.BAT;.CMD`), the first that `exists`. A name with a

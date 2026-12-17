@@ -70,6 +70,7 @@ mod stress;
 mod terminal;
 mod theme;
 mod view;
+mod web_servers;
 mod writer;
 
 use app::Application;

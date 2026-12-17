@@ -428,9 +428,7 @@ impl Application {
             preview_highlighters: HashMap::new(),
             watcher,
             lsp_wakeup: Some(wakeup),
-            start_server: Some(|program, args, root, wake| {
-                crate::lsp::LspClient::spawn(program, args, root, wake)
-            }),
+            start_server: Some(crate::web_servers::start),
             mcp,
             #[cfg(target_os = "macos")]
             mac_menu: None,

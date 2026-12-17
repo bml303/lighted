@@ -371,6 +371,25 @@ const PACK_SERVERS: &[(&str, Server)] = &[
             root_markers: &["package.json"],
         },
     ),
+    // (These two take more to start: see `crate::web_servers`.)
+    (
+        "vue",
+        Server {
+            program: "vue-language-server",
+            args: &["--stdio"],
+            language_id: "vue",
+            root_markers: &["package.json"],
+        },
+    ),
+    (
+        "astro",
+        Server {
+            program: "astro-ls",
+            args: &["--stdio"],
+            language_id: "astro",
+            root_markers: &["package.json"],
+        },
+    ),
     (
         "swift",
         Server {
@@ -493,9 +512,14 @@ pub(crate) fn install_hint(program: &str) -> Option<Install> {
     Some(match program {
         "rust-analyzer" => Install::Run("rustup component add rust-analyzer"),
         "pyright-langserver" => Install::Run("npm install -g pyright"),
+        // (TypeScript 7 no longer has what these three load of it.)
         "typescript-language-server" => {
-            Install::Run("npm install -g typescript-language-server typescript")
+            Install::Run("npm install -g typescript-language-server typescript@6")
         }
+        "vue-language-server" => Install::Run(
+            "npm install -g @vue/language-server typescript-language-server typescript@6",
+        ),
+        "astro-ls" => Install::Run("npm install -g @astrojs/language-server typescript@6"),
         "gopls" => Install::Run("go install golang.org/x/tools/gopls@latest"),
         #[cfg(target_os = "macos")]
         "clangd" => Install::Run("xcode-select --install"),
