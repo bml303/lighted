@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The grammars of language packs are WebAssembly, which wasmtime
+	     compiles to machine code when a file needs one. The hardened
+	     runtime kills a process that makes memory executable unless it is
+	     allowed to. (allow-jit is not enough: wasmtime does not map that
+	     memory with MAP_JIT.) -->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>

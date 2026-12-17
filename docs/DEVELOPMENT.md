@@ -10,7 +10,7 @@ cargo run -- path/to/file  # opens a file
 cargo run -- path/to/dir   # opens a folder in the file tree, with its tabs
 ```
 
-For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer and a C compiler (for the tree-sitter grammars).
+For a build to keep, `cargo build --release` makes `target/release/lighted` (optimized, stripped; it needs nothing beside it). Building takes Rust 1.100 or newer, a C compiler (for the tree-sitter grammars) and CMake (wasmtime's build runs it, for its C headers; on a Mac it is not there by itself: `brew install cmake`).
 
 On a Mac, to build the app yourself: `cargo build --release && scripts/package-macos.sh` writes the zip to `target/dist/`.
 
