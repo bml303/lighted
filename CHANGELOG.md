@@ -2,6 +2,22 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.0
+
+**Language packs**: languages lighted does not know, added without a new lighted (#119 to #122). A pack is a folder in the config folder, laid out as Zed's language extensions are; the [guide](docs/GUIDE.md#language-packs) says how to get and make them.
+
+- **A script installs them**: `scripts/language-pack.sh java csharp zig svelte` builds the grammars the extensions name and puts the packs in place. Those four bring ten languages, Gradle and C#'s project files among them. Run again, it updates them.
+- **A pack gives a language** its colors, the languages embedded in it (TypeScript and CSS in Svelte), its comment marks and its name in Markdown code blocks and snippets. Its grammar is WebAssembly, compiled when the first file needs it.
+- **Language servers for packs**: for Java, C#, Zig and Svelte lighted knows the usual server (`jdtls`, `csharp-ls`, `zls`, `svelteserver`) and starts it if it is installed.
+- **Another language server, or none**: the table `[servers]` in the settings names the server of any language, with its arguments. Saving applies it: the old server is stopped, and the new one gets the documents that are open.
+- **What is wrong with a pack** is said in the status bar, and the other packs are read all the same.
+- **Not yet in the Mac app as downloaded**: packs are tested on the Mac, but not in the signed app, which may not let their grammars run. That is for a later release.
+- The download is larger, by about 3 MB: the WebAssembly runtime that runs the grammars.
+
+And a fix:
+
+- **Ctrl+, with the settings file open** no longer writes behind its tab: the settings it did not have yet were added to the file on disk, and saving the tab was then refused as overwriting another program's change.
+
 ## 0.13.1
 
 No new features: two fixes. Every command is now tested in the whole app, with keys and clicks as you make them (#105 to #117), which is how both were found.
