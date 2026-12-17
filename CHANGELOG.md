@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.2
+
+**Colors inside colors**: where a colored part holds others, each now has its own color, as in Zed. Until now the outermost one covered what was in it.
+
+- **TOML** gains the most: values, numbers, `true` and the comments after them no longer have the color of the key.
+- **Code in strings** is colored: `${…}` in JavaScript and TypeScript, Python's f-strings, `"$VAR"` in shell scripts.
+- **Smaller changes**: strings and numbers in Rust's and Swift's attributes, the units in CSS, and the backticks in Markdown, which are grey now.
+- **Vue and Astro** are new among the language packs (Get Language Pack…; 0.14.1 offers them too). In Vue's tags, attributes and their values now have colors of their own.
+
 ## 0.14.1
 
 **Get Language Pack…**, in the command palette and the File menu: language packs downloaded by lighted itself.
