@@ -26,7 +26,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 | **MCP interface** | An AI coding agent sees what the editor knows (0.3.0), proposes changes for you to review (0.4.0), uses the language servers' refactorings (0.5.0), asks you questions (0.6.0) and runs commands where you see them (0.6.1), and is told what you have open with every prompt (0.6.2); and gets what you send it with Alt+S, an experiment (0.6.3); then terminal tabs (0.7.0), the terminal's selection for the agent (0.7.1), rejecting with a reason (0.7.2), a review tab that follows its file (0.7.3) and command-only code actions held for review (0.7.4) | Done: 14 sessions, released as 0.7.4 |
 | **Custom title bar** | An opt-in title bar of lighted's own, with the menus in it, on Linux | Done: 1 session (0.7.5) |
 | **macOS** | lighted on a Mac: built and tested there, with Cmd for the editor's shortcuts, the Mac's own way of finding the shell, the PATH and the config, and a signed app to download | 4–6 sessions, plus the Apple Developer setup; done in 0.8.0 to 0.8.2 |
-| **Language packs** | More languages without code: a grammar compiled to WASM, its queries and a few settings, in a folder lighted reads at startup, in the layout of Zed's language extensions | 3–5 sessions |
+| **Language packs** | More languages without code: a grammar compiled to WASM, its queries and a few settings, in a folder lighted reads at startup, in the layout of Zed's language extensions; their language servers, also any language's from the settings; a script that installs them | Done: 2 sessions, released as 0.14.0; the signed Mac app still to check |
 | **Plugin API** | Plugins that run code, as WASM components with a WIT interface of our own, as the README's plugin strategy decides; only for what language packs and settings cannot do | A design project; weeks rather than sessions |
 | **Stabilizing (0.13)** | No new features: the bugs daily use turns up, and whole kinds of them looked for on purpose (what the event loop waits on, who gets which key); a test for every fix | Until its exit rule holds, weeks rather than sessions |
 | **1.0** | What a 1.x update promises not to break (settings, keymap, command line, MCP tools); large files and unsaved changes after a crash; the platforms' last steps; a front page for users | 3–5 sessions, plus the decisions |
@@ -36,7 +36,7 @@ Beyond the original plan: git (markers, diffs, staging, commits, branches, blame
 - **macOS** and **Windows**: see the sections at the end. macOS was the first platform after Linux, because it could be tested on real hardware; Windows followed.
 - **Language packs**: see the section at the end. Next after macOS: the languages lighted does not know are what you miss most, and adding one needs data, not code.
 - **Plugin API**: Zed themes and highlight queries, which need no plugin code, are already read directly, and language packs add whole languages the same way. What is left is plugins that run code; whether they are needed is decided once language packs are in use.
-- **Stabilizing** and **1.0**: see the section at the end. 1.0 after 0.13, which is for bugs only.
+- **Stabilizing** and **1.0**: see the section at the end. 1.0 after stabilizing, which 0.14.0 interrupted for the language packs and which goes on in 0.14.x.
 
 ## MCP interface
 
@@ -299,6 +299,8 @@ So 0.13 adds no features. It is for:
 
 It ends when its exit rule holds: two to three weeks of daily use on the Mac and on Windows without a bug that loses work or freezes the window. Then a release candidate for 1.0.
 
+0.14.0 brought the language packs in between, a feature after all. Stabilizing goes on in 0.14.x, bugs only, with the same exit rule; the packs are part of what daily use is to try.
+
 ### The way there
 
-0.10.x for what daily use turns up; 0.11 (done) with formatting of JSON, YAML and TOML by lighted itself, and files of a megabyte on one line opened and typed in quickly; 0.12 (done) with large files, crash safety (and hot exit) and the compatibility section; then 0.13 to stabilize (above), and 1.0 after a release candidate. First for 1.0: the platforms' last steps (Windows signing, the oldest systems supported written down), then the front page for users.
+0.10.x for what daily use turns up; 0.11 (done) with formatting of JSON, YAML and TOML by lighted itself, and files of a megabyte on one line opened and typed in quickly; 0.12 (done) with large files, crash safety (and hot exit) and the compatibility section; then 0.13 to stabilize (above), interrupted by 0.14 with the language packs and continued in 0.14.x, and 1.0 after a release candidate. First for 1.0: the platforms' last steps (Windows signing, the oldest systems supported written down), then the front page for users.
