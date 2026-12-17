@@ -798,32 +798,54 @@ fn line_spans(
     lines: &[String],
     rows: &Range<usize>,
 ) -> Vec<Vec<LineSpan>> {
-    // Where captures nest, the outermost wins: order them by start,
-    // longer first on ties, and drop any that begin inside one already
-    // taken. (Syntax nodes never partially overlap.)
+    // Where captures nest, the innermost wins: what is around it keeps its
+    // color before and after. So they are ordered by start, the outer ones
+    // first, and laid on top of each other. (Syntax nodes never partially
+    // overlap.) Of several captures of one node, the first found counts.
+    captures.retain(|(start, end, _)| start < end);
     captures.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    captures.dedup_by_key(|(start, end, _)| (*start, *end));
     let mut spans = vec![Vec::new(); rows.len()];
-    let mut taken_until = Point::new(0, 0);
-    for (start, end, color) in captures {
-        if start < taken_until {
-            continue;
-        }
-        taken_until = end;
-        // Cut the capture into one span per line it covers.
-        for row in start.row.max(rows.start)..(end.row + 1).min(rows.end) {
+    // One span per line that `from..to` covers.
+    let mut paint = |from: Point, to: Point, color: Rgb| {
+        for row in from.row.max(rows.start)..(to.row + 1).min(rows.end) {
             let line = &lines[row];
-            let from = if row == start.row { start.column } else { 0 };
-            let to = if row == end.row {
-                end.column.min(line.len())
+            let start = if row == from.row { from.column } else { 0 };
+            let end = if row == to.row {
+                to.column.min(line.len())
             } else {
                 line.len()
             };
-            if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
+            if start < end && line.is_char_boundary(start) && line.is_char_boundary(end) {
                 spans[row - rows.start].push(LineSpan {
-                    range: from..to,
+                    range: start..end,
                     color,
                 });
             }
+        }
+    };
+    // The captures around `at`, the innermost last; all before it is done.
+    let mut around: Vec<(Point, Rgb)> = Vec::new();
+    let mut at = Point::new(0, 0);
+    for (start, end, color) in captures {
+        while let Some(&(until, outer)) = around.last() {
+            let to = until.min(start);
+            if at < to {
+                paint(at, to, outer);
+                at = to;
+            }
+            if until > start {
+                break;
+            }
+            around.pop();
+        }
+        at = start;
+        around.push((end, color));
+    }
+    while let Some((until, outer)) = around.pop() {
+        if at < until {
+            paint(at, until, outer);
+            at = until;
         }
     }
     spans
@@ -1235,6 +1257,67 @@ mod tests {
     }
 
     #[test]
+    fn what_is_inside_a_capture_has_its_own_color() {
+        let theme = Theme::default();
+        let color = |scope: &str| color_for(&theme.syntax, scope).unwrap();
+        let check = |name: &str, source: &str, wanted: &[(usize, &str, &str)]| {
+            let spans = spans_of(Some(name), source);
+            for (row, text, scope) in wanted {
+                let span = (*row, text.to_string(), color(scope));
+                assert!(spans.contains(&span), "{name}: {span:?} in {spans:?}");
+            }
+        };
+        // (The whole pair is a property to TOML's query.)
+        let toml = "a = \"x\" # c\nb = [1,\n  true]";
+        check(
+            "a.toml",
+            toml,
+            &[
+                (0, "\"x\"", "string"),
+                (0, "# c", "comment"),
+                (1, "1", "number"),
+                (2, "true", "boolean"),
+            ],
+        );
+        // What is around it goes on after it, also on another line.
+        let js = "`a ${f(1)} b\n${2} c`";
+        check(
+            "a.js",
+            js,
+            &[
+                (0, "`a ", "string"),
+                (0, "f", "function"),
+                (0, "1", "number"),
+                (0, " b", "string"),
+                (1, "2", "number"),
+                (1, " c`", "string"),
+            ],
+        );
+    }
+
+    #[test]
+    fn captures_are_laid_on_top_of_each_other() {
+        let at = |row, column| Point::new(row, column);
+        let color = |n: u8| (n, n, n);
+        let captures = vec![
+            (at(0, 4), at(0, 6), color(3)),
+            (at(0, 1), at(1, 4), color(1)),
+            (at(0, 2), at(0, 6), color(2)),
+            (at(0, 2), at(0, 6), color(9)), // the same node again
+            (at(1, 0), at(1, 2), color(4)),
+            (at(1, 3), at(1, 3), color(9)), // empty
+            (at(1, 4), at(1, 5), color(5)),
+        ];
+        let text = lines("abcdefgh\nabcdef");
+        let spans: Vec<Vec<_>> = line_spans(captures, &text, &(0..2))
+            .into_iter()
+            .map(|row| row.into_iter().map(|s| (s.range, s.color.0)).collect())
+            .collect();
+        assert_eq!(spans[0], [(1..2, 1), (2..4, 2), (4..6, 3), (6..8, 1)]);
+        assert_eq!(spans[1], [(0..2, 4), (2..4, 1), (4..5, 5)]);
+    }
+
+    #[test]
     fn spans_within_a_line_are_ordered_and_do_not_overlap() {
         let theme = Theme::default();
         let source = lines(include_str!("highlight.rs"));
@@ -1420,7 +1503,8 @@ mod tests {
         assert!(has(&spans, "def", "keyword"), "{spans:?}");
         assert!(has(&spans, "let", "keyword"), "{spans:?}");
         // Inline markup, and the heading around it keeps its color.
-        assert!(has(&spans, "`code`", "text.literal"), "{spans:?}");
+        assert!(has(&spans, "code", "text.literal"), "{spans:?}");
+        assert!(has(&spans, "title", "text.title"), "{spans:?}");
         assert!(has(&spans, "http://x.y", "text.uri"), "{spans:?}");
         assert!(has(&spans, "A ", "text.title"), "{spans:?}");
     }
@@ -1574,6 +1658,12 @@ mod tests {
             "x", "'", "`", "/*", "*/", "//", "(", ")", "{", "}", "${", "1", "é", "\n",
         ];
         edits_match_a_fresh_highlight("a.js", &js, &snippets, 12);
+        // One capture around the whole line, others inside it.
+        let toml = format!("a = [{}]", "{b = \"c\", d = [1, true]}, ".repeat(80));
+        let snippets = [
+            "x", "'", "\"", "\"\"\"", "#", "[", "]", "{", "}", ",", "=", "1", "é", "\n",
+        ];
+        edits_match_a_fresh_highlight("a.toml", &toml, &snippets, 12);
     }
 
     const MARKDOWN: &str = "---\ntitle: x\n---\n\n# A *title* here\n\nSome `code` and **bold** text,\n\
