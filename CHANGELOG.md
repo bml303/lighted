@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.3
+
+**Language servers for Vue and Astro**: errors, completions, hover, definitions and renaming in `.vue` and `.astro` files, for those who have their language packs (Get Language Pack…).
+
+- **Vue** takes two servers, its own for the template and the styles and TypeScript's for the rest. lighted runs both, as one: `npm install -g @vue/language-server typescript-language-server typescript@6`.
+- **Astro**: `npm install -g @astrojs/language-server typescript@6`.
+- **Scripts in a Vue project** can import `.vue` files without an error, if Vue's server is installed.
+- **TypeScript 6, not 7**: these servers, and the one for JavaScript and TypeScript, do not work with version 7. What the status bar says to install now asks for 6.
+
 ## 0.14.2
 
 **Colors inside colors**: where a colored part holds others, each now has its own color, as in Zed. Until now the outermost one covered what was in it.
