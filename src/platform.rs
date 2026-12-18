@@ -70,6 +70,38 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Rename `from` to `to`, as `std::fs::rename` does. On Windows, where a
+/// file or folder cannot be renamed while a program has it (or something in
+/// it) open, with patience: what has it is often a virus scanner, or a git
+/// of lighted's own running in the folder, and done in a moment.
+pub(crate) fn rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        };
+        // (Not longer: the window waits along. Access is denied for good
+        // too, which cannot be told from a folder in use.)
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let Err(err) = std::fs::rename(from, to) else {
+                return Ok(());
+            };
+            let in_use = matches!(
+                err.raw_os_error().map(|code| code as u32),
+                Some(ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION)
+            );
+            if !in_use || Instant::now() >= deadline {
+                return Err(err);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(not(windows))]
+    std::fs::rename(from, to)
+}
+
 /// An environment variable's value, unless it is missing or empty.
 fn env_dir(name: &str) -> Option<PathBuf> {
     var_os(name)
@@ -722,6 +754,34 @@ fn find_on_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_in_use_for_a_moment_is_renamed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("lighted-in-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (from, to) = (dir.join("new"), dir.join("old"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("b.txt"), "b").unwrap();
+        // (Shared with nobody, as a scanner may have it.)
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(from.join("b.txt"))
+            .unwrap();
+        assert!(std::fs::rename(&from, &to).is_err(), "it is not in use");
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        rename(&from, &to).unwrap();
+        other.join().unwrap();
+        assert!(to.join("b.txt").is_file() && !from.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Makes Windows' icon, `assets/windows/lighted.ico`, from lighted's
     /// SVG icon: run it when the SVG changes (the icon is kept in the
