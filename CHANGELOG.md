@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.4
+
+**Files in use on Windows**: a file or folder cannot be renamed there while another program has it open, a virus scanner say, often only for a moment. lighted now waits for that moment.
+
+- **Rename…** and installing a language pack try for up to a second before they say that it did not work.
+- **Saving** waits up to a fifth of a second before it writes into the file as it is, where a crash in the middle could cut it off. lighted's own files and the backups of unsaved changes wait as long.
+- **Zig's language server**: the status bar says where `zls` comes from, and the guide which version to take and where to put it. This one is for all systems.
+
 ## 0.14.3
 
 **Language servers for Vue and Astro**: errors, completions, hover, definitions and renaming in `.vue` and `.astro` files, for those who have their language packs (Get Language Pack…).
