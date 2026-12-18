@@ -454,11 +454,13 @@ About packs:
   |---|---|---|
   | `java` | `jdtls` | Eclipse JDT Language Server (it needs a recent Java itself); on a Mac `brew install jdtls` |
   | `csharp` | `csharp-ls` | `dotnet tool install --global csharp-ls` |
-  | `zig` | `zls` | the release that fits your Zig |
+  | `zig` | `zls` | the [release](https://github.com/zigtools/zls/releases) for your Zig: see below |
   | `swift` | `sourcekit-lsp` | comes with Swift: on a Mac with Xcode or `xcode-select --install`, elsewhere with the toolchain from swift.org |
   | `svelte` | `svelteserver --stdio` | `npm install -g svelte-language-server` |
   | `vue` | `vue-language-server --stdio` | `npm install -g @vue/language-server typescript-language-server typescript@6` |
   | `astro` | `astro-ls --stdio` | `npm install -g @astrojs/language-server typescript@6` |
+
+- `zls` has to fit your Zig: `zig version` says which one you have, and the `zls` of the same version (for Zig 0.17.1, 0.17.1) is the one to take. Download the archive for your system from its [releases](https://github.com/zigtools/zls/releases), and put the `zls` in it (`zls.exe` on Windows) in a folder on your `PATH`, such as `~/.local/bin` on Linux. After an update of Zig to another 0.x, update `zls` too.
 
 - Vue's and Astro's servers use the project's TypeScript, or if it has none (or version 7, which they cannot use), the one installed with them. For Vue, lighted runs TypeScript's server beside Vue's own. Astro's formats only in a project that has `prettier` and `prettier-plugin-astro`.
 

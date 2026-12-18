@@ -530,7 +530,7 @@ pub(crate) fn install_hint(program: &str) -> Option<Install> {
         #[cfg(not(target_os = "macos"))]
         "jdtls" => Install::From("Eclipse JDT Language Server"),
         "csharp-ls" => Install::Run("dotnet tool install --global csharp-ls"),
-        "zls" => Install::From("the release that fits your Zig"),
+        "zls" => Install::From("the release for your Zig (github.com/zigtools/zls)"),
         #[cfg(target_os = "macos")]
         "sourcekit-lsp" => Install::Run("xcode-select --install"),
         #[cfg(not(target_os = "macos"))]
