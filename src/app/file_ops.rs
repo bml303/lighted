@@ -335,7 +335,7 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
     }
     let parent = to.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)
-        .and_then(|()| std::fs::rename(from, to))
+        .and_then(|()| crate::platform::rename(from, to))
         .map_err(|err| format!("Could not rename {}: {err}", from.display()))
 }
 

@@ -813,6 +813,11 @@ fn files_are_made_renamed_and_deleted<D: Drive>() {
     run(&mut t, Command::RenameFile);
     t.type_text("old");
     t.press("enter");
+    let notice = t.notice();
+    assert!(
+        t.folder().join("old/b.txt").is_file() && !t.folder().join("new").exists(),
+        "the folder was not renamed: {notice:?}"
+    );
     t.focus_document();
     t.open_file("old/b.txt");
     assert_eq!(panes(&mut t), [["y.txt", "b.txt"]]);
