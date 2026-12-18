@@ -149,7 +149,7 @@ pub(crate) fn disown_previous(dir: &Path, pid: u32) -> usize {
             .and_then(|id| id.parse::<u64>().ok());
         if let Some(id) = id {
             let left = file.with_file_name(format!("left-{pid}-{id}-{now}.backup"));
-            if std::fs::rename(&file, left).is_ok() {
+            if crate::platform::rename_soon(&file, &left).is_ok() {
                 disowned += 1;
             }
         }
@@ -236,7 +236,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
         let mut file = std::fs::File::create(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        std::fs::rename(&temporary, path)
+        crate::platform::rename_soon(&temporary, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -267,7 +267,7 @@ fn temporary_beside(path: &Path) -> std::io::Result<PathBuf> {
 /// be written (it is then not, and that is the error), one whose group
 /// or attributes cannot be given to a new file, one in a folder where no
 /// file can be made, and on Windows a hidden or system file and one that
-/// another program holds open.
+/// another program keeps open.
 ///
 /// If the new file cannot be written (the disk is full, say), that is the
 /// error, and the file stays as it was: writing it in place then would
@@ -327,7 +327,7 @@ fn write_file_with(
         return Err(err);
     }
     drop(file);
-    if std::fs::rename(&temporary, &target).is_err() {
+    if crate::platform::rename_soon(&temporary, &target).is_err() {
         let _ = std::fs::remove_file(&temporary);
         return std::fs::write(&target, bytes);
     }
@@ -589,6 +589,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// (Written in place, it would be an error: the other program lets
+    /// nobody write.)
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_for_a_moment_is_saved_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = temp_dir("save-in-use");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&file)
+            .unwrap();
+        assert!(std::fs::write(&file, "in place").is_err(), "not in use");
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(held);
+        });
+        write_file(&file, b"new").unwrap();
+        other.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        // (And no temporary file is left.)
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

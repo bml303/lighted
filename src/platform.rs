@@ -73,17 +73,34 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 /// Rename `from` to `to`, as `std::fs::rename` does. On Windows, where a
 /// file or folder cannot be renamed while a program has it (or something in
 /// it) open, with patience: what has it is often a virus scanner, or a git
-/// of lighted's own running in the folder, and done in a moment.
+/// of lighted's own running in the folder, and done in a moment. For what
+/// someone asked for and waits for, up to a second.
 pub(crate) fn rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    rename_within(std::time::Duration::from_secs(1), from, to)
+}
+
+/// `rename` with less patience, a fifth of a second: for what happens often
+/// (a save, where another program may keep the file open for good), or by
+/// itself while someone types.
+pub(crate) fn rename_soon(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    rename_within(std::time::Duration::from_millis(200), from, to)
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn rename_within(
+    patience: std::time::Duration,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::{
             ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
         };
-        // (Not longer: the window waits along. Access is denied for good
+        // (Not for long: the window waits along. Access is denied for good
         // too, which cannot be told from a folder in use.)
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + patience;
         loop {
             let Err(err) = std::fs::rename(from, to) else {
                 return Ok(());
