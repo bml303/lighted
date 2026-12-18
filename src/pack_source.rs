@@ -158,11 +158,11 @@ pub(crate) fn install(dir: &Path, offer: &Offer, archive: &[u8]) -> Result<(), S
         language_pack::check(&new)?;
         let replaces = pack.exists();
         if replaces {
-            std::fs::rename(&pack, &old).map_err(|err| err.to_string())?;
+            crate::platform::rename(&pack, &old).map_err(|err| err.to_string())?;
         }
-        std::fs::rename(&new, &pack).map_err(|err| {
+        crate::platform::rename(&new, &pack).map_err(|err| {
             if replaces {
-                let _ = std::fs::rename(&old, &pack);
+                let _ = crate::platform::rename(&old, &pack);
             }
             err.to_string()
         })

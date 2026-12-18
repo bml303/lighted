@@ -296,7 +296,7 @@ impl Application {
         let Some(ours) = self.backups.file(editor.id) else {
             return;
         };
-        if std::fs::rename(&newest.file, &ours).is_err() {
+        if crate::platform::rename_soon(&newest.file, &ours).is_err() {
             return;
         }
         for older in &found[1..] {
@@ -372,7 +372,7 @@ impl Application {
         let mut editor = Editor::new_empty();
         let id = editor.id;
         let ours = self.backups.file(id)?;
-        std::fs::rename(&found.file, &ours).ok()?;
+        crate::platform::rename_soon(&found.file, &ours).ok()?;
         editor.replace_text(&text);
         // (Written again as this run's: see `restore_backup`.)
         self.backups.written.insert(id, (u64::MAX, Instant::now()));
