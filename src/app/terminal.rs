@@ -628,7 +628,53 @@ impl Application {
         }
     }
 
-    /// Ctrl+Shift+V: the clipboard's text to the terminal showing. A
+    /// Under Wayland winit does not say what is dropped on the window:
+    /// lighted listens for it itself.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn listen_for_drops(&mut self, window: &std::sync::Arc<winit::window::Window>) {
+        let Some(wakeup) = self.lsp_wakeup.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.drop_listener = super::wayland_drop::DropListener::start(window.clone(), tx, wakeup);
+        self.drop_rx = Some(rx);
+    }
+
+    /// The files dropped since (woken by `user_event`).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drain_drops(&mut self) {
+        while let Some(path) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.file_dropped(path);
+        }
+    }
+
+    /// On a Mac winit takes files alone: lighted takes pictures dragged from
+    /// a browser, and the thumbnails of screenshots, itself.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn listen_for_drops(&mut self, window: &winit::window::Window) {
+        let Some(wakeup) = self.lsp_wakeup.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::mac_drop::listen(window, tx, wakeup);
+        self.drop_rx = Some(rx);
+    }
+
+    /// What was dropped since (woken by `user_event`).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn drain_drops(&mut self) {
+        while let Some(file) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            match file {
+                Ok(path) => self.file_dropped(path),
+                Err(err) => self.notify(format!("Cannot take what was dropped: {err}")),
+            }
+        }
+    }
+
+    /// Ctrl+Shift+V: the clipboard's text to the terminal showing. Files
+    /// copied in a file manager are pasted as their paths, as dropped ones
+    /// are. (Asked for first: as text, a file manager gives their paths
+    /// unquoted, the Mac's their names alone, Windows' nothing.) A
     /// picture there (a screenshot copied from the Snipping Tool) becomes a
     /// PNG file, and its path is pasted, as a dropped file's is: a program
     /// in a terminal cannot be given a picture, and Claude Code takes the
@@ -637,7 +683,15 @@ impl Application {
         let Some(clipboard) = self.clipboard() else {
             return;
         };
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        let files = clipboard.get().file_list().unwrap_or_default();
+        #[cfg(all(target_os = "macos", not(test)))]
+        let files = super::mac_drop::copied_files();
         let text = match clipboard.get_text() {
+            _ if !files.is_empty() => files
+                .iter()
+                .map(|file| format!("{} ", shell_quoted(&file.to_string_lossy())))
+                .collect(),
             Ok(text) => text,
             Err(_) => match clipboard.get_image() {
                 Ok(picture) => match save_pasted_picture(&picture) {
@@ -725,11 +779,11 @@ fn word_at(row: &str, col: u16) -> Option<(u16, u16)> {
     Some((from as u16, to as u16))
 }
 
-/// Save a picture from the clipboard as a PNG file, in `pasted/` of
-/// lighted's folder in the user's runtime folder (`%LOCALAPPDATA%` on
-/// Windows), which only the user can read: a screenshot may show what no
-/// one else should see. Returns the file's path.
-fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBuf, String> {
+/// A path for a picture pasted or dropped, `what` and the time, in
+/// `pasted/` of lighted's folder in the user's runtime folder
+/// (`%LOCALAPPDATA%` on Windows), which only the user can read: a
+/// screenshot may show what no one else should see.
+pub(super) fn new_picture_path(what: &str) -> Result<std::path::PathBuf, String> {
     let dir = crate::platform::runtime_dir()
         .ok_or("no folder of the user's own to keep it in")?
         .join("lighted")
@@ -738,7 +792,12 @@ fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBu
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
-    let path = dir.join(format!("pasted-{millis}.png"));
+    Ok(dir.join(format!("{what}-{millis}")))
+}
+
+/// Save a picture from the clipboard as a PNG file. Returns its path.
+fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBuf, String> {
+    let path = new_picture_path("pasted")?.with_extension("png");
     let (width, height) = (picture.width as u32, picture.height as u32);
     let pixels = image::RgbaImage::from_raw(width, height, picture.bytes.to_vec())
         .ok_or("the clipboard's picture is not whole")?;
@@ -766,6 +825,33 @@ fn shell_quoted(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn copied_files_are_pasted_as_their_paths() {
+        use crate::app::drive::Drive;
+        use crate::command::Command;
+
+        let mut t = crate::app::testkit::TestApp::open(&[]);
+        t.with(|app| app.settings.terminal_shell = Some("/bin/sh".to_string()));
+        t.press_key_of(Command::ToggleTerminal);
+        t.type_text("unset HISTFILE\n");
+        t.type_text("printf '[%s]' ");
+        t.with(|app| {
+            let clipboard = app.clipboard().expect("the test's clipboard");
+            // (As text, a file manager gives them unquoted.)
+            clipboard.text = Some("/a b.png\n/c.txt".to_string());
+            clipboard.files = vec!["/a b.png".into(), "/c.txt".into()];
+            app.paste_into_terminal();
+        });
+        t.type_text("\n");
+        t.wait_until("the shell to print its arguments", |t| {
+            t.state(|state| {
+                let mut rows = state.terminal.buffer.lines.iter().map(|row| row.text());
+                rows.any(|row| row.contains("[/a b.png][/c.txt]"))
+            })
+        });
+    }
 
     #[test]
     fn a_pasted_picture_is_saved_as_a_png() {

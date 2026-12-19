@@ -20,6 +20,8 @@ pub(crate) mod input;
 pub(crate) mod keymap;
 pub(crate) mod language;
 #[cfg(target_os = "macos")]
+mod mac_drop;
+#[cfg(target_os = "macos")]
 mod mac_menu;
 mod mcp;
 mod navigate;
@@ -48,6 +50,8 @@ pub(crate) mod testkit;
 #[cfg(any(test, feature = "self-test"))]
 mod toy_server;
 mod watch;
+#[cfg(target_os = "linux")]
+mod wayland_drop;
 
 use std::sync::Arc;
 
@@ -325,6 +329,16 @@ pub(crate) struct Application {
     /// when that was (see `app::terminal::terminal_frame`).
     terminal_stale: bool,
     terminal_shown_at: std::time::Instant,
+    /// Hears of files dropped on the window under Wayland, and what it
+    /// heard (see `app::wayland_drop`).
+    #[cfg(target_os = "linux")]
+    drop_listener: Option<wayland_drop::DropListener>,
+    #[cfg(target_os = "linux")]
+    drop_rx: Option<std::sync::mpsc::Receiver<std::path::PathBuf>>,
+    /// The pictures dropped on the window that were not files before (see
+    /// `app::mac_drop`).
+    #[cfg(target_os = "macos")]
+    drop_rx: Option<std::sync::mpsc::Receiver<mac_drop::Dropped>>,
 }
 
 /// Wakes the event loop from another thread: winit's proxy for it, or in
@@ -490,6 +504,10 @@ impl Application {
             should_quit: false,
             terminal_stale: false,
             terminal_shown_at: std::time::Instant::now(),
+            #[cfg(target_os = "linux")]
+            drop_listener: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            drop_rx: None,
         }
     }
 }
@@ -636,14 +654,19 @@ impl winit::application::ApplicationHandler for Application {
             self.lsp_wakeup.as_ref().map(|wakeup| wakeup.0.clone());
         crate::view::render::lose_device_later(wake.clone());
         let state = match event_loop.create_window(attributes) {
-            Ok(window) => pollster::block_on(WindowState::new(
-                Arc::new(window),
-                event_loop,
-                &self.editors[0],
-                &self.theme,
-                self.initial_root.as_deref(),
-                wake,
-            )),
+            Ok(window) => {
+                let window = Arc::new(window);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                self.listen_for_drops(&window);
+                pollster::block_on(WindowState::new(
+                    window,
+                    event_loop,
+                    &self.editors[0],
+                    &self.theme,
+                    self.initial_root.as_deref(),
+                    wake,
+                ))
+            }
             Err(err) => Err(format!("cannot open a window: {err}")),
         };
         let state = match state {
@@ -837,6 +860,8 @@ impl Application {
         self.drain_watcher();
         self.drain_terminal();
         self.drain_mcp();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.drain_drops();
         #[cfg(target_os = "macos")]
         self.drain_menu();
     }

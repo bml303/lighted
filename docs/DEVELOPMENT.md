@@ -123,6 +123,8 @@ attributes of that line — no extra render passes.
   - `tabs.rs` — opening, switching and closing documents; the file tree's root.
   - `files.rs` — saving and the native Open / Save As dialogs.
   - `guard.rs` — status-bar notices and the unsaved-changes prompt.
+  - `wayland_drop.rs` — files dropped on the window under Wayland, which winit does not report: a thread with its own event queue on winit's connection.
+  - `mac_drop.rs` — pictures dropped on the window on a Mac that are not files yet (from a browser, a screenshot's thumbnail), which winit does not take: a view over winit's that draws nothing.
   - `edit.rs` — clipboard, undo/redo, select all, word deletion, layout-based motions.
   - `session.rs` — remembering what is open (on quit, and every half minute), the window's size and the terminal, and bringing it all back at the next start; the documents without a file come back with it, from backups of their own (`backups.rs`).
   - `search.rs` — find bar keys and the replace commands.

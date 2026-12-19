@@ -452,6 +452,11 @@ pub(crate) mod tests {
             ],
         );
         let (languages, _) = read_packs(&packs.0);
-        assert!(languages[0].grammar.get().is_none());
+        let Grammar::Pack(grammar) = &languages[0].grammar else {
+            panic!("not the pack's grammar");
+        };
+        // (Not by `get`, which reports it: an app in another test, running
+        // at the same time, would say so in its status bar.)
+        assert!(grammar.load().is_err());
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.14.4"
+version = "0.14.5"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -94,9 +94,19 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22.2", default-features = false }
 # Whether the menu bar was reached by a key or by a click: a function key
-# it takes goes on to the terminal when that has the keyboard.
+# it takes goes on to the terminal when that has the keyboard. And pictures
+# dropped on the window that are not files yet (app::mac_drop), for which
+# the rest is, and TIFF, as which a Mac hands pictures on.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSDragging", "NSEvent", "NSFilePromiseReceiver", "NSPasteboard", "NSResponder", "NSView"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSOperation", "NSString", "NSURL", "NSValue"] }
+block2 = "0.6"
+image = { version = "0.25", default-features = false, features = ["tiff"] }
+
+# Files dropped on the window, which winit does not report under Wayland
+# (app::wayland_drop). The version winit uses: it is winit's connection.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 # AF_UNIX sockets (Windows 10 1803 and later), for the MCP bridge: std
