@@ -119,6 +119,7 @@ impl Drive for TestApp {
 #[derive(Default)]
 pub(crate) struct Clipboard {
     pub(crate) text: Option<String>,
+    pub(crate) files: Vec<std::path::PathBuf>,
 }
 
 impl Clipboard {
@@ -136,6 +137,15 @@ impl Clipboard {
     ) -> Result<(), arboard::Error> {
         self.text = Some(text.into().into_owned());
         Ok(())
+    }
+
+    /// (arboard's way to the files: `get().file_list()`.)
+    pub(crate) fn get(&mut self) -> &mut Self {
+        self
+    }
+
+    pub(crate) fn file_list(&mut self) -> Result<Vec<std::path::PathBuf>, arboard::Error> {
+        Ok(self.files.clone())
     }
 
     pub(crate) fn get_image(&mut self) -> Result<arboard::ImageData<'static>, arboard::Error> {

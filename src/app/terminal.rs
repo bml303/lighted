@@ -628,7 +628,30 @@ impl Application {
         }
     }
 
-    /// Ctrl+Shift+V: the clipboard's text to the terminal showing. A
+    /// Under Wayland winit does not say what is dropped on the window:
+    /// lighted listens for it itself.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn listen_for_drops(&mut self, window: &std::sync::Arc<winit::window::Window>) {
+        let Some(wakeup) = self.lsp_wakeup.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.drop_listener = super::wayland_drop::DropListener::start(window.clone(), tx, wakeup);
+        self.drop_rx = Some(rx);
+    }
+
+    /// The files dropped since (woken by `user_event`).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drain_drops(&mut self) {
+        while let Some(path) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.file_dropped(path);
+        }
+    }
+
+    /// Ctrl+Shift+V: the clipboard's text to the terminal showing. Files
+    /// copied in a file manager are pasted as their paths, as dropped ones
+    /// are. (Asked for first: as text, a file manager gives their paths
+    /// unquoted, the Mac's their names alone, Windows' nothing.) A
     /// picture there (a screenshot copied from the Snipping Tool) becomes a
     /// PNG file, and its path is pasted, as a dropped file's is: a program
     /// in a terminal cannot be given a picture, and Claude Code takes the
@@ -637,7 +660,12 @@ impl Application {
         let Some(clipboard) = self.clipboard() else {
             return;
         };
+        let files = clipboard.get().file_list().unwrap_or_default();
         let text = match clipboard.get_text() {
+            _ if !files.is_empty() => files
+                .iter()
+                .map(|file| format!("{} ", shell_quoted(&file.to_string_lossy())))
+                .collect(),
             Ok(text) => text,
             Err(_) => match clipboard.get_image() {
                 Ok(picture) => match save_pasted_picture(&picture) {
@@ -766,6 +794,33 @@ fn shell_quoted(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn copied_files_are_pasted_as_their_paths() {
+        use crate::app::drive::Drive;
+        use crate::command::Command;
+
+        let mut t = crate::app::testkit::TestApp::open(&[]);
+        t.with(|app| app.settings.terminal_shell = Some("/bin/sh".to_string()));
+        t.press_key_of(Command::ToggleTerminal);
+        t.type_text("unset HISTFILE\n");
+        t.type_text("printf '[%s]' ");
+        t.with(|app| {
+            let clipboard = app.clipboard().expect("the test's clipboard");
+            // (As text, a file manager gives them unquoted.)
+            clipboard.text = Some("/a b.png\n/c.txt".to_string());
+            clipboard.files = vec!["/a b.png".into(), "/c.txt".into()];
+            app.paste_into_terminal();
+        });
+        t.type_text("\n");
+        t.wait_until("the shell to print its arguments", |t| {
+            t.state(|state| {
+                let mut rows = state.terminal.buffer.lines.iter().map(|row| row.text());
+                rows.any(|row| row.contains("[/a b.png][/c.txt]"))
+            })
+        });
+    }
 
     #[test]
     fn a_pasted_picture_is_saved_as_a_png() {

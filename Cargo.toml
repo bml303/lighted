@@ -98,6 +98,11 @@ muda = { version = "0.22.2", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 
+# Files dropped on the window, which winit does not report under Wayland
+# (app::wayland_drop). The version winit uses: it is winit's connection.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["system"] }
+
 [target.'cfg(windows)'.dependencies]
 # AF_UNIX sockets (Windows 10 1803 and later), for the MCP bridge: std
 # has them only behind an unstable feature.
