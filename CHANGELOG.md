@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.5
+
+**Files and pictures into the terminal**: copied or dropped, they arrive there as their paths, quoted where needed. A coding agent such as Claude Code takes a picture's path for the picture.
+
+- **Copied files** are pasted as their paths: copy them in the file manager, then Ctrl+Shift+V in the terminal (Cmd+V on a Mac, Ctrl+V on Windows). Until now a Mac pasted their names alone, and Windows nothing.
+- **Linux, under Wayland**: files can be dropped on the window, as they could under X11, on a Mac and on Windows. With the keyboard in the terminal their paths go there; otherwise they open in tabs.
+- **On a Mac, pictures that are not files yet** can be dropped too: one dragged from a browser, or the thumbnail of a screenshot just taken. lighted saves it as a file first.
+
 ## 0.14.4
 
 **Files in use on Windows**: a file or folder cannot be renamed there while another program has it open, a virus scanner say, often only for a moment. lighted now waits for that moment.
