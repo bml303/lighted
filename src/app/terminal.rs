@@ -648,6 +648,29 @@ impl Application {
         }
     }
 
+    /// On a Mac winit takes files alone: lighted takes pictures dragged from
+    /// a browser, and the thumbnails of screenshots, itself.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn listen_for_drops(&mut self, window: &winit::window::Window) {
+        let Some(wakeup) = self.lsp_wakeup.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::mac_drop::listen(window, tx, wakeup);
+        self.drop_rx = Some(rx);
+    }
+
+    /// What was dropped since (woken by `user_event`).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn drain_drops(&mut self) {
+        while let Some(file) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            match file {
+                Ok(path) => self.file_dropped(path),
+                Err(err) => self.notify(format!("Cannot take what was dropped: {err}")),
+            }
+        }
+    }
+
     /// Ctrl+Shift+V: the clipboard's text to the terminal showing. Files
     /// copied in a file manager are pasted as their paths, as dropped ones
     /// are. (Asked for first: as text, a file manager gives their paths
@@ -753,11 +776,11 @@ fn word_at(row: &str, col: u16) -> Option<(u16, u16)> {
     Some((from as u16, to as u16))
 }
 
-/// Save a picture from the clipboard as a PNG file, in `pasted/` of
-/// lighted's folder in the user's runtime folder (`%LOCALAPPDATA%` on
-/// Windows), which only the user can read: a screenshot may show what no
-/// one else should see. Returns the file's path.
-fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBuf, String> {
+/// A path for a picture pasted or dropped, `what` and the time, in
+/// `pasted/` of lighted's folder in the user's runtime folder
+/// (`%LOCALAPPDATA%` on Windows), which only the user can read: a
+/// screenshot may show what no one else should see.
+pub(super) fn new_picture_path(what: &str) -> Result<std::path::PathBuf, String> {
     let dir = crate::platform::runtime_dir()
         .ok_or("no folder of the user's own to keep it in")?
         .join("lighted")
@@ -766,7 +789,12 @@ fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBu
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
-    let path = dir.join(format!("pasted-{millis}.png"));
+    Ok(dir.join(format!("{what}-{millis}")))
+}
+
+/// Save a picture from the clipboard as a PNG file. Returns its path.
+fn save_pasted_picture(picture: &arboard::ImageData) -> Result<std::path::PathBuf, String> {
+    let path = new_picture_path("pasted")?.with_extension("png");
     let (width, height) = (picture.width as u32, picture.height as u32);
     let pixels = image::RgbaImage::from_raw(width, height, picture.bytes.to_vec())
         .ok_or("the clipboard's picture is not whole")?;

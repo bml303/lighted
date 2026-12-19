@@ -1937,6 +1937,7 @@ name = "lighted"
 version = "0.14.4"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
  "bytemuck",
  "cosmic-text",
  "flate2",
@@ -1948,6 +1949,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "pollster",
  "portable-pty",
  "pretty_yaml",

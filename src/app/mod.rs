@@ -20,6 +20,8 @@ pub(crate) mod input;
 pub(crate) mod keymap;
 pub(crate) mod language;
 #[cfg(target_os = "macos")]
+mod mac_drop;
+#[cfg(target_os = "macos")]
 mod mac_menu;
 mod mcp;
 mod navigate;
@@ -333,6 +335,10 @@ pub(crate) struct Application {
     drop_listener: Option<wayland_drop::DropListener>,
     #[cfg(target_os = "linux")]
     drop_rx: Option<std::sync::mpsc::Receiver<std::path::PathBuf>>,
+    /// The pictures dropped on the window that were not files before (see
+    /// `app::mac_drop`).
+    #[cfg(target_os = "macos")]
+    drop_rx: Option<std::sync::mpsc::Receiver<mac_drop::Dropped>>,
 }
 
 /// Wakes the event loop from another thread: winit's proxy for it, or in
@@ -500,7 +506,7 @@ impl Application {
             terminal_shown_at: std::time::Instant::now(),
             #[cfg(target_os = "linux")]
             drop_listener: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             drop_rx: None,
         }
     }
@@ -650,7 +656,7 @@ impl winit::application::ApplicationHandler for Application {
         let state = match event_loop.create_window(attributes) {
             Ok(window) => {
                 let window = Arc::new(window);
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 self.listen_for_drops(&window);
                 pollster::block_on(WindowState::new(
                     window,
@@ -854,7 +860,7 @@ impl Application {
         self.drain_watcher();
         self.drain_terminal();
         self.drain_mcp();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.drain_drops();
         #[cfg(target_os = "macos")]
         self.drain_menu();
