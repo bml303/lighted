@@ -168,9 +168,15 @@ enum Offered {
     Picture,
 }
 
-/// The best of what `pasteboard` has: a file as it is, with its name,
-/// rather than a picture made anew.
-fn offered(pasteboard: &NSPasteboard) -> Option<Offered> {
+/// The files copied in the Finder. (Not asked of arboard, which takes the
+/// path of a web link for a file's: see `files_on`.)
+#[cfg(not(test))]
+pub(crate) fn copied_files() -> Vec<PathBuf> {
+    files_on(&NSPasteboard::generalPasteboard())
+}
+
+/// The files `pasteboard` names.
+fn files_on(pasteboard: &NSPasteboard) -> Vec<PathBuf> {
     // SAFETY: the key is a constant, its value a number, as it must be.
     let urls = unsafe {
         let files_only = NSDictionary::<NSString, AnyObject>::from_slices(
@@ -182,11 +188,20 @@ fn offered(pasteboard: &NSPasteboard) -> Option<Offered> {
             Some(&files_only),
         )
     };
-    let files: Vec<PathBuf> = urls
-        .iter()
+    urls.iter()
         .flat_map(|urls| urls.iter())
-        .filter_map(|url| url.downcast::<NSURL>().ok()?.to_file_path())
-        .collect();
+        .filter_map(|url| url.downcast::<NSURL>().ok())
+        // (Asked for files only, macOS 15 gives web links all the same; and
+        // `https://example.com/a.png` has a path too, `/a.png`.)
+        .filter(|url| url.isFileURL())
+        .filter_map(|url| url.to_file_path())
+        .collect()
+}
+
+/// The best of what `pasteboard` has: a file as it is, with its name,
+/// rather than a picture made anew.
+fn offered(pasteboard: &NSPasteboard) -> Option<Offered> {
+    let files = files_on(pasteboard);
     if !files.is_empty() {
         return Some(Offered::Files(files));
     }
@@ -335,6 +350,7 @@ mod tests {
         let text = NSString::from_str("public.utf8-plain-text");
         let link = NSString::from_str("public.url");
         let board = Board::with(&[(&text, b"hello"), (&link, b"https://example.com/a.png")]);
+        assert_eq!(files_on(&board.0), [] as [PathBuf; 0]);
         assert!(offered(&board.0).is_none());
     }
 }

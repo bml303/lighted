@@ -683,7 +683,10 @@ impl Application {
         let Some(clipboard) = self.clipboard() else {
             return;
         };
+        #[cfg(not(all(target_os = "macos", not(test))))]
         let files = clipboard.get().file_list().unwrap_or_default();
+        #[cfg(all(target_os = "macos", not(test)))]
+        let files = super::mac_drop::copied_files();
         let text = match clipboard.get_text() {
             _ if !files.is_empty() => files
                 .iter()
