@@ -42,14 +42,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core mesa-vulkan-drivers
 
+      # By the dependencies, without lighted's own version, which changes
+      # with every release: a new set of caches each time (8 GB) pushed the
+      # old ones out of the space GitHub gives. And by the compiler's
+      # version: what another one built is of no use, and a cache whose key
+      # is found is not saved again.
+      - name: Cache key
+        id: key
+        shell: bash
+        run: |
+          rust=$(rustc --version | cut -d' ' -f2)
+          lock=$(sed '/^name = "lighted"/{n;d;}' Cargo.lock | git hash-object --stdin)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ matrix.os }}-
+          key: cargo-${{ matrix.os }}-${{ steps.key.outputs.rust }}-${{ steps.key.outputs.lock }}
+          restore-keys: cargo-${{ matrix.os }}-${{ steps.key.outputs.rust }}-
 
       - name: Format
         run: cargo fmt --check
@@ -69,9 +83,10 @@ jobs:
         run: cargo build --locked --release
 
       # Unusual and large text (src/stress.rs), in release, one test at a
-      # time: they compare how long twice the work takes.
+      # time: they compare how long twice the work takes. On main only: they
+      # take minutes, and few changes are to what they test.
       - name: Stress tests
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'push'
         # (A block: in a plain value, "stress:: --" would be read as a key.)
         run: |
           cargo test --locked --release stress:: -- --ignored --test-threads=1
