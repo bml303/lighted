@@ -25,17 +25,27 @@ use std::sync::mpsc::{Sender, channel};
 
 use serde_json::{Value, json};
 
-use crate::lsp::{self, Incoming, LspClient};
+use crate::lsp::{self, Incoming, LspClient, StartFailure};
 
 /// Start the language server `program`, as `LspClient::spawn` does, with
-/// what Vue's and Astro's need. `None` if it, or something it needs, is
-/// not installed.
+/// what Vue's and Astro's need. `NotInstalled` if it, or something it
+/// needs, is not installed.
 pub(crate) fn start(
     program: &str,
     args: &[&str],
     root_uri: &str,
     wake: Box<dyn Fn() + Send>,
-) -> Option<LspClient> {
+) -> Result<LspClient, StartFailure> {
+    prepare_and_start(program, args, root_uri, wake).unwrap_or(Err(StartFailure::NotInstalled))
+}
+
+/// `start`'s work: `None` when something the server needs is missing.
+fn prepare_and_start(
+    program: &str,
+    args: &[&str],
+    root_uri: &str,
+    wake: Box<dyn Fn() + Send>,
+) -> Option<Result<LspClient, StartFailure>> {
     let name = Path::new(program).file_stem()?.to_str()?;
     let root = lsp::uri_to_path(root_uri)?;
     let options = match name {
@@ -67,7 +77,7 @@ pub(crate) fn start(
         }
         _ => Value::Null,
     };
-    LspClient::spawn(program, args, options, root_uri, wake)
+    Some(LspClient::spawn(program, args, options, root_uri, wake))
 }
 
 /// The folder with TypeScript's library: the one of the project at
@@ -131,7 +141,7 @@ fn start_pair(
     options: Value,
     root_uri: &str,
     wake: Box<dyn Fn() + Send>,
-) -> Option<LspClient> {
+) -> Option<Result<LspClient, StartFailure>> {
     let (input, to_pair) = std::io::pipe().ok()?;
     let (from_pair, output) = std::io::pipe().ok()?;
     let (tx, messages) = channel();
@@ -165,7 +175,14 @@ fn start_pair(
             stop(typescript);
         })
         .ok()?;
-    LspClient::connect(from_pair, to_pair, None, Value::Null, root_uri, wake)
+    Some(LspClient::connect(
+        from_pair,
+        to_pair,
+        None,
+        Value::Null,
+        root_uri,
+        wake,
+    ))
 }
 
 /// Read messages from `input` on a thread; `None` is its end.

@@ -558,6 +558,12 @@ pub(crate) fn missing_server(language: &str, program: &str) -> (String, Option<&
     }
 }
 
+/// What the status bar says when `language`'s server `program` is
+/// installed and did not start, and `why` ("exited at start: …").
+pub(crate) fn failed_server(language: &str, program: &str, why: &str) -> String {
+    format!("{}: {program} {why}", display_name(language))
+}
+
 /// A language's name as people write it.
 fn display_name(language: &str) -> String {
     match language {
