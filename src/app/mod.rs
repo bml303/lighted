@@ -120,6 +120,10 @@ pub(crate) struct Application {
     /// those, but for a document opened later, and for all of them when
     /// the window comes back to the front (it may be installed now).
     lsp_unavailable: HashMap<&'static str, HashSet<u64>>,
+    /// Why the servers that are installed and did not start failed, the
+    /// last time they were tried ("exited at start: …"): what the status
+    /// bar says in place of how to install them.
+    lsp_start_errors: HashMap<&'static str, String>,
     /// The servers the settings name, by language (`None`: none is to
     /// run), in place of the usual ones (see `server_for`).
     servers: HashMap<&'static str, Option<crate::language::Server>>,
@@ -411,6 +415,7 @@ impl Application {
             lsp_started_tx,
             lsp_started_rx,
             lsp_unavailable: HashMap::new(),
+            lsp_start_errors: HashMap::new(),
             servers: HashMap::new(),
             lsp_failed_at: HashMap::new(),
             lsp_hint_doc: None,

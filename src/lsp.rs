@@ -45,6 +45,86 @@ pub struct Diagnostic {
     pub raw: Value,
 }
 
+/// Why a language server is not running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StartFailure {
+    /// The program, or something it needs, is not installed: the status
+    /// bar says how to install it.
+    NotInstalled,
+    /// It was there, and did not start: what went wrong, to follow its
+    /// name ("exited at start: You must install .NET …"), with the last
+    /// it wrote to its stderr, which says more often than not.
+    Failed(String),
+}
+
+/// The most of a server's stderr kept: the end of it, for when it fails
+/// to start.
+const STDERR_KEPT: usize = 4096;
+
+/// Read what `stderr` writes for as long as it does (a server that logs
+/// there must not fill the pipe and stop), keeping only its end: in the
+/// buffer returned, which the thread, also returned, writes to.
+fn keep_end_of(
+    mut stderr: impl Read + Send + 'static,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    Option<std::thread::JoinHandle<()>>,
+) {
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = kept.clone();
+    let reader = std::thread::Builder::new()
+        .name("lsp-stderr".into())
+        .spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut chunk) {
+                let Ok(mut kept) = into.lock() else { return };
+                kept.extend_from_slice(&chunk[..n]);
+                let over = kept.len().saturating_sub(STDERR_KEPT);
+                kept.drain(..over);
+            }
+        })
+        .ok();
+    (kept, reader)
+}
+
+/// The last line a server wrote to its stderr that says something, if any:
+/// a line of text, not too long for the status bar.
+fn last_said(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .map(|line| without_colors(line).trim().to_string())
+        .rfind(|line| !line.is_empty())?;
+    let mut said: String = line.chars().take(200).collect();
+    if line.chars().count() > 200 {
+        said.push('…');
+    }
+    Some(said)
+}
+
+/// `line` without its terminal colors (`ESC [ … m`, and the other
+/// sequences of that form) and other control characters.
+fn without_colors(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.clone().next() == Some('[') {
+                // Parameters, then one final character from @ to ~.
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else if !c.is_control() || c == '\t' {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A running language server, speaking JSON-RPC over its stdio pipes.
 pub struct LspClient {
     /// Its process. (`None`: the server of a scenario, a thread. See
@@ -104,14 +184,15 @@ impl LspClient {
     /// are the server's own (`initializationOptions`; null: none).
     /// `wake` is called after every inbound message — the UI uses it to wake
     /// the event loop (winit proxy) so async diagnostics trigger a redraw.
-    /// Returns `None` if the program can't be started (e.g. not installed).
-    pub fn spawn<F>(
+    /// A program that is not installed is `NotInstalled`; one that starts
+    /// and fails says why, with the end of its stderr.
+    pub(crate) fn spawn<F>(
         program: &str,
         args: &[&str],
         options: Value,
         root_uri: &str,
         wake: F,
-    ) -> Option<LspClient>
+    ) -> Result<LspClient, StartFailure>
     where
         F: Fn() + Send + 'static,
     {
@@ -119,17 +200,43 @@ impl LspClient {
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .ok()?;
-        let stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
-        Self::connect(stdout, stdin, Some(child), options, root_uri, wake)
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => StartFailure::NotInstalled,
+                _ => StartFailure::Failed(format!("could not be started: {err}")),
+            })?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(StartFailure::Failed(
+                "could not be started: no pipes".into(),
+            ));
+        };
+        let (stderr, reader) = keep_end_of(stderr);
+        Self::connect(stdout, stdin, Some(child), options, root_uri, wake).map_err(|failure| {
+            // What it wrote last, once it is all there: the server is gone
+            // (the failed client has ended it), and with it its stderr.
+            if let Some(reader) = reader {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                while !reader.is_finished() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            let said = stderr.lock().ok().and_then(|kept| last_said(&kept));
+            match (failure, said) {
+                (StartFailure::Failed(why), Some(said)) => {
+                    StartFailure::Failed(format!("{why}: {said}"))
+                }
+                (failure, _) => failure,
+            }
+        })
     }
 
     /// Perform the initialize handshake with the server that writes to
     /// `output` and reads from `input`: those of the process `child`, or
-    /// any others (see `app::toy_server`). `None` if it does not answer.
+    /// any others (see `app::toy_server`). `Failed` if it does not answer.
     pub(crate) fn connect<F>(
         output: impl Read + Send + 'static,
         input: impl Write + Send + 'static,
@@ -137,7 +244,7 @@ impl LspClient {
         options: Value,
         root_uri: &str,
         wake: F,
-    ) -> Option<LspClient>
+    ) -> Result<LspClient, StartFailure>
     where
         F: Fn() + Send + 'static,
     {
@@ -177,8 +284,10 @@ impl LspClient {
             range_formatting: false,
             backlog: Vec::new(),
         };
-        client.initialize(root_uri, options).ok()?;
-        Some(client)
+        client
+            .initialize(root_uri, options)
+            .map_err(StartFailure::Failed)?;
+        Ok(client)
     }
 
     /// The `initialize` request + `initialized` notification. It waits
@@ -595,7 +704,9 @@ impl LspClient {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        // (Its errors follow the server's name: "csharp-ls exited at start".)
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .map_err(|_| "stopped reading at start".to_string())?;
 
         // Skip notifications until the response with our id arrives.
         // (recv with a timeout guard so a confused server can't hang us,
@@ -609,14 +720,14 @@ impl LspClient {
             let msg = match self.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(m) => m,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("the server closed its output".into());
+                    return Err("closed its output at start".into());
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let now = Instant::now();
                     // (What it wrote before exiting may still be on its way.)
                     match exited_at {
                         Some(at) if now >= at + Duration::from_millis(200) => {
-                            return Err("the server exited".into());
+                            return Err("exited at start".into());
                         }
                         None if self
                             .child
@@ -628,7 +739,7 @@ impl LspClient {
                         _ => {}
                     }
                     if now >= deadline {
-                        return Err("server did not answer initialize".into());
+                        return Err("did not answer in 10 seconds".into());
                     }
                     continue;
                 }
@@ -2097,12 +2208,74 @@ mod tests {
             ("sh", &["-c", "exit 1"])
         };
         let started = std::time::Instant::now();
-        assert!(LspClient::spawn(program, args, Value::Null, "file:///", || {}).is_none());
+        let failure = LspClient::spawn(program, args, Value::Null, "file:///", || {}).err();
+        assert_eq!(
+            failure,
+            Some(StartFailure::Failed("exited at start".into()))
+        );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(3),
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// A server that is there and exits at start says why, as it wrote
+    /// to its stderr: csharp-ls, started without `DOTNET_ROOT`, says "You
+    /// must install .NET to run this application", and was taken for not
+    /// installed.
+    #[test]
+    fn a_server_that_exits_at_start_says_why() {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            (
+                "cmd",
+                &[
+                    "/c",
+                    "echo starting 1>&2 & echo You must install .NET. 1>&2 & exit 131",
+                ],
+            )
+        } else {
+            (
+                "sh",
+                &[
+                    "-c",
+                    "echo starting >&2; echo 'You must install .NET.' >&2; exit 131",
+                ],
+            )
+        };
+        let failure = LspClient::spawn(program, args, Value::Null, "file:///", || {}).err();
+        assert_eq!(
+            failure,
+            Some(StartFailure::Failed(
+                "exited at start: You must install .NET.".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_server_not_installed_is_told_from_one_that_fails() {
+        let failure = LspClient::spawn(
+            "no-such-language-server",
+            &[],
+            Value::Null,
+            "file:///",
+            || {},
+        );
+        assert_eq!(failure.err(), Some(StartFailure::NotInstalled));
+    }
+
+    #[test]
+    fn the_last_line_of_stderr_that_says_something_is_kept() {
+        assert_eq!(last_said(b""), None);
+        assert_eq!(last_said(b"\r\n  \n"), None);
+        assert_eq!(last_said(b"one\r\ntwo\r\n\r\n").as_deref(), Some("two"));
+        assert_eq!(
+            last_said(b"\x1b[1;31merror:\x1b[0m no SDK\x07").as_deref(),
+            Some("error: no SDK")
+        );
+        let long = last_said("x".repeat(300).as_bytes()).unwrap();
+        assert_eq!(long.chars().count(), 201);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

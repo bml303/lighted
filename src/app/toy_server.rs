@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::lsp::{self, Incoming, LspClient};
+use crate::lsp::{self, Incoming, LspClient, StartFailure};
 
 /// Start one, as `LspClient::spawn` starts a program (an
 /// `app::language::StartServer`).
@@ -27,19 +27,20 @@ pub(crate) fn start(
     _args: &[&str],
     root_uri: &str,
     wake: Box<dyn Fn() + Send>,
-) -> Option<LspClient> {
-    let (input, to_server) = std::io::pipe().ok()?;
-    let (from_server, output) = std::io::pipe().ok()?;
+) -> Result<LspClient, StartFailure> {
+    let failed = |why: &str| StartFailure::Failed(why.to_string());
+    let (input, to_server) = std::io::pipe().map_err(|_| failed("has no pipe"))?;
+    let (from_server, output) = std::io::pipe().map_err(|_| failed("has no pipe"))?;
     let server = Server {
         output,
-        root: lsp::uri_to_path(root_uri)?,
+        root: lsp::uri_to_path(root_uri).ok_or_else(|| failed("has no folder"))?,
         open: BTreeMap::new(),
         requests: 0,
     };
     std::thread::Builder::new()
         .name("toy-server".into())
         .spawn(move || server.serve(input))
-        .ok()?;
+        .map_err(|_| failed("has no thread"))?;
     LspClient::connect(from_server, to_server, None, Value::Null, root_uri, wake)
 }
 

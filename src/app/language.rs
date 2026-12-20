@@ -15,7 +15,7 @@ const LSP_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 /// workspace at a URI; what it is given last is called after each of the
 /// server's messages (see `LspClient::spawn`).
 pub(crate) type StartServer =
-    fn(&str, &[&str], &str, Box<dyn Fn() + Send>) -> Option<lsp::LspClient>;
+    fn(&str, &[&str], &str, Box<dyn Fn() + Send>) -> Result<lsp::LspClient, lsp::StartFailure>;
 
 /// The workspace a language server should analyze for `file`: the nearest
 /// ancestor directory containing one of `markers` (`Cargo.toml`,
@@ -50,14 +50,14 @@ pub(crate) fn server_key(server: &language::Server, file: &std::path::Path) -> S
     format!("{command} {}", root.display())
 }
 
-/// A server started on its thread, or not (`client` is `None`): for the
+/// A server started on its thread, or not (`client` says why): for the
 /// workspace `key`, first needed by document `doc`.
 pub(crate) struct Started {
     key: String,
     program: &'static str,
     language_id: &'static str,
     doc: u64,
-    client: Option<lsp::LspClient>,
+    client: Result<lsp::LspClient, lsp::StartFailure>,
 }
 
 /// Is an edit worked out for version `edit_for` of a document one for its
@@ -238,8 +238,8 @@ impl Application {
 
     /// When the active document's language server could not be started,
     /// say so in the status bar, and how to install it (a click copies
-    /// the command): each time another such document becomes the active
-    /// one.
+    /// the command), or, if it is installed, why it did not start: each
+    /// time another such document becomes the active one.
     pub(crate) fn hint_missing_server(&mut self) {
         let Some(state) = self.window_state.as_ref() else {
             return;
@@ -267,7 +267,10 @@ impl Application {
             return;
         };
         self.lsp_hint_doc = Some(id);
-        let (message, copy) = language::missing_server(language, server.program);
+        let (message, copy) = match self.lsp_start_errors.get(server.program) {
+            Some(why) => (language::failed_server(language, server.program, why), None),
+            None => language::missing_server(language, server.program),
+        };
         self.notify(message.clone());
         if let Some(state) = self.window_state.as_mut() {
             state.notice_copy = copy.map(|command| (message, command.to_string()));
@@ -283,12 +286,18 @@ impl Application {
             any = true;
             self.lsp_starting.remove(&started.key);
             match started.client {
-                Some(client) => {
+                Ok(client) => {
                     self.lsp_clients.insert(started.key, client);
                     self.lsp_unavailable.remove(started.program);
                     self.lsp_failed_at.remove(started.program);
+                    self.lsp_start_errors.remove(started.program);
                 }
-                None => self.server_not_started(started.program, started.language_id, started.doc),
+                Err(failure) => self.server_not_started(
+                    started.program,
+                    started.language_id,
+                    started.doc,
+                    failure,
+                ),
             }
         }
         if any {
@@ -298,9 +307,27 @@ impl Application {
 
     /// The server `program` could not be started for document `doc`: it
     /// is not tried again for it, nor for others right away, and the
-    /// status bar says how to install it.
-    fn server_not_started(&mut self, program: &'static str, language_id: &str, doc: u64) {
-        eprintln!("lighted: could not start {program}; no diagnostics for {language_id} files");
+    /// status bar says how to install it, or why it failed if it is
+    /// installed.
+    fn server_not_started(
+        &mut self,
+        program: &'static str,
+        language_id: &str,
+        doc: u64,
+        failure: lsp::StartFailure,
+    ) {
+        match failure {
+            lsp::StartFailure::NotInstalled => {
+                eprintln!(
+                    "lighted: {program} is not installed; no diagnostics for {language_id} files"
+                );
+                self.lsp_start_errors.remove(program);
+            }
+            lsp::StartFailure::Failed(why) => {
+                eprintln!("lighted: {program} {why}; no diagnostics for {language_id} files");
+                self.lsp_start_errors.insert(program, why);
+            }
+        }
         let tried = self.lsp_unavailable.entry(program).or_default();
         tried.insert(doc);
         self.lsp_failed_at
@@ -412,7 +439,10 @@ impl Application {
                 Ok(_) => {
                     self.lsp_starting.insert(key);
                 }
-                Err(_) => self.server_not_started(program, language_id, id),
+                Err(err) => {
+                    let failure = lsp::StartFailure::Failed(format!("could not be started: {err}"));
+                    self.server_not_started(program, language_id, id, failure)
+                }
             }
             return;
         }
@@ -563,6 +593,55 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that is installed and does not start says why in the
+    /// status bar, not how to install it: csharp-ls, started without
+    /// `DOTNET_ROOT`, was taken for not installed. One that is not
+    /// installed still says how to install it.
+    #[test]
+    fn a_server_that_fails_to_start_says_why_not_how_to_install_it() {
+        use crate::app::drive::Drive;
+        use crate::app::testkit::TestApp;
+
+        const WHY: &str = "exited at start: You must install .NET to run this application.";
+        fn fails(
+            _: &str,
+            _: &[&str],
+            _: &str,
+            _: Box<dyn Fn() + Send>,
+        ) -> Result<lsp::LspClient, lsp::StartFailure> {
+            Err(lsp::StartFailure::Failed(WHY.to_string()))
+        }
+        fn missing(
+            _: &str,
+            _: &[&str],
+            _: &str,
+            _: Box<dyn Fn() + Send>,
+        ) -> Result<lsp::LspClient, lsp::StartFailure> {
+            Err(lsp::StartFailure::NotInstalled)
+        }
+
+        let mut t = TestApp::open(&[("main.rs", "fn main() {}\n"), ("lib.rs", "")]);
+        t.with(|app| app.start_server = Some(fails));
+        t.open_file("main.rs");
+        t.wait_until("the status bar to say why", |t| t.notice().is_some());
+        assert_eq!(t.notice(), Some(format!("Rust: rust-analyzer {WHY}")));
+        assert!(
+            t.state(|state| state.notice_copy.is_none()),
+            "nothing to copy"
+        );
+
+        // Tried again for another file, now not installed: how to install it.
+        t.with(|app| {
+            app.start_server = Some(missing);
+            app.lsp_failed_at.clear();
+        });
+        t.open_file("lib.rs");
+        let hint = language::missing_server("rust", "rust-analyzer").0;
+        t.wait_until("the status bar to say how to install it", |t| {
+            t.notice().as_ref() == Some(&hint)
+        });
+    }
 
     #[test]
     fn an_edit_is_for_the_text_as_it_is_or_not_made() {
