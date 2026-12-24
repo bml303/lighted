@@ -19,9 +19,10 @@ use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, Physi
 use crate::app::drive::Drive;
 use crate::app::toy_server;
 use crate::command::Command;
+use crate::editor::PADDING;
 use crate::key::KeyPress;
 use crate::mcp::socket;
-use crate::view::layout::{MENU_BAR_HEIGHT, TAB_BAR_HEIGHT};
+use crate::view::layout::{MENU_BAR_HEIGHT, SIDEBAR_LINE_HEIGHT, TAB_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::palette::PaletteMode;
 
 /// The scenarios: a list of them for the self-test (`all`), and a test of
@@ -68,6 +69,8 @@ scenarios! {
     the_file_tree_is_gone_through_with_the_keyboard,
     tabs_are_gone_through_opened_and_closed,
     files_are_made_renamed_and_deleted,
+    files_can_be_dropped_into_the_file_tree,
+    a_drop_over_a_taken_name_asks_before_replacing,
     files_are_opened_and_saved_under_other_names,
     a_file_is_found_by_its_name,
     a_folder_left_comes_back_with_its_tabs,
@@ -837,6 +840,310 @@ fn files_are_made_renamed_and_deleted<D: Drive>() {
     assert!(!t.folder().join("old/b.txt").exists());
     assert_eq!(panes(&mut t), [["y.txt"]]);
     assert!(!tree(&mut t).contains(&"b.txt".to_string()));
+}
+
+fn files_can_be_dropped_into_the_file_tree<D: Drive>() {
+    let mut t = D::open(&[
+        ("dir/existing.txt", "old\n"),
+        ("source/a.txt", "a\n"),
+        ("source/folder/b.txt", "b\n"),
+        ("source/from-file.txt", "file\n"),
+        ("source/root.txt", "root\n"),
+    ]);
+
+    // A file goes into the folder whose row it is dropped on, and stays
+    // where it came from.
+    drop_on_tree(&mut t, Some("dir"), "source/a.txt");
+    assert_eq!(t.disk("dir/a.txt"), "a\n");
+    assert_eq!(t.disk("source/a.txt"), "a\n");
+
+    // A folder goes with everything in it.
+    drop_on_tree(&mut t, Some("dir"), "source/folder");
+    assert_eq!(t.disk("dir/folder/b.txt"), "b\n");
+    assert_eq!(t.disk("source/folder/b.txt"), "b\n");
+
+    // A file's row means the folder that file is in.
+    drop_on_tree(&mut t, Some("existing.txt"), "source/from-file.txt");
+    assert_eq!(t.disk("dir/from-file.txt"), "file\n");
+    assert_eq!(t.disk("source/from-file.txt"), "file\n");
+
+    // The empty part of the tree is the project's root.
+    drop_on_tree(&mut t, None, "source/root.txt");
+    assert_eq!(t.disk("root.txt"), "root\n");
+    assert_eq!(t.disk("source/root.txt"), "root\n");
+
+    // Hidden, the tree is not a drop target: the old behavior opens the
+    // file rather than copying it into the project's root.
+    t.press_key_of(Command::ToggleSidebar);
+    let source = t.folder().join("source/a.txt");
+    t.with(move |app| app.file_dropped_at(source, Some((20.0, TOP_BAR_HEIGHT + PADDING + 10.0))));
+    t.settle();
+    assert_eq!(t.active_file().as_deref(), Some("source/a.txt"));
+    assert!(!t.folder().join("a.txt").exists());
+}
+
+fn a_drop_over_a_taken_name_asks_before_replacing<D: Drive>() {
+    let mut t = D::open(&[("dir/a.txt", "old\n"), ("source/a.txt", "new\n")]);
+    t.write("dir/a.txt", "keep\n");
+    drop_on_tree(&mut t, Some("dir"), "source/a.txt");
+    assert!(
+        t.state(|state| state.palette.is_some()),
+        "replacing a name was not asked about"
+    );
+    t.press("escape");
+    assert_eq!(t.disk("dir/a.txt"), "keep\n");
+
+    drop_on_tree(&mut t, Some("dir"), "source/a.txt");
+    t.press("enter");
+    assert_eq!(t.disk("dir/a.txt"), "new\n");
+    assert_eq!(t.disk("source/a.txt"), "new\n");
+}
+
+/// A drop on the tree is copied even while the terminal has the keyboard;
+/// only a drop elsewhere belongs to the shell.
+#[cfg(test)]
+#[test]
+fn a_tree_drop_takes_precedence_over_terminal_paste() {
+    use crate::app::testkit::TestApp;
+
+    let mut t = TestApp::open(&[("dir/existing.txt", "old\n"), ("source/a.txt", "new\n")]);
+    let source = t.folder().join("source/a.txt");
+    let at = t.state(|state| {
+        let row = state
+            .sidebar_entries
+            .iter()
+            .position(|entry| entry.name == "dir")
+            .unwrap();
+        (
+            20.0,
+            TOP_BAR_HEIGHT + PADDING + (row as f32 + 0.5) * SIDEBAR_LINE_HEIGHT,
+        )
+    });
+    t.with(move |app| {
+        let state = app.window_state.as_mut().expect("the window state");
+        state.terminal.open = true;
+        state.terminal.focused = true;
+        state.sidebar_focused = false;
+        app.file_dropped_at(source, Some(at));
+        app.flush_dropped();
+    });
+    assert_eq!(t.disk("dir/a.txt"), "new\n");
+    assert_eq!(t.disk("source/a.txt"), "new\n");
+}
+
+/// The file clipboard is test-kit only: the live self-test uses the real
+/// clipboard, so this scenario stays in `cargo test`.
+#[cfg(test)]
+#[test]
+fn files_can_be_pasted_into_the_file_tree() {
+    use crate::app::testkit::TestApp;
+
+    let mut t = TestApp::open(&[
+        ("dir/existing.txt", "old\n"),
+        ("root.txt", "root\n"),
+        ("source/a.txt", "new\n"),
+        ("source/from-file.txt", "file\n"),
+        ("source/root-source.txt", "root source\n"),
+        ("source/hidden.txt", "hidden\n"),
+    ]);
+    let source = t.folder().join("source/a.txt");
+    t.with(move |app| {
+        let clipboard = app.clipboard().expect("the test's clipboard");
+        clipboard.files = vec![source];
+    });
+    t.click_tree("dir");
+    t.press("primary-v");
+    assert_eq!(t.disk("dir/a.txt"), "new\n");
+    assert_eq!(t.disk("source/a.txt"), "new\n");
+
+    // A selected file means the folder that file is in. Clicking a file
+    // gives the keyboard to its document, so focus the empty tree again
+    // without changing the selection.
+    let from_file = t.folder().join("source/from-file.txt");
+    t.with(move |app| {
+        app.clipboard().expect("the test's clipboard").files = vec![from_file];
+    });
+    t.click_tree("existing.txt");
+    focus_tree_on_empty_space(&mut t);
+    t.press("primary-v");
+    assert_eq!(t.disk("dir/from-file.txt"), "file\n");
+    assert_eq!(t.disk("source/from-file.txt"), "file\n");
+
+    // A root-level file's parent is the project root.
+    let root_source = t.folder().join("source/root-source.txt");
+    t.with(move |app| {
+        app.clipboard().expect("the test's clipboard").files = vec![root_source];
+    });
+    t.click_tree("root.txt");
+    focus_tree_on_empty_space(&mut t);
+    // The shared command path is what the Mac's Paste menu uses too.
+    run(&mut t, Command::Paste);
+    assert_eq!(t.disk("root-source.txt"), "root source\n");
+    assert_eq!(t.disk("source/root-source.txt"), "root source\n");
+
+    // Hidden, Ctrl+V is the document's paste, not a file paste into the
+    // tree, even when the clipboard has both text and files.
+    let hidden = t.folder().join("source/hidden.txt");
+    t.with(move |app| {
+        let clipboard = app.clipboard().expect("the test's clipboard");
+        clipboard.text = Some("text".to_string());
+        clipboard.files = vec![hidden];
+    });
+    t.open_file("root.txt");
+    t.focus_document();
+    t.press("end");
+    t.press_key_of(Command::ToggleSidebar);
+    assert!(!t.state(|state| state.sidebar_open));
+    t.press("primary-v");
+    assert_eq!(t.text(), "roottext");
+    assert!(!t.folder().join("hidden.txt").exists());
+    assert!(!t.folder().join("dir/hidden.txt").exists());
+}
+
+/// A text-only clipboard is still the document's paste while the tree has
+/// the keyboard: the file-tree paste takes the key only when files are there.
+#[cfg(test)]
+#[test]
+fn text_paste_with_the_file_tree_focused_is_unchanged() {
+    use crate::app::testkit::TestApp;
+
+    let mut t = TestApp::open(&[("notes.txt", "one\n")]);
+    t.open_file("notes.txt");
+    t.focus_document();
+    t.press("end");
+    focus_tree_on_empty_space(&mut t);
+    t.with(|app| {
+        let clipboard = app.clipboard().expect("the test's clipboard");
+        clipboard.text = Some("two".to_string());
+        clipboard.files.clear();
+    });
+    t.press("primary-v");
+    assert_eq!(t.text(), "onetwo");
+}
+
+/// Two drops in one event batch ask one question at a time, rather than
+/// replacing the first question's palette with the second's.
+#[cfg(test)]
+#[test]
+fn drop_questions_are_serialized() {
+    use crate::app::testkit::TestApp;
+
+    let mut t = TestApp::open(&[
+        ("dir/a.txt", "old dir\n"),
+        ("other/a.txt", "old other\n"),
+        ("one/a.txt", "new one\n"),
+        ("two/a.txt", "new two\n"),
+    ]);
+    let (dir_at, other_at) = (
+        tree_drop_position(&mut t, Some("dir")),
+        tree_drop_position(&mut t, Some("other")),
+    );
+    let first = t.folder().join("one/a.txt");
+    let second = t.folder().join("two/a.txt");
+    t.with(move |app| {
+        app.file_dropped_at(first, Some(dir_at));
+        app.file_dropped_at(second, Some(other_at));
+    });
+    t.settle();
+    assert!(t.state(|state| state.palette.is_some()));
+    assert_eq!(t.disk("dir/a.txt"), "old dir\n");
+    assert_eq!(t.disk("other/a.txt"), "old other\n");
+
+    t.press("enter");
+    assert_eq!(t.disk("dir/a.txt"), "new one\n");
+    assert_eq!(t.disk("other/a.txt"), "old other\n");
+    assert!(t.state(|state| state.palette.is_some()));
+    t.press("enter");
+    assert_eq!(t.disk("other/a.txt"), "new two\n");
+    assert!(t.state(|state| state.palette.is_none()));
+}
+
+/// Two sources with the same name are rejected before either is copied.
+#[cfg(test)]
+#[test]
+fn duplicate_drop_names_do_not_overwrite_each_other() {
+    use crate::app::testkit::TestApp;
+
+    let mut t = TestApp::open(&[
+        ("dir/existing.txt", "old\n"),
+        ("one/same.txt", "one\n"),
+        ("two/same.txt", "two\n"),
+    ]);
+    let at = tree_drop_position(&mut t, Some("dir"));
+    let first = t.folder().join("one/same.txt");
+    let second = t.folder().join("two/same.txt");
+    t.with(move |app| {
+        app.file_dropped_at(first, Some(at));
+        app.file_dropped_at(second, Some(at));
+    });
+    t.settle();
+    assert!(!t.folder().join("dir/same.txt").exists());
+    assert!(
+        t.notice()
+            .is_some_and(|notice| notice.contains("both are named"))
+    );
+}
+
+/// Focusing Files from the status bar takes the keyboard from the terminal,
+/// so file Paste goes to the tree rather than to the shell.
+#[cfg(test)]
+#[test]
+fn files_button_takes_paste_from_the_terminal() {
+    use crate::app::testkit::TestApp;
+    use crate::view::bars::BarButton;
+
+    let mut t = TestApp::open(&[("dir/existing.txt", "old\n"), ("source/a.txt", "new\n")]);
+    t.click_tree("dir");
+    let source = t.folder().join("source/a.txt");
+    t.with(move |app| {
+        let state = app.window_state.as_mut().expect("the window state");
+        state.terminal.open = true;
+        state.terminal.focused = true;
+        state.sidebar_focused = false;
+        state.sidebar_changes = true;
+        app.clipboard().expect("the test's clipboard").files = vec![source];
+        app.press_bar_button(BarButton::Files);
+        let state = app.window_state.as_ref().expect("the window state");
+        assert!(state.sidebar_focused);
+        assert!(!state.terminal.focused);
+    });
+    t.press("primary-v");
+    assert_eq!(t.disk("dir/a.txt"), "new\n");
+}
+
+/// Clicking a tab gives the keyboard back to the document, so a file
+/// clipboard does not leave Paste routed to the tree.
+#[cfg(test)]
+#[test]
+fn clicking_a_tab_takes_file_paste_back_to_the_document() {
+    use crate::app::testkit::TestApp;
+
+    let mut t = TestApp::open(&[
+        ("dir/existing.txt", "old\n"),
+        ("a.txt", "a\n"),
+        ("b.txt", "b\n"),
+        ("source/a.txt", "new\n"),
+    ]);
+    t.open_file("a.txt");
+    t.open_file("b.txt");
+    t.click_tree("dir");
+    let (x, y) = t.state(|state| {
+        let hit = state.tab_hit_rects.first().expect("a tab");
+        (hit.x + hit.w / 2.0, MENU_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.0)
+    });
+    t.click(x, y);
+    assert!(!t.state(|state| state.sidebar_focused));
+
+    let source = t.folder().join("source/a.txt");
+    t.with(move |app| {
+        let clipboard = app.clipboard().expect("the test's clipboard");
+        clipboard.text = Some("text".to_string());
+        clipboard.files = vec![source];
+    });
+    t.press("end");
+    t.press("primary-v");
+    assert!(t.text().ends_with("text"));
+    assert!(!t.folder().join("dir/a.txt").exists());
 }
 
 fn files_are_opened_and_saved_under_other_names<D: Drive>() {
@@ -2447,6 +2754,62 @@ fn hidden<D: Drive>(t: &mut D) -> Vec<usize> {
         let lines = 0..view.text_buffer.lines.len();
         lines.filter(|line| view.folds.hidden(*line)).collect()
     })
+}
+
+/// Give the keyboard to the tree without changing its selected row: click
+/// the empty part below its rows (a file row click opens the file instead).
+#[cfg(test)]
+fn focus_tree_on_empty_space<D: Drive>(t: &mut D) {
+    let y = t.state(|state| {
+        let row = state.sidebar_entries.len();
+        assert!(
+            row < state.sidebar_visible_rows(),
+            "there is no empty row below the file tree"
+        );
+        TOP_BAR_HEIGHT + PADDING + (row as f32 + 0.5) * SIDEBAR_LINE_HEIGHT
+    });
+    t.click(20.0, y);
+}
+
+/// The pointer's place for a drop on a tree row (`Some(name)`), or on the
+/// empty part below the rows (the root).
+fn tree_drop_position<D: Drive>(t: &mut D, row: Option<&str>) -> (f32, f32) {
+    let wanted = row.map(str::to_string);
+    t.state(move |state| {
+        let row = match wanted.as_deref() {
+            Some(name) => {
+                let row = state
+                    .sidebar_entries
+                    .iter()
+                    .position(|entry| entry.name == name)
+                    .unwrap_or_else(|| panic!("no {name} in the file tree"));
+                row.checked_sub(state.sidebar_top)
+                    .filter(|row| *row < state.sidebar_visible_rows())
+                    .unwrap_or_else(|| panic!("{name} is not in view in the file tree"))
+            }
+            None => {
+                let row = state.sidebar_entries.len();
+                assert!(
+                    row < state.sidebar_visible_rows(),
+                    "there is no empty row below the file tree"
+                );
+                row
+            }
+        };
+        (
+            20.0,
+            TOP_BAR_HEIGHT + PADDING + (row as f32 + 0.5) * SIDEBAR_LINE_HEIGHT,
+        )
+    })
+}
+
+/// Drop a project file or folder on a tree row (`Some(name)`), or on the
+/// empty part below the rows (the root), at the pointer's place.
+fn drop_on_tree<D: Drive>(t: &mut D, row: Option<&str>, source: &str) {
+    let source = t.folder().join(source);
+    let at = tree_drop_position(t, row);
+    t.with(move |app| app.file_dropped_at(source, Some(at)));
+    t.settle();
 }
 
 /// The names in the file tree, from the top down.

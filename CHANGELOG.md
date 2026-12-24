@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.7
+
+**Files and folders can be copied into the file tree.** Drop them on a visible tree row to copy them into that folder (or a file row's folder), or on empty tree space to copy them into the project root. With the tree focused, **Ctrl+V** pastes files and folders copied in the file manager into the selected folder, or the root. An existing name is asked about before it is replaced.
+
 ## 0.14.6
 
 **A language server that fails to start says why.** One that was installed and exited at once was taken for not installed, and the status bar said how to install it.

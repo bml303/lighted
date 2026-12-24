@@ -223,6 +223,9 @@ impl Application {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
+        if state.sidebar_open && state.sidebar_focused {
+            state.terminal.focused = false;
+        }
         let palette = state.palette.is_some();
         let terminal = state.terminal.open && state.terminal.focused;
         if state.notice.take().is_some() {

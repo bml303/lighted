@@ -17,6 +17,7 @@ mod format;
 mod guard;
 mod hints;
 pub(crate) mod input;
+mod into_tree;
 pub(crate) mod keymap;
 pub(crate) mod language;
 #[cfg(target_os = "macos")]
@@ -338,11 +339,21 @@ pub(crate) struct Application {
     #[cfg(target_os = "linux")]
     drop_listener: Option<wayland_drop::DropListener>,
     #[cfg(target_os = "linux")]
-    drop_rx: Option<std::sync::mpsc::Receiver<std::path::PathBuf>>,
+    drop_rx: Option<std::sync::mpsc::Receiver<wayland_drop::Dropped>>,
     /// The pictures dropped on the window that were not files before (see
     /// `app::mac_drop`).
     #[cfg(target_os = "macos")]
     drop_rx: Option<std::sync::mpsc::Receiver<mac_drop::Dropped>>,
+    /// Files dropped on the file tree, and the folder of the tree each is
+    /// copied into (see `app::into_tree`): all at once when the event
+    /// batch is done, so a drop of many files asks about a taken name
+    /// once.
+    pending_drops: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    /// The pointer position sampled for the current batch of path-only
+    /// drops, so every file from one winit batch uses the same destination.
+    /// The outer `Option` says whether this batch has been sampled; the inner
+    /// one is the answer, including a failed query.
+    pending_drop_position: Option<Option<(f32, f32)>>,
 }
 
 /// Wakes the event loop from another thread: winit's proxy for it, or in
@@ -513,6 +524,8 @@ impl Application {
             drop_listener: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             drop_rx: None,
+            pending_drops: Vec::new(),
+            pending_drop_position: None,
         }
     }
 }
@@ -874,6 +887,9 @@ impl Application {
     /// After each batch of events: what they may have changed elsewhere.
     /// Returns when it is time to look again, if nothing happens before.
     pub(crate) fn after_events(&mut self) -> std::time::Instant {
+        // Files dropped on the file tree, copied into it (see
+        // `app::into_tree`).
+        self.flush_dropped();
         // Tabs or the file tree's folder may have changed.
         self.sync_watches();
         // A language pack may have turned out not to work (at the start,

@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.14.6"
+version = "0.14.7"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -98,7 +98,7 @@ muda = { version = "0.22.2", default-features = false }
 # dropped on the window that are not files yet (app::mac_drop), for which
 # the rest is, and TIFF, as which a Mac hands pictures on.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSDragging", "NSEvent", "NSFilePromiseReceiver", "NSPasteboard", "NSResponder", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSDragging", "NSEvent", "NSFilePromiseReceiver", "NSPasteboard", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSOperation", "NSString", "NSURL", "NSValue"] }
 block2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["tiff"] }
@@ -107,6 +107,15 @@ image = { version = "0.25", default-features = false, features = ["tiff"] }
 # (app::wayland_drop). The version winit uses: it is winit's connection.
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = { version = "0.31", features = ["system"] }
+# Where the pointer is when a file is dropped on the file tree (see
+# app::into_tree): under X11, asked of the server. winit's own copy, so
+# nothing is built anew, and with the features it already asks for.
+x11rb = { version = "0.13", default-features = false, features = [
+    "allow-unsafe-code",
+    "dl-libxcb",
+] }
+# The Xlib half of the same pointer query, through winit's own display.
+x11-dl = "2.21"
 
 [target.'cfg(windows)'.dependencies]
 # AF_UNIX sockets (Windows 10 1803 and later), for the MCP bridge: std
@@ -114,6 +123,7 @@ wayland-client = { version = "0.31", features = ["system"] }
 uds_windows = "1.1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",

@@ -407,7 +407,7 @@ impl Application {
         state.sidebar_top = 0;
         let was_open = state.sidebar_open;
         state.sidebar_open = true;
-        state.sidebar_focused = true;
+        state.focus_sidebar();
         // (At the start the tree was just made for this folder: git need
         // not be asked twice, three programs each time.)
         state.rebuild_sidebar_reusing_git();
@@ -456,7 +456,11 @@ impl Application {
             return;
         };
         state.sidebar_open = !state.sidebar_open;
-        state.sidebar_focused = state.sidebar_open;
+        if state.sidebar_open {
+            state.focus_sidebar();
+        } else {
+            state.sidebar_focused = false;
+        }
         state.sidebar_selected = 0;
         if state.sidebar_open && state.sidebar_root.is_none() {
             state.sidebar_root = self.editors[state.active_doc()]
@@ -487,7 +491,7 @@ impl Application {
             BarButton::Files if state.sidebar_open => {
                 // The source-control list is showing: the tree replaces it.
                 state.sidebar_changes = false;
-                state.sidebar_focused = true;
+                state.focus_sidebar();
                 state.sidebar_selected = 0;
                 state.sidebar_top = 0;
                 state.rebuild_sidebar();

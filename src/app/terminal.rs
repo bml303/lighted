@@ -612,14 +612,24 @@ impl Application {
     /// A file dropped on the window. While the terminal has the keyboard
     /// its path goes there, quoted as its shell needs and with a space
     /// after it, as other terminals do: a coding agent such as Claude Code
-    /// takes a picture's path for the picture. Otherwise a file opens in a
-    /// tab. (Where the file was let go, the system does not say.)
+    /// takes a picture's path for the picture. Dropped on the file tree it
+    /// is copied into the folder it is on (see `app::into_tree`), and the
+    /// files of one drop go together; otherwise a file opens in a tab.
+    /// (Where the file was let go, the system does not always say.)
     pub(crate) fn file_dropped(&mut self, path: std::path::PathBuf) {
+        self.file_dropped_at(path, None);
+    }
+
+    /// A file dropped at `at`, in the window's logical pixels when the
+    /// drop listener knows where it was let go.
+    pub(crate) fn file_dropped_at(&mut self, path: std::path::PathBuf, at: Option<(f32, f32)>) {
         let to_terminal = self
             .window_state
             .as_ref()
             .is_some_and(|s| s.terminal.open && s.terminal.focused);
-        if to_terminal {
+        if let Some(dir) = self.tree_folder_at_drop(at) {
+            self.pending_drops.push((path, dir));
+        } else if to_terminal {
             if let Some(terminal) = self.terminal() {
                 terminal.paste(&format!("{} ", shell_quoted(&path.to_string_lossy())));
             }
@@ -643,8 +653,16 @@ impl Application {
     /// The files dropped since (woken by `user_event`).
     #[cfg(target_os = "linux")]
     pub(crate) fn drain_drops(&mut self) {
-        while let Some(path) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.file_dropped(path);
+        while let Some(dropped) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            // Wayland reports surface-local logical pixels; lighted's own
+            // coordinates also take its zoom into account.
+            let at = self.window_state.as_ref().map(|state| {
+                (
+                    dropped.position.0 as f32 / state.ui_scale,
+                    dropped.position.1 as f32 / state.ui_scale,
+                )
+            });
+            self.file_dropped_at(dropped.path, at);
         }
     }
 
@@ -663,9 +681,15 @@ impl Application {
     /// What was dropped since (woken by `user_event`).
     #[cfg(target_os = "macos")]
     pub(crate) fn drain_drops(&mut self) {
-        while let Some(file) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            match file {
-                Ok(path) => self.file_dropped(path),
+        while let Some(dropped) = self.drop_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let super::mac_drop::Dropped { result, position } = dropped;
+            match result {
+                Ok(path) => {
+                    let at = self.window_state.as_ref().and_then(|state| {
+                        super::into_tree::mac_window_position(state, position.0, position.1)
+                    });
+                    self.file_dropped_at(path, at);
+                }
                 Err(err) => self.notify(format!("Cannot take what was dropped: {err}")),
             }
         }

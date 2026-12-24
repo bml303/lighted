@@ -70,7 +70,7 @@ impl Application {
     }
 
     /// The project folder, relative to which paths are shown.
-    fn shown_path(&self, path: &Path) -> String {
+    pub(crate) fn shown_path(&self, path: &Path) -> String {
         let root = self
             .window_state
             .as_ref()
@@ -247,7 +247,7 @@ impl Application {
     }
 
     /// Open the file tree's folders down to `path`, and select it.
-    fn show_in_tree(&mut self, path: &Path) {
+    pub(crate) fn show_in_tree(&mut self, path: &Path) {
         let Some(state) = self.window_state.as_mut() else {
             return;
         };
@@ -312,7 +312,7 @@ fn stem_len(name: &str) -> usize {
 
 /// Are `a` and `b` two names of one file (in other capitals, where those
 /// do not tell names apart)?
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (
         crate::platform::canonicalize(a),
         crate::platform::canonicalize(b),
