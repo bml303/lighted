@@ -28,8 +28,15 @@ use winit::window::Window;
 
 use super::Wakeup;
 
-/// A file dropped, or why there is none.
-pub(crate) type Dropped = Result<PathBuf, String>;
+/// A file dropped, or why there is none, with the drag's window position.
+/// Promised files can arrive long after the drop, so the position cannot be
+/// sampled again when the event loop drains the channel.
+pub(crate) struct Dropped {
+    pub(crate) result: Result<PathBuf, String>,
+    /// Window-base coordinates from `performDragOperation:`'s
+    /// `draggingLocation`.
+    pub(crate) position: (f64, f64),
+}
 
 /// What a link dragged from a browser is promised as: not a file anyone
 /// wants the path of.
@@ -78,14 +85,15 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn perform(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            self.take(&drag.draggingPasteboard())
+            let at = drag.draggingLocation();
+            self.take(&drag.draggingPasteboard(), (at.x, at.y))
         }
     }
 );
 
 impl DropView {
     /// Take what was let go. False if it is nothing for lighted.
-    fn take(&self, pasteboard: &NSPasteboard) -> bool {
+    fn take(&self, pasteboard: &NSPasteboard, position: (f64, f64)) -> bool {
         let state = self.ivars();
         let answer = match offered(pasteboard) {
             None => return false,
@@ -93,7 +101,7 @@ impl DropView {
             Some(Offered::Promises(promises)) => match new_folder() {
                 Ok(folder) => {
                     for promise in &promises {
-                        receive(promise, &folder, state);
+                        receive(promise, &folder, state, position);
                     }
                     return true;
                 }
@@ -101,8 +109,8 @@ impl DropView {
             },
             Some(Offered::Picture) => vec![save_picture(pasteboard)],
         };
-        for file in answer {
-            let _ = state.dropped.send(file);
+        for result in answer {
+            let _ = state.dropped.send(Dropped { result, position });
         }
         let _ = state.wakeup.send_event(());
         true
@@ -228,7 +236,12 @@ fn offered(pasteboard: &NSPasteboard) -> Option<Offered> {
 
 /// Have a promised file written to `folder`; it is handed on once it is
 /// there, which for a large one takes a while.
-fn receive(promise: &NSFilePromiseReceiver, folder: &Path, state: &DropState) {
+fn receive(
+    promise: &NSFilePromiseReceiver,
+    folder: &Path,
+    state: &DropState,
+    position: (f64, f64),
+) {
     let (dropped, wakeup) = (state.dropped.clone(), state.wakeup.clone());
     let reader = block2::RcBlock::new(move |url: NonNull<NSURL>, err: *mut NSError| {
         // SAFETY: AppKit's, for as long as this runs; no error is null.
@@ -238,7 +251,10 @@ fn receive(promise: &NSFilePromiseReceiver, folder: &Path, state: &DropState) {
                 .to_file_path()
                 .ok_or_else(|| "it has no path".to_string()),
         };
-        let _ = dropped.send(file);
+        let _ = dropped.send(Dropped {
+            result: file,
+            position,
+        });
         let _ = wakeup.send_event(());
     });
     let Some(folder) = NSURL::from_directory_path(folder) else {
@@ -264,7 +280,7 @@ fn new_folder() -> Result<PathBuf, String> {
 }
 
 /// The picture `pasteboard` holds, as a PNG file.
-fn save_picture(pasteboard: &NSPasteboard) -> Dropped {
+fn save_picture(pasteboard: &NSPasteboard) -> Result<PathBuf, String> {
     let data = picture_types()
         .iter()
         .find_map(|kind| pasteboard.dataForType(kind))

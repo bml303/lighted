@@ -36,8 +36,7 @@ impl Application {
         let was_open = state.sidebar_open;
         state.sidebar_changes = !(showing && state.sidebar_focused);
         state.sidebar_open = true;
-        state.sidebar_focused = true;
-        state.terminal.focused = false;
+        state.focus_sidebar();
         if state.sidebar_changes != showing || !was_open {
             state.sidebar_selected = 0;
             state.sidebar_top = 0;
@@ -102,7 +101,7 @@ impl Application {
                     self.show_diff(path.to_path_buf());
                     // The list keeps the keyboard, to go on to the next.
                     if let Some(state) = self.window_state.as_mut() {
-                        state.sidebar_focused = true;
+                        state.focus_sidebar();
                     }
                 }
             }

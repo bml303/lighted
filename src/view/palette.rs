@@ -132,6 +132,15 @@ pub(crate) enum PaletteMode {
         path: std::path::PathBuf,
         what: String,
     },
+    /// Asking whether to replace what is already in the folder: the files
+    /// copied into it (see `app::into_tree`), and `what` says what Enter
+    /// does. (Like `DeleteFile`: nothing is listed, the input stays
+    /// empty.)
+    CopyFiles {
+        sources: Vec<std::path::PathBuf>,
+        dir: std::path::PathBuf,
+        what: String,
+    },
     /// The repository's branches, to switch to one. A name that matches
     /// none creates a branch.
     Branches { names: Vec<String>, current: String },
@@ -226,6 +235,8 @@ pub(crate) enum PaletteChoice {
     },
     /// Delete this file or directory.
     DeleteFile(std::path::PathBuf),
+    /// Copy these files or folders into `dir`, replacing what is there.
+    CopyFiles(Vec<std::path::PathBuf>, std::path::PathBuf),
     /// The note typed to send to the agent.
     AgentNote(String),
     /// Reject proposal `id`, for the reason typed.
@@ -417,7 +428,8 @@ impl WindowState {
             | PaletteMode::AgentNote { .. }
             | PaletteMode::RejectReason { .. }
             | PaletteMode::FileName { .. }
-            | PaletteMode::DeleteFile { .. } => Vec::new(),
+            | PaletteMode::DeleteFile { .. }
+            | PaletteMode::CopyFiles { .. } => Vec::new(),
             PaletteMode::Problems { rows, .. } => {
                 let query = palette.input.text().to_lowercase();
                 (0..rows.len())
@@ -535,6 +547,9 @@ impl WindowState {
         if let PaletteMode::DeleteFile { path, .. } = &palette.mode {
             return Some(PaletteChoice::DeleteFile(path.clone()));
         }
+        if let PaletteMode::CopyFiles { sources, dir, .. } = &palette.mode {
+            return Some(PaletteChoice::CopyFiles(sources.clone(), dir.clone()));
+        }
         if let PaletteMode::RejectReason { id, .. } = &palette.mode {
             return Some(PaletteChoice::Reject {
                 id: *id,
@@ -602,7 +617,8 @@ impl WindowState {
             | PaletteMode::AgentNote { .. }
             | PaletteMode::RejectReason { .. }
             | PaletteMode::FileName { .. }
-            | PaletteMode::DeleteFile { .. } => return None,
+            | PaletteMode::DeleteFile { .. }
+            | PaletteMode::CopyFiles { .. } => return None,
             PaletteMode::Branches { names, .. } => PaletteChoice::Branch {
                 name: names.get(index)?.clone(),
                 create: false,
@@ -727,7 +743,8 @@ impl WindowState {
                 | PaletteMode::AgentNote { what }
                 | PaletteMode::RejectReason { what, .. }
                 | PaletteMode::FileName { what, .. }
-                | PaletteMode::DeleteFile { what, .. } => what.as_str(),
+                | PaletteMode::DeleteFile { what, .. }
+                | PaletteMode::CopyFiles { what, .. } => what.as_str(),
                 PaletteMode::Problems { .. } => "\n  no matching problems",
                 PaletteMode::Branches { .. } if empty_query => "\n  no branches",
                 PaletteMode::Branches { .. } => "\n  Enter creates this branch and switches to it",
@@ -784,7 +801,8 @@ impl WindowState {
                 | PaletteMode::AgentNote { .. }
                 | PaletteMode::RejectReason { .. }
                 | PaletteMode::FileName { .. }
-                | PaletteMode::DeleteFile { .. } => {}
+                | PaletteMode::DeleteFile { .. }
+                | PaletteMode::CopyFiles { .. } => {}
                 PaletteMode::Branches { names, current } => {
                     text.extend(names[*index].chars().take(columns));
                     if names[*index] == *current {

@@ -240,6 +240,12 @@ pub(crate) fn dirs_leading_to(root: &Path, file: &Path) -> Vec<PathBuf> {
 }
 
 impl WindowState {
+    /// Give the sidebar the keyboard, taking it from the terminal.
+    pub(crate) fn focus_sidebar(&mut self) {
+        self.sidebar_focused = true;
+        self.terminal.focused = false;
+    }
+
     /// Show `branch` at the right end of the status bar (nothing, if it is
     /// empty).
     pub(crate) fn set_branch(&mut self, branch: String) {

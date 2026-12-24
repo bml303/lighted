@@ -153,6 +153,14 @@ impl Application {
         if self.palette_key(&key_event) {
             return;
         }
+        // The sidebar and terminal never both own the keyboard. If an old
+        // transition left both flags set, the sidebar wins.
+        if let Some(state) = self.window_state.as_mut()
+            && state.sidebar_open
+            && state.sidebar_focused
+        {
+            state.terminal.focused = false;
+        }
         // While the terminal has the keyboard, keys are the shell's.
         if self.terminal_key(&key_event) {
             return;
@@ -514,6 +522,9 @@ impl Application {
                     .map(|t| (t.index, !t.cut && mx >= t.x + t.w - CLOSE_ZONE))
             });
             if let Some((idx, in_close_zone)) = hit {
+                if let Some(s) = self.window_state.as_mut() {
+                    s.sidebar_focused = false;
+                }
                 if in_close_zone {
                     self.close_tab_at(idx);
                 } else {
@@ -601,14 +612,14 @@ impl Application {
             .map(|(row, s)| (row, s.sidebar_entries[row].clone()));
         if in_sidebar && sidebar_click.is_none() {
             if let Some(s) = self.window_state.as_mut() {
-                s.sidebar_focused = true;
+                s.focus_sidebar();
                 s.window.request_redraw();
             }
             return;
         }
         if let Some((row, entry)) = sidebar_click {
             if let Some(s) = self.window_state.as_mut() {
-                s.sidebar_focused = true;
+                s.focus_sidebar();
                 s.sidebar_selected = row;
                 s.window.request_redraw();
             }
@@ -816,6 +827,14 @@ impl Application {
         // (unless the command is the one that asks for it).
         if command != Command::Complete {
             self.close_completion();
+        }
+        // With the file tree focused, a file clipboard is pasted there.
+        // This is before the read-only document guard: copying files does
+        // not edit the preview. With no files, Paste falls through to the
+        // document (or the find field) as before. Menus use this same entry
+        // point, so macOS Cmd+V and the Paste menu item behave alike.
+        if command == Command::Paste && self.paste_into_tree() {
+            return;
         }
         // A preview is read-only and is no file: nothing that edits or
         // saves applies to it.

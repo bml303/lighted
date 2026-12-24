@@ -6,6 +6,7 @@
 //! window it is over, so a second connection would never hear of it. What
 //! was dropped comes back through a channel (`Application::drain_drops`).
 
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
@@ -36,6 +37,13 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// And how much it may say.
 const MOST: usize = 4 * 1024 * 1024;
 
+/// A file dropped on the window, with the pointer's place in it.
+pub(crate) struct Dropped {
+    pub(crate) path: PathBuf,
+    /// Surface-local logical pixels, as the Wayland drag events report them.
+    pub(crate) position: (f64, f64),
+}
+
 /// The thread listening for drops. It ends when this is dropped.
 pub(crate) struct DropListener {
     /// Closed to end the thread.
@@ -50,7 +58,7 @@ impl DropListener {
     /// Wayland window (then winit reports them).
     pub(crate) fn start(
         window: Arc<Window>,
-        dropped: Sender<PathBuf>,
+        dropped: Sender<Dropped>,
         wakeup: Wakeup,
     ) -> Option<Self> {
         let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
@@ -91,7 +99,7 @@ impl Drop for DropListener {
 fn listen(
     connection: &Connection,
     stopped: &UnixStream,
-    dropped: Sender<PathBuf>,
+    dropped: Sender<Dropped>,
     wakeup: Wakeup,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (globals, mut queue) = registry_queue_init::<Drops>(connection)?;
@@ -99,8 +107,8 @@ fn listen(
     let mut drops = Drops {
         manager: globals.bind(&handle, 1..=3, ())?,
         seats: Vec::new(),
-        drag: None,
-        released: None,
+        drag: HashMap::new(),
+        released: VecDeque::new(),
     };
     for global in globals.contents().clone_list() {
         if global.interface == WlSeat::interface().name {
@@ -108,17 +116,17 @@ fn listen(
         }
     }
     while wait(connection, &mut queue, &mut drops, stopped)? {
-        let Some(drag) = drops.released.take() else {
-            continue;
-        };
-        match drag.files(connection, stopped) {
-            Ok(files) => {
-                for file in files {
-                    let _ = dropped.send(file);
+        while let Some(drag) = drops.released.pop_front() {
+            let position = drag.position;
+            match drag.files(connection, stopped) {
+                Ok(files) => {
+                    for path in files {
+                        let _ = dropped.send(Dropped { path, position });
+                    }
+                    let _ = wakeup.send_event(());
                 }
-                let _ = wakeup.send_event(());
+                Err(err) => eprintln!("lighted: the dropped files could not be read: {err}"),
             }
-            Err(err) => eprintln!("lighted: the dropped files could not be read: {err}"),
         }
     }
     Ok(())
@@ -182,6 +190,8 @@ struct Drag {
     offer: WlDataOffer,
     /// It is files, which is told to the program dragged from.
     files: bool,
+    /// Where the pointer is in the window, in surface-local logical pixels.
+    position: (f64, f64),
 }
 
 impl Drag {
@@ -299,10 +309,10 @@ struct Drops {
     manager: WlDataDeviceManager,
     /// Each seat (a pointer and a keyboard), by its global's name.
     seats: Vec<(u32, WlSeat, WlDataDevice)>,
-    /// What is over the window.
-    drag: Option<Drag>,
-    /// What was let go there, to be read.
-    released: Option<Drag>,
+    /// What is over the window, for each seat's data device.
+    drag: HashMap<usize, Drag>,
+    /// What was let go there, to be read, in release order.
+    released: VecDeque<Drag>,
 }
 
 impl Drops {
@@ -342,15 +352,20 @@ impl Dispatch<WlRegistry, GlobalListContents> for Drops {
 impl Dispatch<WlDataDevice, ()> for Drops {
     fn event(
         drops: &mut Self,
-        _: &WlDataDevice,
+        device: &WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // A seat has its own data device; their drags must not overwrite
+        // one another. The object id is stable for the device's lifetime.
+        let seat = device.id().as_ptr() as usize;
         match event {
-            wl_data_device::Event::Enter { serial, id, .. } => {
-                drops.drag = id.map(|offer| {
+            wl_data_device::Event::Enter {
+                serial, x, y, id, ..
+            } => {
+                if let Some(offer) = id {
                     let files = offer.data::<Offer>().is_some_and(Offer::has_files);
                     // The pointer shows whether it can be let go here.
                     offer.accept(serial, files.then(|| URI_LIST.to_string()));
@@ -362,12 +377,30 @@ impl Dispatch<WlDataDevice, ()> for Drops {
                         };
                         offer.set_actions(action, action);
                     }
-                    Drag { offer, files }
-                });
+                    drops.drag.insert(
+                        seat,
+                        Drag {
+                            offer,
+                            files,
+                            position: (x, y),
+                        },
+                    );
+                } else {
+                    drops.drag.remove(&seat);
+                }
             }
-            wl_data_device::Event::Leave => drops.drag = None,
+            wl_data_device::Event::Motion { x, y, .. } => {
+                if let Some(drag) = drops.drag.get_mut(&seat) {
+                    drag.position = (x, y);
+                }
+            }
+            wl_data_device::Event::Leave => {
+                drops.drag.remove(&seat);
+            }
             wl_data_device::Event::Drop => {
-                drops.released = drops.drag.take().filter(|drag| drag.files);
+                if let Some(drag) = drops.drag.remove(&seat).filter(|drag| drag.files) {
+                    drops.released.push_back(drag);
+                }
             }
             // The clipboard's, which is arboard's to read.
             wl_data_device::Event::Selection { id: Some(offer) } => offer.destroy(),

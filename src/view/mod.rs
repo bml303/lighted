@@ -266,7 +266,7 @@ pub(crate) struct WindowState {
     /// Current keyboard modifier state (Shift, Ctrl, etc.).
     pub(crate) modifiers: ModifiersState,
 
-    /// Last mouse position in physical pixels (for click handling).
+    /// Last mouse position in logical pixels (for click handling).
     pub(crate) last_mouse: Option<(f32, f32)>,
 
     /// Timestamp + position of the last left press, for click-count tracking
