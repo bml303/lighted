@@ -12,6 +12,7 @@ use crate::view::layout::{
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
+use crate::view::terminal::terminal_palette;
 use crate::view::titlebar::{BUTTON_WIDTH, WindowButton};
 
 /// Turn a text area laid out in logical pixels into physical ones: its
@@ -385,7 +386,7 @@ impl WindowState {
                     right: (px + pw) as i32,
                     bottom: (py + ph) as i32,
                 },
-                default_color: fg,
+                default_color: rgb(terminal_palette().foreground),
                 custom_glyphs: &[],
             });
         }
@@ -565,7 +566,22 @@ impl WindowState {
         // theme background so light themes get light chrome.
         let bg = self.theme.background;
         let chrome = shade(bg, 0.85);
-        let tab_inactive = shade(bg, 1.1);
+        let title_chrome = if self.title_bar.is_some() {
+            if self.theme.is_dark() {
+                shade(bg, 1.35)
+            } else {
+                shade(bg, 0.9)
+            }
+        } else {
+            chrome
+        };
+        let tab_inactive = if self.theme.is_dark() {
+            shade(bg, 1.1)
+        } else {
+            // Brightening an already light background clamps to white. Keep
+            // inactive tabs just below the background so active tabs stand out.
+            shade(bg, 0.95)
+        };
         let tab_active = shade(bg, 1.35);
         let separator = shade(bg, 1.6);
         // The line along the top of the tab with the keyboard, and of the
@@ -584,9 +600,15 @@ impl WindowState {
             fg[3] = 0.9;
             fg
         };
+        // The terminal window has its own dark palette in every editor theme.
+        // Its row of tabs continues to follow the editor theme.
+        let terminal_colors = terminal_palette();
+        let terminal_fg = terminal_colors.foreground;
+        let terminal_panel = shade(terminal_colors.background, 0.7);
 
         // Menu bar background + bottom separator; highlight the open title.
-        push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
+        // A custom title bar gets a slightly different theme-derived shade.
+        push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, title_chrome);
         push_rect(&mut vertices, 0.0, MENU_BAR_HEIGHT - 1.0, w, 1.0, separator);
         // The window's buttons in lighted's own title bar: the one under
         // the mouse highlighted (close in red, as desktops have it).
@@ -951,12 +973,13 @@ impl WindowState {
             }
         }
 
-        // Terminal panel: its background (drawn over whatever of the
-        // documents reaches down here), a line along its top, the cells
-        // with a background of their own, and the cursor's cell — solid
-        // while the terminal has the keyboard, faint otherwise.
+        // Terminal panel: its window keeps its dark palette rather than
+        // following the editor theme, while its row of tabs keeps the
+        // theme's colors. The cells with a background of their own and the
+        // cursor's cell — solid while the terminal has the keyboard, faint
+        // otherwise — are drawn over it.
         if let Some((px, py, pw, ph)) = self.terminal_rect() {
-            push_rect(&mut vertices, px, py, pw, ph, shade(bg, 0.7));
+            push_rect(&mut vertices, px, py, pw, ph, terminal_panel);
             let row = crate::view::terminal::TAB_ROW_HEIGHT;
             push_rect(&mut vertices, px, py, pw, row, shade(bg, 0.85));
             // The showing terminal's tab lit as a document's is, with a
@@ -993,7 +1016,7 @@ impl WindowState {
                 push_rect(&mut vertices, rx, ry, rw, rh, [0.23, 0.38, 0.7, 0.6]);
             }
             if let Some((rx, ry, rw, rh)) = self.terminal_cursor() {
-                let mut color = rgba(self.theme.foreground);
+                let mut color = rgba(terminal_fg);
                 color[3] = if self.terminal.focused { 0.55 } else { 0.2 };
                 push_rect(&mut vertices, rx, ry, rw, rh, color);
             }

@@ -14,29 +14,40 @@ use glyphon::cosmic_text::Cursor;
 use glyphon::{Buffer, Shaping};
 
 use crate::view::WindowState;
-use crate::view::style::base_attrs;
+use crate::view::style::{base_attrs, rgb};
+use crate::view::terminal::terminal_palette;
 
 impl WindowState {
+    /// Is the preedit drawn in the terminal rather than another input?
+    fn preedit_in_terminal(&self) -> bool {
+        self.terminal.focused
+            && self.palette.is_none()
+            && !self.find.as_ref().is_some_and(|find| find.focused)
+    }
+
     /// The input method's text changed (empty: there is none).
     pub(crate) fn set_preedit(&mut self, text: String) {
         if self.preedit == text {
             return;
         }
         self.preedit = text;
-        // In the font of where it is typed.
-        let metrics = if self.terminal.focused {
+        // In the font and colors of where it is typed. The palette and find
+        // bar have their own input styling even if the terminal has focus.
+        let in_terminal = self.preedit_in_terminal();
+        let metrics = if in_terminal {
             self.terminal.buffer.metrics()
         } else {
             self.views[self.active].text_buffer.metrics()
         };
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         buffer.set_size(None, None);
-        buffer.set_text(
-            &self.preedit,
-            &base_attrs(&self.theme),
-            Shaping::Advanced,
-            None,
-        );
+        let attrs = base_attrs(&self.theme);
+        let attrs = if in_terminal {
+            attrs.color(rgb(terminal_palette().foreground))
+        } else {
+            attrs
+        };
+        buffer.set_text(&self.preedit, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
         self.preedit_buffer = buffer;
         if self.palette.is_some() {

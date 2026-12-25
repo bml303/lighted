@@ -4,13 +4,15 @@
 //! backgrounds and the cursor drawn as rectangles. Along its top, a row of
 //! tabs, one per terminal, with `+` for another.
 
+use std::sync::LazyLock;
+
 use glyphon::cosmic_text::{AttrsList, BufferLine, LayoutGlyph, LineEnding};
 use glyphon::cosmic_text::{Style as FontStyle, Weight};
 use glyphon::{Attrs, Buffer, Color, Shaping, Wrap};
 
 use crate::editor::PADDING;
 use crate::terminal::ansi_rgb;
-use crate::theme::Rgb;
+use crate::theme::{Rgb, Theme};
 use crate::view::WindowState;
 use crate::view::layout::{MENU_FONT, MenuRect, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 
@@ -28,6 +30,27 @@ const MIN_DOCUMENT_HEIGHT: f32 = 80.0;
 /// How close (in pixels) the mouse must be to the panel's top edge to
 /// grab it.
 const RESIZE_GRIP: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+pub(crate) struct TerminalPalette {
+    pub(crate) background: Rgb,
+    pub(crate) foreground: Rgb,
+}
+
+/// The integrated terminal keeps lighted's default dark palette in every
+/// editor theme. ANSI colors set by a program still take precedence over the
+/// defaults.
+static TERMINAL_PALETTE: LazyLock<TerminalPalette> = LazyLock::new(|| {
+    let theme = Theme::default();
+    TerminalPalette {
+        background: theme.background,
+        foreground: theme.foreground,
+    }
+});
+
+pub(crate) fn terminal_palette() -> TerminalPalette {
+    *TERMINAL_PALETTE
+}
 
 pub(crate) struct TerminalView {
     /// The panel is showing.
@@ -53,7 +76,7 @@ pub(crate) struct TerminalView {
     active_tab: Option<(f32, f32)>,
     /// What the row of tabs was last made from (it is made again only
     /// when that changes).
-    tabs_shown: String,
+    tabs_shown: Option<TerminalTabsShown>,
     /// Text selected with the mouse: where the press was and where the
     /// mouse is (row, column of the cells showing), and whether the
     /// button is still down.
@@ -87,6 +110,31 @@ pub(crate) struct TabLabel {
     pub(crate) marked: bool,
 }
 
+/// Everything that affects the terminal tab text's appearance. Keeping the
+/// colors in the key makes a theme change rebuild the tabs even when the
+/// foreground happens to stay the same.
+#[derive(Debug, PartialEq)]
+struct TerminalTabsShown {
+    labels: String,
+    active: usize,
+    foreground: Rgb,
+    background: Rgb,
+}
+
+impl TerminalTabsShown {
+    fn new(tabs: &[TabLabel], active: usize, theme: &Theme) -> Self {
+        Self {
+            labels: tabs
+                .iter()
+                .map(|tab| format!("{}{}\n", tab.name, if tab.marked { "●" } else { "" }))
+                .collect(),
+            active,
+            foreground: theme.foreground,
+            background: theme.background,
+        }
+    }
+}
+
 impl TerminalView {
     pub(crate) fn new(buffer: Buffer, tab_buffer: Buffer) -> Self {
         TerminalView {
@@ -101,7 +149,7 @@ impl TerminalView {
             tab_buffer,
             tab_places: Vec::new(),
             active_tab: None,
-            tabs_shown: String::new(),
+            tabs_shown: None,
             selection: None,
             selecting: false,
             press: (0, 0),
@@ -197,15 +245,11 @@ impl WindowState {
 
     /// Show `tabs` in the row of tabs, `active` lit.
     pub(crate) fn set_terminal_tabs(&mut self, tabs: &[TabLabel], active: usize) {
-        let shown: String = tabs
-            .iter()
-            .map(|t| format!("{}{}\n", t.name, if t.marked { "●" } else { "" }))
-            .chain([format!("{active} {:?}", self.theme.foreground)])
-            .collect();
-        if shown == self.terminal.tabs_shown {
+        let shown = TerminalTabsShown::new(tabs, active, &self.theme);
+        if self.terminal.tabs_shown.as_ref() == Some(&shown) {
             return;
         }
-        self.terminal.tabs_shown = shown;
+        self.terminal.tabs_shown = Some(shown);
         let (fg, bg) = (self.theme.foreground, self.theme.background);
         let mix = |a: u8, b: u8| ((a as u16 + b as u16) / 2) as u8;
         let dim = Color::rgb(mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2));
@@ -383,7 +427,8 @@ impl WindowState {
     /// Make the panel show `screen`.
     pub(crate) fn set_terminal_screen(&mut self, screen: &vt100::Screen) {
         let (rows, cols) = screen.size();
-        let (fg, bg) = (self.theme.foreground, self.theme.background);
+        let palette = terminal_palette();
+        let (fg, bg) = (palette.foreground, palette.background);
         let base = crate::view::style::terminal_attrs().color(Color::rgb(fg.0, fg.1, fg.2));
 
         // Each row is a line of its own; runs of cells that look alike
@@ -538,6 +583,28 @@ impl WindowState {
 mod tests {
     use super::*;
     use glyphon::{FontSystem, Metrics};
+
+    #[test]
+    fn terminal_tab_cache_includes_the_theme_background() {
+        let tabs = [TabLabel {
+            name: "fish".to_string(),
+            marked: false,
+        }];
+        let first = crate::theme::Theme::default();
+        let second = crate::theme::Theme {
+            background: (
+                first.background.0.wrapping_add(1),
+                first.background.1,
+                first.background.2,
+            ),
+            ..first.clone()
+        };
+        assert_eq!(first.foreground, second.foreground);
+        assert_ne!(
+            TerminalTabsShown::new(&tabs, 0, &first),
+            TerminalTabsShown::new(&tabs, 0, &second)
+        );
+    }
 
     /// Shaped as text, a row's glyphs sit where their fonts put them; on
     /// the cells, each cell's first glyph starts at `column × width`, and
