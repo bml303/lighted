@@ -22,7 +22,9 @@ use crate::command::Command;
 use crate::editor::PADDING;
 use crate::key::KeyPress;
 use crate::mcp::socket;
-use crate::view::layout::{MENU_BAR_HEIGHT, SIDEBAR_LINE_HEIGHT, TAB_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::view::layout::{
+    MENU_BAR_HEIGHT, SIDEBAR_LINE_HEIGHT, TAB_BAR_HEIGHT, TOP_BAR_HEIGHT, TabDrag, TabDropTarget,
+};
 use crate::view::palette::PaletteMode;
 use crate::view::panes::MIN_PANE_WIDTH;
 
@@ -249,7 +251,22 @@ fn editor_tabs_can_be_reordered_by_dragging<D: Drive>() {
         let last = rect(last);
         ((first.x + 8.0, y), (last.x + last.w - 2.0, y))
     });
-    t.drag(from, to);
+    t.mouse_press(from.0, from.1);
+    t.mouse_move(from.0 + 2.0, from.1);
+    assert!(t.state(|state| state.tab_drag_preview.is_none()));
+    t.mouse_move(to.0, to.1);
+    let preview = t.state(|state| state.tab_drag_preview);
+    let Some(preview) = preview else {
+        panic!("the active tab drag did not show a preview");
+    };
+    assert!(matches!(preview.drag, TabDrag::Editor { .. }));
+    assert!(matches!(
+        preview.target,
+        Some(TabDropTarget::Editor { pane: 0, .. })
+    ));
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt", "c.txt"]]);
+    t.mouse_release(to.0, to.1);
+    assert!(t.state(|state| state.tab_drag_preview.is_none()));
     assert_eq!(panes(&mut t), [["b.txt", "c.txt", "a.txt"]]);
     assert_eq!(t.active_file().as_deref(), Some("a.txt"));
 
@@ -272,6 +289,29 @@ fn editor_tabs_can_be_reordered_by_dragging<D: Drive>() {
     t.drag(from, to);
     assert_eq!(panes(&mut t), [["a.txt", "b.txt", "c.txt"]]);
     assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+
+    // Dropping outside the tab bar leaves the order alone and clears the
+    // preview, even though the source tab was highlighted during the drag.
+    let from = t.state(move |state| {
+        let view = state.panes.list[0].tabs[0];
+        let hit = state
+            .tab_hit_rects
+            .iter()
+            .find(|hit| hit.index == view)
+            .unwrap();
+        (hit.x + 8.0, y)
+    });
+    t.mouse_press(from.0, from.1);
+    t.mouse_move(from.0, TOP_BAR_HEIGHT + 20.0);
+    let preview = t.state(|state| state.tab_drag_preview);
+    assert!(matches!(
+        preview.map(|preview| preview.drag),
+        Some(TabDrag::Editor { .. })
+    ));
+    assert!(preview.and_then(|preview| preview.target).is_none());
+    t.mouse_release(from.0, TOP_BAR_HEIGHT + 20.0);
+    assert!(t.state(|state| state.tab_drag_preview.is_none()));
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt", "c.txt"]]);
 }
 
 /// Dragging a tab onto another pane's tab strip moves that view, and an
@@ -301,7 +341,16 @@ fn editor_tabs_can_move_between_panes_by_dragging<D: Drive>() {
         let to = rect(target);
         ((from.x + 8.0, y), (to.x + 1.0, y))
     });
-    t.drag(from, to);
+    t.mouse_press(from.0, from.1);
+    t.mouse_move(to.0, to.1);
+    let preview = t.state(|state| state.tab_drag_preview);
+    assert!(matches!(
+        preview.and_then(|preview| preview.target),
+        Some(TabDropTarget::Editor { pane: 1, .. })
+    ));
+    assert_eq!(panes(&mut t), vec![vec!["a.txt", "b.txt"], vec!["c.txt"]]);
+    t.mouse_release(to.0, to.1);
+    assert!(t.state(|state| state.tab_drag_preview.is_none()));
     assert_eq!(panes(&mut t), vec![vec!["b.txt"], vec!["a.txt", "c.txt"]]);
     assert_eq!(t.active_file().as_deref(), Some("a.txt"));
 
@@ -1570,7 +1619,23 @@ fn terminal_tabs_can_be_reordered_by_dragging<D: Drive>() {
         let y = first.1 + first.3 / 2.0;
         ((first.0 + 10.0, y), (last.0 + last.2 - 2.0, y))
     });
-    t.drag(from, to);
+    t.mouse_press(from.0, from.1);
+    t.mouse_move(to.0, to.1);
+    let preview = t.state(|state| state.tab_drag_preview);
+    assert!(matches!(
+        preview.and_then(|preview| preview.target),
+        Some(TabDropTarget::Terminal { .. })
+    ));
+    assert_eq!(
+        t.with(|app| app
+            .terminals
+            .iter()
+            .map(|terminal| terminal.typed)
+            .collect::<Vec<_>>()),
+        [true, false, false]
+    );
+    t.mouse_release(to.0, to.1);
+    assert!(t.state(|state| state.tab_drag_preview.is_none()));
     assert_eq!(
         t.with(|app| app
             .terminals

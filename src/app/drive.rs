@@ -202,6 +202,46 @@ pub(crate) trait Drive: Sized {
         self.settle();
     }
 
+    /// Move the mouse without pressing a button.
+    fn mouse_move(&mut self, x: f32, y: f32) {
+        self.with(move |app| {
+            let scale = app.window_state.as_ref().map_or(1.0, |s| s.scale());
+            let device_id = DeviceId::dummy();
+            let position = PhysicalPosition::new((x * scale) as f64, (y * scale) as f64);
+            app.on_window_event(WindowEvent::CursorMoved {
+                device_id,
+                position,
+            });
+        });
+        self.settle();
+    }
+
+    /// Press the left mouse button at `(x, y)` and hold it.
+    fn mouse_press(&mut self, x: f32, y: f32) {
+        self.mouse_move(x, y);
+        self.with(move |app| {
+            app.on_window_event(WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            });
+        });
+        self.settle();
+    }
+
+    /// Move to `(x, y)` and release the left mouse button.
+    fn mouse_release(&mut self, x: f32, y: f32) {
+        self.mouse_move(x, y);
+        self.with(move |app| {
+            app.on_window_event(WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Released,
+                button: MouseButton::Left,
+            });
+        });
+        self.settle();
+    }
+
     /// Click the row of the file tree that is named `name` (the first, if
     /// several are): a file opens, a folder opens or closes.
     fn click_tree(&mut self, name: &str) {

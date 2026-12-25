@@ -7,7 +7,8 @@ use crate::view::WindowState;
 use crate::view::bars::BarButton;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
-    STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT,
+    STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabDrag,
+    TabDropTarget,
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
@@ -194,6 +195,7 @@ impl WindowState {
             .enumerate()
             .map(|(p, pane)| (p, pane.current))
             .collect();
+        let drag_preview = self.tab_drag_preview;
 
         // --- text areas: the document + one per tab label --------------------
         for &(_, v) in &shown {
@@ -573,6 +575,15 @@ impl WindowState {
             let mix = |i: usize| bg[i] + (fg[i] - bg[i]) * 0.45;
             [mix(0), mix(1), mix(2), 1.0]
         };
+        let drag_color = {
+            let fg = rgba(self.theme.foreground);
+            [fg[0], fg[1], fg[2], 0.22]
+        };
+        let drag_line = {
+            let mut fg = rgba(self.theme.foreground);
+            fg[3] = 0.9;
+            fg
+        };
 
         // Menu bar background + bottom separator; highlight the open title.
         push_rect(&mut vertices, 0.0, 0.0, w, MENU_BAR_HEIGHT, chrome);
@@ -638,6 +649,10 @@ impl WindowState {
             chrome,
         );
         for hit in &self.tab_hit_rects {
+            let dragged = drag_preview.is_some_and(|preview| match preview.drag {
+                TabDrag::Editor { view, .. } => view == hit.index,
+                TabDrag::Terminal { .. } => false,
+            });
             let color = if shown.iter().any(|(_, v)| *v == hit.index) {
                 tab_active
             } else {
@@ -656,6 +671,55 @@ impl WindowState {
             if hit.index == self.active {
                 push_rect(&mut vertices, hit.x, MENU_BAR_HEIGHT, hit.w, 2.0, tab_line);
             }
+            if dragged {
+                push_rect(
+                    &mut vertices,
+                    hit.x,
+                    MENU_BAR_HEIGHT,
+                    hit.w,
+                    TAB_BAR_HEIGHT,
+                    drag_color,
+                );
+                push_rect(&mut vertices, hit.x, MENU_BAR_HEIGHT, hit.w, 2.0, drag_line);
+                push_rect(
+                    &mut vertices,
+                    hit.x,
+                    TOP_BAR_HEIGHT - 2.0,
+                    hit.w,
+                    2.0,
+                    drag_line,
+                );
+            }
+        }
+        if let Some(preview) = drag_preview
+            && let TabDrag::Editor { view, .. } = preview.drag
+            && let Some(TabDropTarget::Editor { pane, x, .. }) = preview.target
+        {
+            let source_pane = self
+                .panes
+                .list
+                .iter()
+                .position(|pane| pane.tabs.contains(&view))
+                .unwrap_or(pane);
+            let (pane_x, pane_w) = self.pane_rect(pane);
+            if source_pane != pane {
+                push_rect(
+                    &mut vertices,
+                    pane_x,
+                    MENU_BAR_HEIGHT,
+                    pane_w,
+                    TAB_BAR_HEIGHT,
+                    drag_color,
+                );
+            }
+            push_rect(
+                &mut vertices,
+                x,
+                MENU_BAR_HEIGHT + 2.0,
+                2.0,
+                TAB_BAR_HEIGHT - 4.0,
+                drag_line,
+            );
         }
         push_rect(&mut vertices, 0.0, TOP_BAR_HEIGHT - 1.0, w, 1.0, separator);
         // A line between neighbouring panes, tab bar included.
@@ -900,6 +964,26 @@ impl WindowState {
             if let Some((tx, ty, tw, th)) = self.terminal_active_tab() {
                 push_rect(&mut vertices, tx, ty, tw, th, tab_active);
                 push_rect(&mut vertices, tx, ty, tw, 2.0, tab_line);
+            }
+            if let Some(preview) = drag_preview
+                && let TabDrag::Terminal { index, .. } = preview.drag
+                && let Some((drag_x, drag_y, drag_w, drag_h)) = self.terminal_tab_rect(index)
+            {
+                push_rect(&mut vertices, drag_x, drag_y, drag_w, drag_h, drag_color);
+                push_rect(&mut vertices, drag_x, drag_y, drag_w, 2.0, drag_line);
+                push_rect(
+                    &mut vertices,
+                    drag_x,
+                    drag_y + drag_h - 2.0,
+                    drag_w,
+                    2.0,
+                    drag_line,
+                );
+            }
+            if let Some(TabDropTarget::Terminal { x, .. }) =
+                drag_preview.and_then(|preview| preview.target)
+            {
+                push_rect(&mut vertices, x, py + 2.0, 2.0, row - 4.0, drag_line);
             }
             push_rect(&mut vertices, px, py, pw, 1.0, separator);
             for ((rx, ry, rw, rh), color) in self.terminal_backgrounds() {

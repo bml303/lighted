@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.9
+
+**Dragging tabs shows where they will go.** Editor and terminal tabs are highlighted while dragged, with an insertion marker and a destination-pane highlight for cross-pane editor drops. The tab order changes only on release; dropping outside a tab strip cancels the move.
+
 ## 0.14.8
 
 **Tabs and panes can be arranged by dragging.** Editor and terminal tabs can be reordered by dragging, and editor tabs can be dropped into another pane. Vertical pane dividers can be resized with minimum pane widths, and custom pane widths are kept in sessions; older session files remain compatible.

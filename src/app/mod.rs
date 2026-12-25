@@ -68,6 +68,7 @@ use std::collections::{HashMap, HashSet};
 use crate::lsp;
 use crate::theme::Theme;
 use crate::view::WindowState;
+pub(crate) use crate::view::layout::TabDrag;
 
 /// A native file dialog to show (Phase 5d).
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -98,13 +99,6 @@ pub(crate) enum PendingAction {
     /// Switch the file tree to another folder (`Application::next_folder`),
     /// which closes its tabs (see `Application::open_folder`).
     OpenFolder,
-}
-
-/// A tab held by the left mouse button, and where the press started.
-#[derive(Clone, Copy)]
-pub(crate) enum TabDrag {
-    Editor { view: usize, start: (f32, f32) },
-    Terminal { index: usize, start: (f32, f32) },
 }
 
 /// The app: owns all documents (tabs) and the single window's GPU state.
@@ -1081,6 +1075,7 @@ impl Application {
                         state.window.request_redraw();
                     }
                 }
+                self.update_tab_drag_preview(x, y);
                 self.terminal_mouse_moved(x, y);
                 self.hover_mouse_moved(x, y);
             }
@@ -1185,6 +1180,7 @@ impl Application {
                 // copy it).
                 if button == MouseButton::Left && button_state == ElementState::Released {
                     let drag = self.tab_drag.take();
+                    self.clear_tab_drag_preview();
                     let position = self
                         .window_state
                         .as_ref()

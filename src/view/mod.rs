@@ -53,7 +53,7 @@ use crate::editor::{Editor, PADDING};
 use crate::theme::Theme;
 use crate::view::layout::{
     MENU_FONT, MENU_ROW_HEIGHT, SIDEBAR_FONT, SIDEBAR_LINE_HEIGHT, SIDEBAR_WIDTH,
-    STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit,
+    STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabDragPreview, TabHit,
 };
 use crate::view::rects::create_rect_pipeline;
 use crate::view::search::FindState;
@@ -195,6 +195,8 @@ pub(crate) struct WindowState {
     pub(crate) tab_widths: Vec<f32>,
     /// Screen-space tab rectangles, recomputed each render for click hit-testing.
     pub(crate) tab_hit_rects: Vec<TabHit>,
+    /// The source and prospective drop target while a tab drag is active.
+    pub(crate) tab_drag_preview: Option<TabDragPreview>,
 
     /// Main menu bar (Phase 4b): one shaped buffer per title + hit rects.
     pub(crate) menu_buffers: Vec<Buffer>,
@@ -591,6 +593,7 @@ impl WindowState {
             tab_buffers: Vec::new(),
             tab_widths: Vec::new(),
             tab_hit_rects: Vec::new(),
+            tab_drag_preview: None,
             menu_buffers,
             menu_hit_rects,
             menu_labels: Vec::new(),

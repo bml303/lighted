@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use crate::key::KeyPress;
 use winit::keyboard::PhysicalKey;
 
-use crate::app::{Application, TabDrag};
+use crate::app::Application;
 use crate::command::{Chord, Command, Mods};
 use crate::terminal::{MouseEvent, Terminal, key_bytes};
+use crate::view::layout::{TabDrag, TabDropTarget};
 use crate::view::terminal::{TabHit, TabLabel};
 
 /// The terminal's screen is shown anew at most this often (60 times a
@@ -292,32 +293,58 @@ impl Application {
         true
     }
 
-    /// Put terminal tab `from` where the pointer is in the panel's tab row.
-    pub(super) fn drop_terminal_tab(&mut self, from: usize, x: f32, y: f32) {
+    /// Calculate terminal tab `from`'s insertion position and marker,
+    /// shared by the drag preview and the actual drop.
+    pub(super) fn terminal_tab_drop_target(
+        &self,
+        from: usize,
+        x: f32,
+        y: f32,
+    ) -> Option<TabDropTarget> {
         if from >= self.terminals.len() {
-            return;
+            return None;
         }
-        let Some(state) = self.window_state.as_ref() else {
-            return;
-        };
-        let Some((_, top, _, _)) = state.terminal_rect() else {
-            return;
-        };
+        let state = self.window_state.as_ref()?;
+        let (panel_x, top, panel_w, _) = state.terminal_rect()?;
         if !(top..top + crate::view::terminal::TAB_ROW_HEIGHT).contains(&y) {
-            return;
+            return None;
         }
-        let mut to = 0;
+        let mut others: Vec<(f32, f32)> = Vec::new();
+        let mut source = None;
         for index in 0..self.terminals.len() {
             if index == from {
+                source = state.terminal_tab_rect(index);
                 continue;
             }
-            let Some((left, _, width, _)) = state.terminal_tab_rect(index) else {
-                return;
-            };
-            if x > left + width / 2.0 {
-                to += 1;
-            }
+            let (left, _, width, _) = state.terminal_tab_rect(index)?;
+            others.push((left, width));
         }
+        let to = others
+            .iter()
+            .filter(|(left, width)| x > left + width / 2.0)
+            .count();
+        let marker_x = if others.is_empty() {
+            source
+                .map(|(left, _, width, _)| left + width / 2.0)
+                .unwrap_or(panel_x + panel_w / 2.0)
+        } else if to == 0 {
+            others[0].0
+        } else if to == others.len() {
+            let (left, width) = others.last().unwrap();
+            left + width
+        } else {
+            others[to].0
+        };
+        let marker_x = marker_x.clamp(panel_x, (panel_x + panel_w - 2.0).max(panel_x));
+        Some(TabDropTarget::Terminal { to, x: marker_x })
+    }
+
+    /// Put terminal tab `from` where the pointer is in the panel's tab row.
+    pub(super) fn drop_terminal_tab(&mut self, from: usize, x: f32, y: f32) {
+        let Some(TabDropTarget::Terminal { to, .. }) = self.terminal_tab_drop_target(from, x, y)
+        else {
+            return;
+        };
         if to == from {
             return;
         }
