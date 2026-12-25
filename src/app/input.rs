@@ -9,7 +9,9 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use crate::app::{Application, DialogKind};
 use crate::command::{Chord, Command, Mods};
 use crate::editor::Editor;
-use crate::view::layout::{CLOSE_ZONE, MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::view::layout::{
+    CLOSE_ZONE, MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT, TabDrag,
+};
 use crate::view::menu::MENUS;
 use crate::view::search::FindJump;
 use crate::view::titlebar::WindowButton;
@@ -411,6 +413,7 @@ impl Application {
 
     pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
         self.tab_drag = None;
+        self.clear_tab_drag_preview();
         // A missing language server's notice: copy its install command.
         // (Before the click dismisses the notice.)
         if let Some(command) = self.window_state.as_ref().and_then(|s| {
@@ -530,7 +533,7 @@ impl Application {
                     self.close_tab_at(idx);
                 } else {
                     self.activate_tab(idx);
-                    self.tab_drag = Some(crate::app::TabDrag::Editor {
+                    self.tab_drag = Some(TabDrag::Editor {
                         view: idx,
                         start: (mx, my),
                     });

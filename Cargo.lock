@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "lighted"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "arboard",
  "block2 0.6.2",

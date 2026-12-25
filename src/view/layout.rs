@@ -85,6 +85,37 @@ pub(crate) struct TabHit {
     pub(crate) cut: bool,
 }
 
+/// A tab held by the left mouse button, and where the press started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TabDrag {
+    Editor { view: usize, start: (f32, f32) },
+    Terminal { index: usize, start: (f32, f32) },
+}
+
+impl TabDrag {
+    pub(crate) fn start(self) -> (f32, f32) {
+        match self {
+            TabDrag::Editor { start, .. } | TabDrag::Terminal { start, .. } => start,
+        }
+    }
+}
+
+/// Where a dragged tab would be inserted, and the vertical marker to draw.
+/// `to` is the insertion position after removing the dragged tab when it is
+/// moving within its current pane or terminal row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TabDropTarget {
+    Editor { pane: usize, to: usize, x: f32 },
+    Terminal { to: usize, x: f32 },
+}
+
+/// The visual state of a drag that has passed the click/drag threshold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TabDragPreview {
+    pub(crate) drag: TabDrag,
+    pub(crate) target: Option<TabDropTarget>,
+}
+
 /// How much of a neighbouring tab shows beside the pane's current one
 /// when the tabs do not all fit: enough to click on.
 const TAB_PEEK: f32 = 32.0;

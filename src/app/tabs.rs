@@ -2,22 +2,60 @@
 
 use winit::keyboard::KeyCode;
 
-use crate::app::{Application, PendingAction, TabDrag};
+use crate::app::{Application, PendingAction};
 use crate::editor::Editor;
 use crate::view::bars::BarButton;
-use crate::view::layout::{MENU_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit};
+use crate::view::layout::{
+    MENU_BAR_HEIGHT, TOP_BAR_HEIGHT, TabDrag, TabDragPreview, TabDropTarget, TabHit,
+};
 
 const TAB_DRAG_THRESHOLD: f32 = 4.0;
 use crate::view::sidebar::SidebarEntry;
 
+fn tab_drag_active(drag: TabDrag, x: f32, y: f32) -> bool {
+    let start = drag.start();
+    (x - start.0).abs() >= TAB_DRAG_THRESHOLD || (y - start.1).abs() >= TAB_DRAG_THRESHOLD
+}
+
 impl Application {
+    /// Clear the visual drag state, if there is one, and repaint once.
+    pub(crate) fn clear_tab_drag_preview(&mut self) {
+        if let Some(state) = self.window_state.as_mut()
+            && state.tab_drag_preview.take().is_some()
+        {
+            state.window.request_redraw();
+        }
+    }
+
+    /// Update the visual feedback for the current pointer position. The
+    /// actual tab order is not changed until the button is released.
+    pub(crate) fn update_tab_drag_preview(&mut self, x: f32, y: f32) {
+        let Some(drag) = self.tab_drag else {
+            self.clear_tab_drag_preview();
+            return;
+        };
+        if !tab_drag_active(drag, x, y) {
+            self.clear_tab_drag_preview();
+            return;
+        }
+        let target = match drag {
+            TabDrag::Editor { view, .. } => self.editor_tab_drop_target(view, x, y),
+            TabDrag::Terminal { index, .. } => self.terminal_tab_drop_target(index, x, y),
+        };
+        let preview = Some(TabDragPreview { drag, target });
+        if let Some(state) = self.window_state.as_mut()
+            && state.tab_drag_preview != preview
+        {
+            state.tab_drag_preview = preview;
+            state.window.request_redraw();
+        }
+    }
+
     /// Drop a tab held by the mouse at `(x, y)`. A press without a real
     /// drag is just a click, so it never changes the tab order.
     pub(crate) fn finish_tab_drag(&mut self, drag: TabDrag, x: f32, y: f32) {
-        let start = match drag {
-            TabDrag::Editor { start, .. } | TabDrag::Terminal { start, .. } => start,
-        };
-        if (x - start.0).abs() < TAB_DRAG_THRESHOLD && (y - start.1).abs() < TAB_DRAG_THRESHOLD {
+        self.clear_tab_drag_preview();
+        if !tab_drag_active(drag, x, y) {
             return;
         }
         match drag {
@@ -26,65 +64,105 @@ impl Application {
         }
     }
 
+    /// Calculate where editor tab `view` would be dropped, including the
+    /// x coordinate of its insertion marker. This is shared by the preview
+    /// and the actual drop so they cannot disagree.
+    fn editor_tab_drop_target(&mut self, view: usize, x: f32, y: f32) -> Option<TabDropTarget> {
+        if y <= MENU_BAR_HEIGHT || y > TOP_BAR_HEIGHT {
+            return None;
+        }
+        let state = self.window_state.as_mut()?;
+        // Activation on press may have moved the strip to show the dragged
+        // tab. Lay it out again before using its rectangles.
+        state.update_tab_hit_rects();
+        let target = state.pane_at(x, y)?;
+        let source = state
+            .panes
+            .list
+            .iter()
+            .position(|pane| pane.tabs.contains(&view))?;
+        let same_pane = source == target;
+        let tabs = &state.panes.list[target].tabs;
+        let mut visible: Vec<(usize, TabHit)> = state
+            .tab_hit_rects
+            .iter()
+            .filter(|hit| tabs.contains(&hit.index))
+            .map(|hit| {
+                let place = tabs.iter().position(|at| *at == hit.index).unwrap();
+                (place, *hit)
+            })
+            .collect();
+        visible.sort_by_key(|(place, _)| *place);
+        if same_pane && !visible.iter().any(|(_, hit)| hit.index == view) {
+            return None;
+        }
+
+        // Tabs before the visible strip stay where they are. Within the
+        // visible tabs, the drop is after every other tab whose midpoint
+        // is left of the pointer. For a same-pane move, `view` is not
+        // counted: `move_view` expects a position after its removal.
+        let (to, visible_before) = if let Some((first, _)) = visible.first() {
+            let first = *first;
+            let mut to = tabs[..first].iter().filter(|at| **at != view).count();
+            let mut visible_before = 0;
+            for (_, hit) in &visible {
+                if hit.index != view && x > hit.x + hit.w / 2.0 {
+                    to += 1;
+                    visible_before += 1;
+                }
+            }
+            (to, visible_before)
+        } else if same_pane {
+            return None;
+        } else {
+            (tabs.len(), 0)
+        };
+
+        let others: Vec<TabHit> = visible
+            .iter()
+            .filter(|(_, hit)| hit.index != view)
+            .map(|(_, hit)| *hit)
+            .collect();
+        let (pane_x, pane_w) = state.pane_rect(target);
+        let fallback = if same_pane {
+            visible
+                .iter()
+                .find(|(_, hit)| hit.index == view)
+                .map(|(_, hit)| hit.x + hit.w / 2.0)
+                .unwrap_or(pane_x)
+        } else {
+            pane_x + pane_w / 2.0
+        };
+        let marker_x = if others.is_empty() {
+            fallback
+        } else if visible_before == 0 {
+            others[0].x
+        } else if visible_before >= others.len() {
+            let last = others.last().unwrap();
+            last.x + last.w
+        } else {
+            others[visible_before].x
+        };
+        let marker_x = marker_x.clamp(pane_x, (pane_x + pane_w - 2.0).max(pane_x));
+        Some(TabDropTarget::Editor {
+            pane: target,
+            to: to.min(tabs.len()),
+            x: marker_x,
+        })
+    }
+
     /// Put editor tab `view` where the pointer is in a pane's tab bar. A
     /// drop in another pane moves the view there; a drop in its own pane
     /// only changes the order. View identities and document state stay put.
     fn drop_editor_tab(&mut self, view: usize, x: f32, y: f32) {
-        if y <= MENU_BAR_HEIGHT || y > TOP_BAR_HEIGHT {
+        let Some(TabDropTarget::Editor { pane, to, .. }) = self.editor_tab_drop_target(view, x, y)
+        else {
             return;
-        }
-        let moved = {
-            let Some(state) = self.window_state.as_mut() else {
-                return;
-            };
-            // Activation on press may have moved the strip to show the
-            // dragged tab. Lay it out again before using its rectangles.
-            state.update_tab_hit_rects();
-            let Some(target) = state.pane_at(x, y) else {
-                return;
-            };
-            let Some(source) = state
-                .panes
-                .list
-                .iter()
-                .position(|pane| pane.tabs.contains(&view))
-            else {
-                return;
-            };
-            let same_pane = source == target;
-            let tabs = &state.panes.list[target].tabs;
-            let visible: Vec<(usize, TabHit)> = state
-                .tab_hit_rects
-                .iter()
-                .filter(|hit| tabs.contains(&hit.index))
-                .map(|hit| {
-                    let place = tabs.iter().position(|at| *at == hit.index).unwrap();
-                    (place, *hit)
-                })
-                .collect();
-            if same_pane && !visible.iter().any(|(_, hit)| hit.index == view) {
-                return;
-            }
-            // Tabs before the visible strip stay where they are. Within the
-            // visible tabs, the drop is after every other tab whose midpoint
-            // is left of the pointer. For a same-pane move, `view` is not
-            // counted: `move_view` expects a position after its removal.
-            let to = if let Some((first, _)) = visible.iter().min_by_key(|(place, _)| *place) {
-                let first = *first;
-                let mut to = tabs[..first].iter().filter(|at| **at != view).count();
-                for (_, hit) in visible {
-                    if hit.index != view && x > hit.x + hit.w / 2.0 {
-                        to += 1;
-                    }
-                }
-                to
-            } else if same_pane {
-                return;
-            } else {
-                tabs.len()
-            };
-            state.panes.move_view(view, target, to.min(tabs.len()))
         };
+        let moved = self
+            .window_state
+            .as_mut()
+            .is_some_and(|state| state.panes.move_view(view, pane, to));
         if !moved {
             return;
         }
