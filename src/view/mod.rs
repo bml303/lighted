@@ -97,6 +97,8 @@ pub(crate) struct WindowState {
     /// The panes the document area is divided into, and which documents
     /// are tabs of which (see `view::panes`).
     pub(crate) panes: panes::Panes,
+    /// The left pane of the divider currently being dragged, if any.
+    pub(crate) pane_resizing: Option<usize>,
 
     /// File-tree sidebar state (Phase 3c).
     pub(crate) sidebar_open: bool,
@@ -548,6 +550,7 @@ impl WindowState {
             line_height: line_height_for(DEFAULT_FONT_SIZE),
             active: 0,
             panes: panes::Panes::default(),
+            pane_resizing: None,
             sidebar_open: true,
             sidebar_focused: false,
             sidebar_selected: 0,

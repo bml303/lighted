@@ -56,6 +56,9 @@ struct Session {
     sidebar: bool,
     /// The tabs of each pane, left to right, and which one it showed.
     panes: Vec<(Vec<Tab>, usize)>,
+    /// Each pane's relative width, parallel to `panes`. Empty in sessions
+    /// written before dividers could be resized.
+    weights: Vec<f32>,
     /// The pane that had the keyboard.
     focused: usize,
     /// The window's size (in logical pixels), unless it was maximized;
@@ -94,13 +97,16 @@ impl Session {
             .collect();
         // (Nor such a folder: it is not come back to.)
         let folder = self.folder.as_deref().and_then(Path::to_str);
-        let session = json!({
+        let mut session = json!({
             "folder": folder, "sidebar": self.sidebar,
             "panes": panes, "focused": self.focused,
             "window": self.window.map(|(width, height)| json!([width, height])),
             "maximized": self.maximized,
             "terminal": self.terminal, "terminal_height": self.terminal_height,
         });
+        if !self.weights.is_empty() {
+            session["weights"] = json!(self.weights);
+        }
         let mut text = serde_json::to_string_pretty(&session).unwrap_or_default();
         text.push('\n');
         text
@@ -135,10 +141,23 @@ impl Session {
                 (tabs.filter_map(tab).collect(), number(&pane["current"]))
             })
             .collect();
+        let weights = value["weights"]
+            .as_array()
+            .map(|weights| {
+                weights
+                    .iter()
+                    .map(|weight| match weight.as_f64() {
+                        Some(weight) if weight.is_finite() && weight > 0.0 => weight as f32,
+                        _ => 1.0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Session {
             folder: value["folder"].as_str().map(PathBuf::from),
             sidebar: value["sidebar"].as_bool().unwrap_or(false),
             panes,
+            weights,
             focused: number(&value["focused"]),
             window: match (value["window"][0].as_u64(), value["window"][1].as_u64()) {
                 (Some(width), Some(height)) => Some((width as u32, height as u32)),
@@ -171,6 +190,8 @@ impl Session {
     /// the tree and the terminal were showing.
     fn of_folder(&self, folder: &Path) -> Session {
         let mut panes = Vec::new();
+        let keep_weights = !self.weights.is_empty();
+        let mut weights = Vec::new();
         let mut focused = 0;
         for (p, (tabs, current)) in self.panes.iter().enumerate() {
             let files: Vec<Tab> = tabs.iter().filter(|t| t.text.is_none()).cloned().collect();
@@ -185,11 +206,15 @@ impl Session {
                 focused = panes.len();
             }
             panes.push((files, current));
+            if keep_weights {
+                weights.push(self.weights.get(p).copied().unwrap_or(1.0));
+            }
         }
         Session {
             folder: Some(folder.to_path_buf()),
             sidebar: self.sidebar,
             panes,
+            weights,
             focused,
             terminal: self.terminal,
             terminal_height: self.terminal_height,
@@ -337,6 +362,7 @@ impl Application {
             folder: state.sidebar_root.as_deref().map(absolute),
             sidebar: state.sidebar_open,
             panes: Vec::new(),
+            weights: Vec::new(),
             focused: 0,
             // (Maximized, the size to come back to is the one before.)
             window: if maximized {
@@ -384,6 +410,7 @@ impl Application {
                 session.focused = session.panes.len();
             }
             session.panes.push((tabs, current));
+            session.weights.push(pane.weight);
         }
         Some(session)
     }
@@ -509,6 +536,7 @@ impl Application {
         let mut shown: Vec<u64> = Vec::new();
         let mut focused = None;
         let mut restored_panes = 0;
+        let mut restored_weights = Vec::new();
         for (p, (tabs, current)) in session.panes.iter().enumerate() {
             let mut first = true;
             let mut current_doc = None;
@@ -554,6 +582,7 @@ impl Application {
                 continue; // nothing of this pane is left
             }
             restored_panes += 1;
+            restored_weights.push(session.weights.get(p).copied().unwrap_or(1.0));
             if let Some(id) = current_doc {
                 if p == session.focused {
                     focused = Some(id);
@@ -572,6 +601,11 @@ impl Application {
         if restored == 0 {
             return;
         }
+        if !session.weights.is_empty()
+            && let Some(state) = self.window_state.as_mut()
+        {
+            state.panes.set_weights(&restored_weights);
+        }
         self.close_untouched(placeholder);
         for id in shown.into_iter().chain(focused) {
             if let Some(doc) = self.editors.iter().position(|editor| editor.id == id) {
@@ -580,6 +614,7 @@ impl Application {
         }
         if let Some(state) = self.window_state.as_mut() {
             state.sidebar_focused = false;
+            state.reflow_text();
             state.window.request_redraw();
         }
     }
@@ -614,6 +649,7 @@ mod tests {
                     0,
                 ),
             ],
+            weights: vec![1.0, 2.0],
             focused: 1,
             window: Some((1200, 800)),
             maximized: true,
@@ -665,6 +701,7 @@ mod tests {
                 (vec![file("/p/c.rs"), note.clone()], 1),
                 (vec![note.clone()], 0),
             ],
+            weights: vec![2.0, 1.0, 3.0],
             focused: 1,
             window: Some((900, 600)),
             maximized: false,
@@ -687,6 +724,7 @@ mod tests {
             ]
         );
         assert_eq!(folder.focused, 1);
+        assert_eq!(folder.weights, vec![2.0, 1.0]);
         assert!(folder.terminal && folder.sidebar);
         // Folders' files are named the same in every build.
         assert_eq!(stable_hash(b""), 0xcbf2_9ce4_8422_2325);
@@ -744,6 +782,139 @@ mod tests {
     }
 
     #[test]
+    fn pane_widths_are_restored_with_the_tabs() {
+        use crate::app::drive::Drive;
+        use crate::app::testkit::TestApp;
+
+        let mut t = TestApp::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        let folder = t.folder().to_path_buf();
+        let tab = |name: &str| Tab {
+            path: folder.join(name),
+            text: None,
+            line: 0,
+            index: 0,
+            scroll: 0,
+        };
+        let session = Session {
+            folder: Some(folder.clone()),
+            panes: vec![(vec![tab("a.txt")], 0), (vec![tab("b.txt")], 0)],
+            weights: vec![1.0, 3.0],
+            ..Session::default()
+        };
+        t.with(move |app| app.open_tabs(&session));
+        t.settle();
+
+        let (left, right, available) = t.state(|state| {
+            let available = state.width() - state.doc_left();
+            (state.pane_rect(0).1, state.pane_rect(1).1, available)
+        });
+        assert!((left - available * 0.25).abs() < 2.0, "left: {left}");
+        assert!((right - available * 0.75).abs() < 2.0, "right: {right}");
+        let saved = t.with(|app| app.session().expect("a session").weights);
+        assert_eq!(saved, vec![1.0, 3.0]);
+    }
+
+    #[test]
+    fn old_sessions_without_weights_restore_equal_panes() {
+        use crate::app::drive::Drive;
+        use crate::app::testkit::TestApp;
+
+        let mut t = TestApp::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        let folder = t.folder().to_path_buf();
+        let tab = |name: &str| Tab {
+            path: folder.join(name),
+            text: None,
+            line: 0,
+            index: 0,
+            scroll: 0,
+        };
+        let old = Session {
+            folder: Some(folder.clone()),
+            panes: vec![(vec![tab("a.txt")], 0), (vec![tab("b.txt")], 0)],
+            ..Session::default()
+        };
+        let json = old.to_json();
+        assert!(!json.contains("\"weights\""));
+        let session = Session::parse(&json);
+        t.with(move |app| app.open_tabs(&session));
+        t.settle();
+
+        let (left, right, available) = t.state(|state| {
+            let available = state.width() - state.doc_left();
+            (state.pane_rect(0).1, state.pane_rect(1).1, available)
+        });
+        assert!((left - right).abs() < 2.0, "panes: {left}, {right}");
+        assert!((left + right - available).abs() < 2.0);
+    }
+
+    #[test]
+    fn pane_weights_follow_restored_tabs_when_files_are_missing_or_duplicated() {
+        use crate::app::drive::Drive;
+        use crate::app::testkit::TestApp;
+
+        let mut t = TestApp::open(&[
+            ("a.txt", "a\n"),
+            ("b.txt", "b\n"),
+            ("c.txt", "c\n"),
+            ("d.txt", "d\n"),
+        ]);
+        let folder = t.folder().to_path_buf();
+        let tab = |name: &str| Tab {
+            path: folder.join(name),
+            text: None,
+            line: 0,
+            index: 0,
+            scroll: 0,
+        };
+        let session = Session {
+            folder: Some(folder.clone()),
+            panes: vec![
+                (vec![tab("missing-first.txt")], 0),
+                (vec![tab("a.txt"), tab("missing-second.txt")], 0),
+                (vec![tab("b.txt"), tab("a.txt")], 0),
+                (vec![tab("a.txt")], 0),
+                (vec![tab("missing-third.txt")], 0),
+                (vec![tab("c.txt"), tab("d.txt")], 1),
+            ],
+            weights: vec![32.0, 1.0, 2.0, 4.0, 16.0, 8.0],
+            ..Session::default()
+        };
+        t.with(move |app| app.open_tabs(&session));
+        t.settle();
+
+        let restored = t.with(|app| {
+            let state = app.window_state.as_ref().unwrap();
+            state
+                .panes
+                .list
+                .iter()
+                .map(|pane| {
+                    pane.tabs
+                        .iter()
+                        .map(|&view| {
+                            let source = app.editors[state.views[view].doc]
+                                .source
+                                .as_deref()
+                                .unwrap();
+                            std::path::Path::new(source)
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            restored,
+            vec![vec!["a.txt"], vec!["b.txt"], vec!["c.txt", "d.txt"]]
+        );
+        let saved = t.with(|app| app.session().expect("a session").weights);
+        assert_eq!(saved, vec![1.0, 2.0, 8.0]);
+    }
+
+    #[test]
     fn what_cannot_be_read_of_a_session_is_left_out() {
         assert_eq!(Session::parse(""), Session::default());
         assert_eq!(Session::parse("[1, 2]"), Session::default());
@@ -752,6 +923,7 @@ mod tests {
         );
         assert_eq!(session.folder, None);
         assert_eq!(session.panes.len(), 1);
+        assert!(session.weights.is_empty(), "old sessions need no weights");
         assert_eq!(session.panes[0].0.len(), 1);
         assert_eq!(session.panes[0].0[0].path, PathBuf::from("/a"));
     }

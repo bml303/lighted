@@ -24,6 +24,8 @@ pub(crate) enum Command {
     CloseTab,
     NextTab,
     PrevTab,
+    /// The editor tab at a one-based position in visible pane/tab order.
+    SelectTab(usize),
     OpenFile,
     OpenFolder,
     OpenRecentFolder,
@@ -68,6 +70,8 @@ pub(crate) enum Command {
     NewTerminal,
     NextTerminal,
     PrevTerminal,
+    /// The terminal tab at a one-based position in its visible order.
+    SelectTerminal(usize),
     ToggleWordWrap,
     TogglePreview,
     SplitRight,
@@ -121,6 +125,30 @@ pub(crate) enum Command {
     SendToAgent,
 }
 
+const EDITOR_TAB_TITLES: [&str; 9] = [
+    "Select Tab 1",
+    "Select Tab 2",
+    "Select Tab 3",
+    "Select Tab 4",
+    "Select Tab 5",
+    "Select Tab 6",
+    "Select Tab 7",
+    "Select Tab 8",
+    "Select Tab 9",
+];
+
+const TERMINAL_TAB_TITLES: [&str; 9] = [
+    "Select Terminal 1",
+    "Select Terminal 2",
+    "Select Terminal 3",
+    "Select Terminal 4",
+    "Select Terminal 5",
+    "Select Terminal 6",
+    "Select Terminal 7",
+    "Select Terminal 8",
+    "Select Terminal 9",
+];
+
 impl Command {
     /// Every command, in the order the command palette lists them.
     pub(crate) const ALL: &[Command] = &[
@@ -140,6 +168,15 @@ impl Command {
         Command::CloseTab,
         Command::NextTab,
         Command::PrevTab,
+        Command::SelectTab(1),
+        Command::SelectTab(2),
+        Command::SelectTab(3),
+        Command::SelectTab(4),
+        Command::SelectTab(5),
+        Command::SelectTab(6),
+        Command::SelectTab(7),
+        Command::SelectTab(8),
+        Command::SelectTab(9),
         Command::Quit,
         Command::Undo,
         Command::Redo,
@@ -173,6 +210,15 @@ impl Command {
         Command::NewTerminal,
         Command::NextTerminal,
         Command::PrevTerminal,
+        Command::SelectTerminal(1),
+        Command::SelectTerminal(2),
+        Command::SelectTerminal(3),
+        Command::SelectTerminal(4),
+        Command::SelectTerminal(5),
+        Command::SelectTerminal(6),
+        Command::SelectTerminal(7),
+        Command::SelectTerminal(8),
+        Command::SelectTerminal(9),
         Command::ToggleWordWrap,
         Command::TogglePreview,
         Command::SplitRight,
@@ -229,6 +275,11 @@ impl Command {
     /// The command's identifier in a keymap file: its variant name in
     /// kebab-case, e.g. `toggle-sidebar`, `save-as`.
     pub(crate) fn name(self) -> String {
+        match self {
+            Command::SelectTab(number) => return format!("select-tab-{number}"),
+            Command::SelectTerminal(number) => return format!("select-terminal-{number}"),
+            _ => {}
+        }
         let mut out = String::new();
         for c in format!("{self:?}").chars() {
             if c.is_uppercase() && !out.is_empty() {
@@ -253,6 +304,10 @@ impl Command {
             Command::CloseTab => "Close Tab",
             Command::NextTab => "Next Tab",
             Command::PrevTab => "Previous Tab",
+            Command::SelectTab(number) => EDITOR_TAB_TITLES
+                .get(number.saturating_sub(1))
+                .copied()
+                .unwrap_or("Select Tab"),
             Command::OpenFile => "Open File…",
             Command::OpenFolder => "Open Folder…",
             Command::OpenRecentFolder => "Open Recent Folder…",
@@ -297,6 +352,10 @@ impl Command {
             Command::NewTerminal => "New Terminal",
             Command::NextTerminal => "Next Terminal",
             Command::PrevTerminal => "Previous Terminal",
+            Command::SelectTerminal(number) => TERMINAL_TAB_TITLES
+                .get(number.saturating_sub(1))
+                .copied()
+                .unwrap_or("Select Terminal"),
             Command::ToggleWordWrap => "Toggle Word Wrap",
             Command::TogglePreview => "Toggle Preview (Markdown, SVG)",
             Command::SplitRight => "Split Right",
@@ -642,6 +701,15 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-w", Command::CloseTab),
     ("ctrl-tab", Command::NextTab),
     ("ctrl-shift-tab", Command::PrevTab),
+    ("alt-1", Command::SelectTab(1)),
+    ("alt-2", Command::SelectTab(2)),
+    ("alt-3", Command::SelectTab(3)),
+    ("alt-4", Command::SelectTab(4)),
+    ("alt-5", Command::SelectTab(5)),
+    ("alt-6", Command::SelectTab(6)),
+    ("alt-7", Command::SelectTab(7)),
+    ("alt-8", Command::SelectTab(8)),
+    ("alt-9", Command::SelectTab(9)),
     ("ctrl-o", Command::OpenFile),
     ("ctrl-shift-o", Command::OpenFolder),
     ("ctrl-alt-o", Command::OpenRecentFolder),
@@ -685,6 +753,15 @@ pub(crate) const DEFAULT_BINDINGS: &[(&str, Command)] = &[
     ("ctrl-shift-`", Command::NewTerminal),
     ("alt-pagedown", Command::NextTerminal),
     ("alt-pageup", Command::PrevTerminal),
+    ("ctrl-1", Command::SelectTerminal(1)),
+    ("ctrl-2", Command::SelectTerminal(2)),
+    ("ctrl-3", Command::SelectTerminal(3)),
+    ("ctrl-4", Command::SelectTerminal(4)),
+    ("ctrl-5", Command::SelectTerminal(5)),
+    ("ctrl-6", Command::SelectTerminal(6)),
+    ("ctrl-7", Command::SelectTerminal(7)),
+    ("ctrl-8", Command::SelectTerminal(8)),
+    ("ctrl-9", Command::SelectTerminal(9)),
     ("ctrl-shift-v", Command::TogglePreview),
     ("ctrl-\\", Command::SplitRight),
     ("alt-right", Command::FocusNextPane),
@@ -757,6 +834,17 @@ pub(crate) const MAC_BINDINGS: &[(Command, &[&str])] = &[
     (Command::ShrinkSelection, &["ctrl-shift-left"]),
     (Command::ToggleTerminal, &["ctrl-`"]),
     (Command::NewTerminal, &["ctrl-shift-`"]),
+    // Ctrl-number belongs to the terminal tabs on a Mac too: Cmd-number is
+    // not the terminal's modifier there.
+    (Command::SelectTerminal(1), &["ctrl-1"]),
+    (Command::SelectTerminal(2), &["ctrl-2"]),
+    (Command::SelectTerminal(3), &["ctrl-3"]),
+    (Command::SelectTerminal(4), &["ctrl-4"]),
+    (Command::SelectTerminal(5), &["ctrl-5"]),
+    (Command::SelectTerminal(6), &["ctrl-6"]),
+    (Command::SelectTerminal(7), &["ctrl-7"]),
+    (Command::SelectTerminal(8), &["ctrl-8"]),
+    (Command::SelectTerminal(9), &["ctrl-9"]),
     (Command::ShowChanges, &["ctrl-shift-g"]),
     (Command::FocusNextPane, &["ctrl-cmd-right"]),
     (Command::FocusPrevPane, &["ctrl-cmd-left"]),
@@ -1123,6 +1211,9 @@ mod tests {
         assert_eq!(press("ctrl-space"), Some(Command::Complete));
         assert_eq!(press("ctrl-`"), Some(Command::ToggleTerminal));
         assert_eq!(press("ctrl-tab"), Some(Command::NextTab));
+        assert_eq!(press("ctrl-1"), Some(Command::SelectTerminal(1)));
+        assert_eq!(press("cmd-1"), None);
+        assert_eq!(press("alt-2"), Some(Command::SelectTab(2)));
         // The Mac's motions; Shift extends them.
         assert_eq!(press("alt-left"), Some(Command::WordLeft));
         assert_eq!(press("alt-shift-right"), Some(Command::WordRight));

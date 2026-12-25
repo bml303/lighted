@@ -4,9 +4,33 @@ use glyphon::{Attrs, Buffer, Cursor, Family, Metrics, Shaping};
 
 use crate::editor::Editor;
 use crate::view::WindowState;
-use crate::view::layout::{TAB_LABEL_FONT, TAB_PADDING_X};
+use crate::view::layout::{TAB_LABEL_FONT, TAB_PADDING_X, TabHit, tab_strip};
 
 impl WindowState {
+    /// Recompute the screen rectangles used to hit-test the tab bars.
+    pub(crate) fn update_tab_hit_rects(&mut self) {
+        self.tab_hit_rects.clear();
+        for (p, pane) in self.panes.list.iter().enumerate() {
+            let (pane_x, pane_w) = self.pane_rect(p);
+            let tabs: Vec<(usize, f32)> = pane
+                .tabs
+                .iter()
+                .filter_map(|&index| Some((index, *self.tab_widths.get(index)?)))
+                .collect();
+            let widths: Vec<f32> = tabs.iter().map(|(_, width)| *width).collect();
+            let current = tabs.iter().position(|(index, _)| *index == pane.current);
+            for (place, x, w, whole, cut) in tab_strip(&widths, current, pane_w) {
+                self.tab_hit_rects.push(TabHit {
+                    index: tabs[place].0,
+                    x: pane_x + x,
+                    w,
+                    label_x: pane_x + whole,
+                    cut,
+                });
+            }
+        }
+    }
+
     /// Rebuild the label buffers + measured widths for every tab (view).
     pub(crate) fn rebuild_tabs(&mut self, editors: &[Editor]) {
         self.tab_buffers.clear();

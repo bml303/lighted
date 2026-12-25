@@ -100,6 +100,13 @@ pub(crate) enum PendingAction {
     OpenFolder,
 }
 
+/// A tab held by the left mouse button, and where the press started.
+#[derive(Clone, Copy)]
+pub(crate) enum TabDrag {
+    Editor { view: usize, start: (f32, f32) },
+    Terminal { index: usize, start: (f32, f32) },
+}
+
 /// The app: owns all documents (tabs) and the single window's GPU state.
 pub(crate) struct Application {
     /// The active color scheme (Phase 4a: possibly a Zed theme JSON).
@@ -155,6 +162,9 @@ pub(crate) struct Application {
     /// The terminals of the panel, one per tab, and which one shows.
     terminals: Vec<crate::terminal::Terminal>,
     active_terminal: usize,
+    /// A tab pressed with the left mouse button, waiting to be dropped in
+    /// a new position (see `app::tabs`).
+    tab_drag: Option<TabDrag>,
     /// The completion request that is waiting for its answer, if any.
     completion_pending: Option<completion::PendingCompletion>,
     /// The hover and definition requests waiting for their answers, when
@@ -455,6 +465,7 @@ impl Application {
             places: Vec::new(),
             terminals: Vec::new(),
             active_terminal: 0,
+            tab_drag: None,
             preview_highlighters: HashMap::new(),
             watcher,
             lsp_wakeup: Some(wakeup),
@@ -1033,14 +1044,22 @@ impl Application {
                     if state.terminal.resizing {
                         state.set_terminal_top(y);
                     }
+                    // And for a divider between two document panes.
+                    if let Some(pane) = state.pane_resizing {
+                        state.resize_pane(pane, x);
+                    }
                     let on_edge = state.sidebar_resizing || state.on_sidebar_edge(x, y);
                     let on_terminal_edge = state.terminal.resizing || state.on_terminal_edge(x, y);
-                    let resize = (!state.sidebar_resizing && !state.terminal.resizing)
-                        .then(|| state.resize_edge(x, y))
-                        .flatten();
+                    let on_pane_edge =
+                        state.pane_resizing.is_some() || state.pane_resize_edge(x, y).is_some();
+                    let resize = (!state.sidebar_resizing
+                        && !state.terminal.resizing
+                        && state.pane_resizing.is_none())
+                    .then(|| state.resize_edge(x, y))
+                    .flatten();
                     state.window.set_cursor(if let Some(direction) = resize {
                         crate::view::titlebar::resize_cursor(direction)
-                    } else if on_edge {
+                    } else if on_edge || on_pane_edge {
                         winit::window::CursorIcon::ColResize
                     } else if on_terminal_edge {
                         winit::window::CursorIcon::RowResize
@@ -1092,6 +1111,10 @@ impl Application {
                     // thumb drag or track jump instead of an editor click.
                     if let Some(direction) = state.resize_edge(x, y) {
                         let _ = state.window.drag_resize_window(direction);
+                    } else if let Some(pane) = state.pane_resize_edge(x, y) {
+                        // A divider owns the press, including in the tab bar
+                        // and over a neighbouring pane's scrollbar.
+                        state.pane_resizing = Some(pane);
                     } else if state.scrollbar_press(x, y, &self.editors)
                         || state.minimap_press(x, y, &self.editors)
                     {
@@ -1157,19 +1180,28 @@ impl Application {
                             y as f64 * scale,
                         ));
                 }
-                // Releasing the left button ends a scrollbar drag, and a
-                // selection in the terminal (which may copy it).
-                if button == MouseButton::Left
-                    && button_state == ElementState::Released
-                    && let Some(state) = self.window_state.as_mut()
-                {
-                    state.scrollbar_drag = None;
-                    state.minimap_drag = None;
-                    state.selecting = false;
-                    state.sidebar_resizing = false;
-                    state.terminal.resizing = false;
-                    if std::mem::take(&mut state.terminal.selecting) {
-                        self.terminal_selection_ended();
+                // Releasing the left button drops a dragged tab, ends a
+                // scrollbar drag, and ends a terminal selection (which may
+                // copy it).
+                if button == MouseButton::Left && button_state == ElementState::Released {
+                    let drag = self.tab_drag.take();
+                    let position = self
+                        .window_state
+                        .as_ref()
+                        .and_then(|state| state.last_mouse);
+                    if let (Some(drag), Some((x, y))) = (drag, position) {
+                        self.finish_tab_drag(drag, x, y);
+                    }
+                    if let Some(state) = self.window_state.as_mut() {
+                        state.scrollbar_drag = None;
+                        state.minimap_drag = None;
+                        state.selecting = false;
+                        state.sidebar_resizing = false;
+                        state.pane_resizing = None;
+                        state.terminal.resizing = false;
+                        if std::mem::take(&mut state.terminal.selecting) {
+                            self.terminal_selection_ended();
+                        }
                     }
                 }
             }

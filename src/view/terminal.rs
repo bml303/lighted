@@ -291,6 +291,30 @@ impl WindowState {
         Some((ox + x, y + 1.0, w, TAB_ROW_HEIGHT - 1.0))
     }
 
+    /// The whole rectangle of terminal tab `index`, including its ×.
+    pub(crate) fn terminal_tab_rect(&self, index: usize) -> Option<MenuRect> {
+        let (ox, _) = self.terminal_tabs_origin()?;
+        let (_, top, _, _) = self.terminal_rect()?;
+        let mut bounds: Option<(f32, f32)> = None;
+        for (x, w, hit) in &self.terminal.tab_places {
+            let at = match hit {
+                TabHit::Show(at) | TabHit::Close(at) => *at,
+                TabHit::New => continue,
+            };
+            if at != index {
+                continue;
+            }
+            let left = ox + x;
+            let right = left + w;
+            bounds = Some(match bounds {
+                Some((first, last)) => (first.min(left), last.max(right)),
+                None => (left, right),
+            });
+        }
+        let (left, right) = bounds?;
+        Some((left, top + 1.0, right - left, TAB_ROW_HEIGHT - 1.0))
+    }
+
     /// What, on the row of tabs, is at `x`, `y`.
     pub(crate) fn terminal_tab_at(&self, x: f32, y: f32) -> Option<TabHit> {
         let (_, top, _, _) = self.terminal_rect()?;

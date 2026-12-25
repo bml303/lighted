@@ -173,6 +173,35 @@ pub(crate) trait Drive: Sized {
         self.settle();
     }
 
+    /// Drag from `from` to `to` with the left mouse button, in the window's
+    /// logical pixels, and settle.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.with(move |app| {
+            let scale = app.window_state.as_ref().map_or(1.0, |s| s.scale());
+            let device_id = DeviceId::dummy();
+            let position = |(x, y)| PhysicalPosition::new((x * scale) as f64, (y * scale) as f64);
+            app.on_window_event(WindowEvent::CursorMoved {
+                device_id,
+                position: position(from),
+            });
+            app.on_window_event(WindowEvent::MouseInput {
+                device_id,
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            });
+            app.on_window_event(WindowEvent::CursorMoved {
+                device_id,
+                position: position(to),
+            });
+            app.on_window_event(WindowEvent::MouseInput {
+                device_id,
+                state: ElementState::Released,
+                button: MouseButton::Left,
+            });
+        });
+        self.settle();
+    }
+
     /// Click the row of the file tree that is named `name` (the first, if
     /// several are): a file opens, a folder opens or closes.
     fn click_tree(&mut self, name: &str) {
