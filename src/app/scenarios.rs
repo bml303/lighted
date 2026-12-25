@@ -70,6 +70,7 @@ scenarios! {
     find_steps_through_the_matches,
     replace_one_match_after_the_other_and_all_at_once,
     the_find_bar_stays_open_beside_the_documents,
+    preedit_follows_the_focused_input,
     several_cursors_type_delete_and_paste_together,
     the_occurrences_of_a_word_are_selected_and_replaced,
     words_and_lines_are_gone_through_and_deleted,
@@ -813,6 +814,37 @@ fn the_find_bar_stays_open_beside_the_documents<D: Drive>() {
     assert_eq!(t.text(), "a catfish, a catfish");
     t.open_file("a.txt");
     assert_eq!(t.text(), "cat\ndog cat", "replaced in the other document");
+}
+
+fn preedit_follows_the_focused_input<D: Drive>() {
+    let mut t = D::open(&[]);
+    t.with(|app| {
+        let state = app.window_state.as_mut().expect("the window state");
+        state.set_terminal_percent(80.0);
+        let terminal_metrics = state.terminal.buffer.metrics();
+        let document_metrics = state.views[state.active].text_buffer.metrics();
+        assert_ne!(terminal_metrics, document_metrics);
+
+        state.terminal.focused = true;
+        state.set_preedit("terminal".into());
+        assert_eq!(state.preedit_buffer.metrics(), terminal_metrics);
+
+        // The palette has the keyboard's input even while the terminal keeps
+        // its focus: its preedit must not use the terminal's font metrics.
+        state.open_palette(PaletteMode::Commands, String::new());
+        assert!(state.terminal.focused);
+        state.set_preedit("palette".into());
+        assert_eq!(state.preedit_buffer.metrics(), document_metrics);
+    });
+    t.with(|app| {
+        app.window_state.as_mut().expect("the window state").palette = None;
+        app.open_find(false);
+        let state = app.window_state.as_mut().expect("the window state");
+        assert!(state.terminal.focused);
+        let document_metrics = state.views[state.active].text_buffer.metrics();
+        state.set_preedit("find".into());
+        assert_eq!(state.preedit_buffer.metrics(), document_metrics);
+    });
 }
 
 fn several_cursors_type_delete_and_paste_together<D: Drive>() {

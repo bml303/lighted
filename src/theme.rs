@@ -59,9 +59,7 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// Is the background dark (by its perceived brightness)? (A Mac's
-    /// title bar is drawn to match.)
-    #[cfg(any(target_os = "macos", test))]
+    /// Is the background dark (by its perceived brightness)?
     pub fn is_dark(&self) -> bool {
         let (r, g, b) = self.background;
         let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;

@@ -2,6 +2,13 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.10
+
+**A clearer title bar and a consistent terminal.** The custom title bar uses a theme-derived background that stays easy to distinguish in dark and light themes. Active and inactive editor tabs remain distinct in light themes, and the terminal window keeps lighted's dark palette while its tabs follow the selected theme.
+
+- **Theme changes refresh terminal tabs:** tab colors are rebuilt when either theme color changes.
+- **Input method preedit follows its actual input:** the palette and find bar no longer inherit terminal font metrics or colors while the terminal has focus.
+
 ## 0.14.9
 
 **Dragging tabs shows where they will go.** Editor and terminal tabs are highlighted while dragged, with an insertion marker and a destination-pane highlight for cross-pane editor drops. The tab order changes only on release; dropping outside a tab strip cancels the move.
