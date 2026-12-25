@@ -24,6 +24,7 @@ use crate::key::KeyPress;
 use crate::mcp::socket;
 use crate::view::layout::{MENU_BAR_HEIGHT, SIDEBAR_LINE_HEIGHT, TAB_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::view::palette::PaletteMode;
+use crate::view::panes::MIN_PANE_WIDTH;
 
 /// The scenarios: a list of them for the self-test (`all`), and a test of
 /// each. (One that is not named here is dead code, which the compiler says.)
@@ -52,6 +53,11 @@ scenarios! {
     a_shortcut_does_not_answer_the_unsaved_changes_question,
     backspace_after_typing_into_a_file_from_the_tree_is_the_documents,
     a_click_on_a_tab_cut_off_shows_it,
+    editor_tabs_can_be_reordered_by_dragging,
+    editor_tabs_can_move_between_panes_by_dragging,
+    numbered_tabs_follow_visible_order,
+    pane_dividers_can_be_resized,
+    pane_divider_resizing_preserves_other_dividers,
     find_in_files_with_a_long_selection_is_drawn,
     a_file_changed_by_another_program_is_read_again,
     a_new_document_is_saved_where_the_dialog_says,
@@ -76,6 +82,7 @@ scenarios! {
     a_folder_left_comes_back_with_its_tabs,
     a_shell_runs_in_the_terminal_beside_the_document,
     terminals_are_tabs_of_the_panel,
+    terminal_tabs_can_be_reordered_by_dragging,
     blocks_are_folded_and_open_where_they_are_needed,
     the_window_is_zoomed_and_clicks_still_hit,
     changes_are_gone_through_and_taken_back,
@@ -212,6 +219,241 @@ fn a_click_on_a_tab_cut_off_shows_it<D: Drive>() {
         t.state(|state| state.active),
         index,
         "the click did not show the tab"
+    );
+}
+
+/// Dragging an editor tab changes its pane's order without changing which
+/// document has the keyboard.
+fn editor_tabs_can_be_reordered_by_dragging<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    for path in ["a.txt", "b.txt", "c.txt"] {
+        t.open_file(path);
+    }
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt", "c.txt"]]);
+
+    let y = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.0;
+    let (from, to) = t.state(move |state| {
+        let tabs = &state.panes.list[0].tabs;
+        let first = tabs[0];
+        let last = *tabs.last().unwrap();
+        let rect = |index| {
+            state
+                .tab_hit_rects
+                .iter()
+                .find(|hit| hit.index == index)
+                .unwrap()
+        };
+        let first = rect(first);
+        let last = rect(last);
+        ((first.x + 8.0, y), (last.x + last.w - 2.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(panes(&mut t), [["b.txt", "c.txt", "a.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+
+    // Dragging back to the left puts it first again.
+    let (from, to) = t.state(move |state| {
+        let tabs = &state.panes.list[0].tabs;
+        let first = tabs[0];
+        let last = *tabs.last().unwrap();
+        let rect = |index| {
+            state
+                .tab_hit_rects
+                .iter()
+                .find(|hit| hit.index == index)
+                .unwrap()
+        };
+        let first = rect(first);
+        let last = rect(last);
+        ((last.x + 8.0, y), (first.x + 1.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(panes(&mut t), [["a.txt", "b.txt", "c.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+}
+
+/// Dragging a tab onto another pane's tab strip moves that view, and an
+/// emptied source pane goes away with it.
+fn editor_tabs_can_move_between_panes_by_dragging<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    for path in ["a.txt", "b.txt", "c.txt"] {
+        t.open_file(path);
+    }
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    t.press_key_of(Command::MoveTabRight);
+    assert_eq!(panes(&mut t), vec![vec!["a.txt", "b.txt"], vec!["c.txt"]]);
+
+    let y = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.0;
+    let (from, to) = t.state(move |state| {
+        let source = state.panes.list[0].tabs[0];
+        let target = state.panes.list[1].tabs[0];
+        let rect = |index| {
+            state
+                .tab_hit_rects
+                .iter()
+                .find(|hit| hit.index == index)
+                .unwrap()
+        };
+        let from = rect(source);
+        let to = rect(target);
+        ((from.x + 8.0, y), (to.x + 1.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(panes(&mut t), vec![vec!["b.txt"], vec!["a.txt", "c.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+
+    // The source is now its only tab. Dropping it at the destination's end
+    // removes the source pane and keeps the dragged view active.
+    let (from, to) = t.state(move |state| {
+        let source = state.panes.list[0].tabs[0];
+        let target = *state.panes.list[1].tabs.last().unwrap();
+        let rect = |index| {
+            state
+                .tab_hit_rects
+                .iter()
+                .find(|hit| hit.index == index)
+                .unwrap()
+        };
+        let from = rect(source);
+        let to = rect(target);
+        ((from.x + 8.0, y), (to.x + to.w - 2.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(panes(&mut t), [["a.txt", "c.txt", "b.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+
+    // The reverse direction works too, including removing the right-hand
+    // source pane after its last tab has been dropped on the left.
+    t.press_key_of(Command::MoveTabRight);
+    assert_eq!(panes(&mut t), vec![vec!["a.txt", "c.txt"], vec!["b.txt"]]);
+    let (from, to) = t.state(move |state| {
+        let source = state.panes.list[1].tabs[0];
+        let target = state.panes.list[0].tabs[0];
+        let rect = |index| {
+            state
+                .tab_hit_rects
+                .iter()
+                .find(|hit| hit.index == index)
+                .unwrap()
+        };
+        let from = rect(source);
+        let to = rect(target);
+        ((from.x + 8.0, y), (to.x + 1.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(panes(&mut t), [["b.txt", "a.txt", "c.txt"]]);
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+}
+
+/// Alt-number uses the tabs' visible order, including pane order and tab
+/// order after moves, rather than the views' internal indices.
+fn numbered_tabs_follow_visible_order<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    for path in ["a.txt", "b.txt", "c.txt"] {
+        t.open_file(path);
+    }
+    close_the_empty_document(&mut t);
+    t.focus_document();
+
+    // The visible order is now [a] [c, b], while the views are still [a, b, c].
+    t.press_key_of(Command::MoveTabRight);
+    t.press_key_of(Command::FocusPrevPane);
+    t.press_key_of(Command::MoveTabRight);
+    assert_eq!(panes(&mut t), vec![vec!["a.txt"], vec!["c.txt", "b.txt"]]);
+
+    t.press("alt-1");
+    assert_eq!(t.active_file().as_deref(), Some("a.txt"));
+    assert_eq!(t.state(|state| state.focused_pane()), 0);
+    t.press("alt-2");
+    assert_eq!(t.active_file().as_deref(), Some("c.txt"));
+    assert_eq!(t.state(|state| state.focused_pane()), 1);
+    t.press("alt-3");
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+
+    // A number beyond the last visible tab leaves the current tab alone.
+    t.press("alt-4");
+    assert_eq!(t.active_file().as_deref(), Some("b.txt"));
+}
+
+/// A vertical divider resizes its two neighbours, without moving any other
+/// divider, and never makes either pane narrower than the minimum.
+fn pane_dividers_can_be_resized<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    for path in ["a.txt", "b.txt"] {
+        t.open_file(path);
+    }
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    t.press_key_of(Command::MoveTabRight);
+    assert_eq!(panes(&mut t), [["a.txt"], ["b.txt"]]);
+
+    let y = t.state(|state| state.doc_bottom() / 2.0);
+    let (left, pair) = t.state(|state| {
+        let (x, width) = state.pane_rect(0);
+        let (_, right_width) = state.pane_rect(1);
+        (x, width + right_width)
+    });
+    let divider = t.state(|state| state.pane_rect(1).0);
+    t.drag((divider, y), (left + pair * 0.65, y));
+    let (left_width, right_width) = t.state(|state| (state.pane_rect(0).1, state.pane_rect(1).1));
+    assert!(
+        (left_width - pair * 0.65).abs() < 2.0,
+        "left pane: {left_width}"
+    );
+    assert!(
+        (right_width - pair * 0.35).abs() < 2.0,
+        "right pane: {right_width}"
+    );
+
+    // Dragging beyond either end clamps at the minimum, rather than
+    // collapsing a pane or making the layout negative.
+    let divider = t.state(|state| state.pane_rect(1).0);
+    t.drag((divider, y), (0.0, y));
+    let (left_width, right_width) = t.state(|state| (state.pane_rect(0).1, state.pane_rect(1).1));
+    let minimum = MIN_PANE_WIDTH.min(pair / 2.0);
+    assert!(
+        (left_width - minimum).abs() < 2.0,
+        "minimum left: {left_width}"
+    );
+    assert!((right_width - (pair - minimum)).abs() < 2.0);
+
+    let divider = t.state(|state| state.pane_rect(1).0);
+    let right = t.state(|state| state.width());
+    t.drag((divider, y), (right, y));
+    let (left_width, right_width) = t.state(|state| (state.pane_rect(0).1, state.pane_rect(1).1));
+    assert!((left_width - (pair - minimum)).abs() < 2.0);
+    assert!(
+        (right_width - minimum).abs() < 2.0,
+        "minimum right: {right_width}"
+    );
+    assert!(!t.state(|state| state.pane_resizing.is_some()));
+}
+
+/// Resizing one pair of panes does not move the divider on the other side
+/// of either pane.
+fn pane_divider_resizing_preserves_other_dividers<D: Drive>() {
+    let mut t = D::open(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    for path in ["a.txt", "b.txt", "c.txt"] {
+        t.open_file(path);
+    }
+    close_the_empty_document(&mut t);
+    t.focus_document();
+    t.press_key_of(Command::SplitRight);
+    t.press_key_of(Command::FocusPrevPane);
+    t.press_key_of(Command::SplitRight);
+    assert_eq!(t.state(|state| state.panes.list.len()), 3);
+
+    let y = t.state(|state| state.doc_bottom() / 2.0);
+    let (first, second) = t.state(|state| (state.pane_rect(1).0, state.pane_rect(2).0));
+    t.drag((first, y), (first + 40.0, y));
+    let (resized, other) = t.state(|state| (state.pane_rect(1).0, state.pane_rect(2).0));
+    assert!(resized > first, "the dragged divider moved: {resized}");
+    assert!(
+        (other - second).abs() < 0.01,
+        "the other divider moved from {second} to {other}"
     );
 }
 
@@ -1308,6 +1550,68 @@ fn terminals_are_tabs_of_the_panel<D: Drive>() {
     assert!(printed(&mut t, "first"));
     t.type_text("echo again\n");
     t.wait_until("the first one to go on", |t| printed(t, "again"));
+}
+
+fn terminal_tabs_can_be_reordered_by_dragging<D: Drive>() {
+    let mut t = D::open(&[]);
+    plain_shell(&mut t);
+    t.press_key_of(Command::ToggleTerminal);
+    for _ in 0..2 {
+        t.press_key_of(Command::NewTerminal);
+    }
+    assert_eq!(t.with(|app| app.terminals.len()), 3);
+    // `typed` is not changed by showing a terminal, so it gives each tab a
+    // identity to check after the vector is reordered.
+    t.with(|app| app.terminals[0].typed = true);
+
+    let (from, to) = t.state(|state| {
+        let first = state.terminal_tab_rect(0).unwrap();
+        let last = state.terminal_tab_rect(2).unwrap();
+        let y = first.1 + first.3 / 2.0;
+        ((first.0 + 10.0, y), (last.0 + last.2 - 2.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(
+        t.with(|app| app
+            .terminals
+            .iter()
+            .map(|terminal| terminal.typed)
+            .collect::<Vec<_>>()),
+        [false, false, true]
+    );
+    assert_eq!(t.with(|app| app.active_terminal), 2);
+
+    let (from, to) = t.state(|state| {
+        let first = state.terminal_tab_rect(0).unwrap();
+        let last = state.terminal_tab_rect(2).unwrap();
+        let y = first.1 + first.3 / 2.0;
+        ((last.0 + 10.0, y), (first.0 + 1.0, y))
+    });
+    t.drag(from, to);
+    assert_eq!(
+        t.with(|app| app
+            .terminals
+            .iter()
+            .map(|terminal| terminal.typed)
+            .collect::<Vec<_>>()),
+        [true, false, false]
+    );
+    assert_eq!(t.with(|app| app.active_terminal), 0);
+
+    // Ctrl-number follows the reordered tab row, and is taken by lighted
+    // rather than sent to the shell that has the keyboard.
+    t.press("ctrl-2");
+    assert_eq!(t.with(|app| app.active_terminal), 1);
+    t.press("ctrl-3");
+    assert_eq!(t.with(|app| app.active_terminal), 2);
+    t.press("ctrl-1");
+    assert_eq!(t.with(|app| app.active_terminal), 0);
+    assert!(t.with(|app| app.terminals[app.active_terminal].typed));
+
+    // Alt-number is an editor action too: it returns the keyboard from the
+    // shell to the first visible editor tab.
+    t.press("alt-1");
+    assert!(!t.state(|state| state.terminal.focused));
 }
 
 fn blocks_are_folded_and_open_where_they_are_needed<D: Drive>() {

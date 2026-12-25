@@ -241,7 +241,7 @@ impl Application {
             .flatten()
             .filter(|chord| !chord.cmd);
         if let Some(chord) = function_key {
-            if terminal && !super::terminal::PASS_THROUGH.contains(&command) {
+            if terminal && !super::terminal::passes_through_terminal(command) {
                 if let ChordKey::Code(code) = chord.key {
                     self.terminal_function_key(code, (chord.ctrl, chord.alt, chord.shift));
                 }

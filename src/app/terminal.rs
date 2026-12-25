@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::key::KeyPress;
 use winit::keyboard::PhysicalKey;
 
-use crate::app::Application;
+use crate::app::{Application, TabDrag};
 use crate::command::{Chord, Command, Mods};
 use crate::terminal::{MouseEvent, Terminal, key_bytes};
 use crate::view::terminal::{TabHit, TabLabel};
@@ -39,6 +39,14 @@ pub(super) const PASS_THROUGH: &[Command] = &[
     Command::AnswerAgent,
     Command::SendToAgent,
 ];
+
+/// Whether a command belongs to lighted rather than to the shell. The
+/// numbered tab commands have a payload, so they are included here rather
+/// than repeated in the list above.
+pub(super) fn passes_through_terminal(command: Command) -> bool {
+    PASS_THROUGH.contains(&command)
+        || matches!(command, Command::SelectTab(_) | Command::SelectTerminal(_))
+}
 
 impl Application {
     /// The terminal showing in the panel, if any is running.
@@ -208,6 +216,16 @@ impl Application {
         self.show_terminal_tab(index);
     }
 
+    /// Ctrl-1 … Ctrl-9: show the terminal at a one-based position in the
+    /// tab row's order. As with Alt+PageDown/Up, this changes the showing
+    /// terminal without changing which part has the keyboard.
+    pub(crate) fn select_terminal_tab(&mut self, number: usize) {
+        let Some(index) = number.checked_sub(1) else {
+            return;
+        };
+        self.show_terminal_tab(index);
+    }
+
     /// Show terminal `index` in the panel.
     pub(crate) fn show_terminal_tab(&mut self, index: usize) {
         if index >= self.terminals.len() {
@@ -263,11 +281,64 @@ impl Application {
                     state.sidebar_focused = false;
                 }
                 self.show_terminal_tab(index);
+                self.tab_drag = Some(TabDrag::Terminal {
+                    index,
+                    start: (x, y),
+                });
             }
             TabHit::Close(index) => self.close_terminal(index),
             TabHit::New => self.new_terminal(),
         }
         true
+    }
+
+    /// Put terminal tab `from` where the pointer is in the panel's tab row.
+    pub(super) fn drop_terminal_tab(&mut self, from: usize, x: f32, y: f32) {
+        if from >= self.terminals.len() {
+            return;
+        }
+        let Some(state) = self.window_state.as_ref() else {
+            return;
+        };
+        let Some((_, top, _, _)) = state.terminal_rect() else {
+            return;
+        };
+        if !(top..top + crate::view::terminal::TAB_ROW_HEIGHT).contains(&y) {
+            return;
+        }
+        let mut to = 0;
+        for index in 0..self.terminals.len() {
+            if index == from {
+                continue;
+            }
+            let Some((left, _, width, _)) = state.terminal_tab_rect(index) else {
+                return;
+            };
+            if x > left + width / 2.0 {
+                to += 1;
+            }
+        }
+        if to == from {
+            return;
+        }
+        let terminal = self.terminals.remove(from);
+        self.terminals.insert(to, terminal);
+        // Keep the keyboard with the terminal that was dragged, and keep
+        // any other active index pointed at the same terminal.
+        let active = self.active_terminal;
+        self.active_terminal = if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        };
+        self.refresh_terminal();
+        if let Some(state) = self.window_state.as_mut() {
+            state.window.request_redraw();
+        }
     }
 
     /// Redraw the panel from the showing terminal's screen, and its row
@@ -385,7 +456,7 @@ impl Application {
         let (ctrl, alt, shift) = (held.ctrl, held.alt, held.shift);
         let chord = Chord::from_event(event, held);
         let command = chord.and_then(|c| self.keymap.lookup(&c));
-        if command.is_some_and(|c| PASS_THROUGH.contains(&c)) {
+        if command.is_some_and(passes_through_terminal) {
             return false;
         }
         // On a Mac, Cmd is lighted's and Ctrl the terminal's: Cmd+C and

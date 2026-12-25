@@ -2,12 +2,100 @@
 
 use winit::keyboard::KeyCode;
 
-use crate::app::{Application, PendingAction};
+use crate::app::{Application, PendingAction, TabDrag};
 use crate::editor::Editor;
 use crate::view::bars::BarButton;
+use crate::view::layout::{MENU_BAR_HEIGHT, TOP_BAR_HEIGHT, TabHit};
+
+const TAB_DRAG_THRESHOLD: f32 = 4.0;
 use crate::view::sidebar::SidebarEntry;
 
 impl Application {
+    /// Drop a tab held by the mouse at `(x, y)`. A press without a real
+    /// drag is just a click, so it never changes the tab order.
+    pub(crate) fn finish_tab_drag(&mut self, drag: TabDrag, x: f32, y: f32) {
+        let start = match drag {
+            TabDrag::Editor { start, .. } | TabDrag::Terminal { start, .. } => start,
+        };
+        if (x - start.0).abs() < TAB_DRAG_THRESHOLD && (y - start.1).abs() < TAB_DRAG_THRESHOLD {
+            return;
+        }
+        match drag {
+            TabDrag::Editor { view, .. } => self.drop_editor_tab(view, x, y),
+            TabDrag::Terminal { index, .. } => self.drop_terminal_tab(index, x, y),
+        }
+    }
+
+    /// Put editor tab `view` where the pointer is in a pane's tab bar. A
+    /// drop in another pane moves the view there; a drop in its own pane
+    /// only changes the order. View identities and document state stay put.
+    fn drop_editor_tab(&mut self, view: usize, x: f32, y: f32) {
+        if y <= MENU_BAR_HEIGHT || y > TOP_BAR_HEIGHT {
+            return;
+        }
+        let moved = {
+            let Some(state) = self.window_state.as_mut() else {
+                return;
+            };
+            // Activation on press may have moved the strip to show the
+            // dragged tab. Lay it out again before using its rectangles.
+            state.update_tab_hit_rects();
+            let Some(target) = state.pane_at(x, y) else {
+                return;
+            };
+            let Some(source) = state
+                .panes
+                .list
+                .iter()
+                .position(|pane| pane.tabs.contains(&view))
+            else {
+                return;
+            };
+            let same_pane = source == target;
+            let tabs = &state.panes.list[target].tabs;
+            let visible: Vec<(usize, TabHit)> = state
+                .tab_hit_rects
+                .iter()
+                .filter(|hit| tabs.contains(&hit.index))
+                .map(|hit| {
+                    let place = tabs.iter().position(|at| *at == hit.index).unwrap();
+                    (place, *hit)
+                })
+                .collect();
+            if same_pane && !visible.iter().any(|(_, hit)| hit.index == view) {
+                return;
+            }
+            // Tabs before the visible strip stay where they are. Within the
+            // visible tabs, the drop is after every other tab whose midpoint
+            // is left of the pointer. For a same-pane move, `view` is not
+            // counted: `move_view` expects a position after its removal.
+            let to = if let Some((first, _)) = visible.iter().min_by_key(|(place, _)| *place) {
+                let first = *first;
+                let mut to = tabs[..first].iter().filter(|at| **at != view).count();
+                for (_, hit) in visible {
+                    if hit.index != view && x > hit.x + hit.w / 2.0 {
+                        to += 1;
+                    }
+                }
+                to
+            } else if same_pane {
+                return;
+            } else {
+                tabs.len()
+            };
+            state.panes.move_view(view, target, to.min(tabs.len()))
+        };
+        if !moved {
+            return;
+        }
+        self.sync_active_tab();
+        if let Some(state) = self.window_state.as_mut() {
+            state.reflow_text();
+            state.update_tab_hit_rects();
+            state.window.request_redraw();
+        }
+    }
+
     /// Give the keyboard to tab (view) `idx`.
     pub(crate) fn activate_tab(&mut self, idx: usize) {
         match self.window_state.as_mut() {
@@ -125,6 +213,33 @@ impl Application {
             state.active = tabs[(at as i32 + dir).rem_euclid(tabs.len() as i32) as usize];
         }
         self.sync_active_tab();
+    }
+
+    /// Alt-1 … Alt-9: show the tab at a one-based position in visible
+    /// order: panes from left to right, then their tabs from left to right.
+    pub(crate) fn select_tab(&mut self, number: usize) {
+        let Some(at) = number.checked_sub(1) else {
+            return;
+        };
+        let view = self.window_state.as_ref().and_then(|state| {
+            state
+                .panes
+                .list
+                .iter()
+                .flat_map(|pane| pane.tabs.iter())
+                .nth(at)
+                .copied()
+        });
+        let Some(view) = view else {
+            return;
+        };
+        // A numbered tab switch is an editor action even when a shell or the
+        // file tree had the keyboard. It gives the keyboard back to the tab.
+        if let Some(state) = self.window_state.as_mut() {
+            state.terminal.focused = false;
+            state.sidebar_focused = false;
+        }
+        self.activate_tab(view);
     }
 
     /// Ctrl+\: open a pane right of the focused one, showing the active

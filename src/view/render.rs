@@ -7,8 +7,7 @@ use crate::view::WindowState;
 use crate::view::bars::BarButton;
 use crate::view::layout::{
     CURSOR_WIDTH, MENU_BAR_HEIGHT, MENU_FONT, MENU_PADDING_X, SCROLLBAR_WIDTH, SIDEBAR_LINE_HEIGHT,
-    STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT, TabHit,
-    tab_strip,
+    STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT, TAB_LABEL_FONT, TAB_PADDING_X, TOP_BAR_HEIGHT,
 };
 use crate::view::rects::{RectUniforms, RectVertex, push_rect};
 use crate::view::style::{lsp_char_to_byte, rgb, rgba, severity_color, shade};
@@ -186,26 +185,7 @@ impl WindowState {
         // Every pane has its tabs above it; when they do not all fit,
         // the one it shows is in view (see `tab_strip`), and the others
         // are cut off at the pane's edges.
-        self.tab_hit_rects.clear();
-        for (p, pane) in self.panes.list.iter().enumerate() {
-            let (pane_x, pane_w) = self.pane_rect(p);
-            let tabs: Vec<(usize, f32)> = pane
-                .tabs
-                .iter()
-                .filter_map(|&index| Some((index, *self.tab_widths.get(index)?)))
-                .collect();
-            let widths: Vec<f32> = tabs.iter().map(|(_, width)| *width).collect();
-            let current = tabs.iter().position(|(index, _)| *index == pane.current);
-            for (place, x, w, whole, cut) in tab_strip(&widths, current, pane_w) {
-                self.tab_hit_rects.push(TabHit {
-                    index: tabs[place].0,
-                    x: pane_x + x,
-                    w,
-                    label_x: pane_x + whole,
-                    cut,
-                });
-            }
-        }
+        self.update_tab_hit_rects();
         // The documents on screen: (pane, view) for each pane.
         let shown: Vec<(usize, usize)> = self
             .panes

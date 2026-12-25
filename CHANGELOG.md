@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.8
+
+**Tabs and panes can be arranged by dragging.** Editor and terminal tabs can be reordered by dragging, and editor tabs can be dropped into another pane. Vertical pane dividers can be resized with minimum pane widths, and custom pane widths are kept in sessions; older session files remain compatible.
+
+- **Numbered tab switching:** **Alt+1 … Alt+9** selects editor tabs in visible left-to-right order, and **Ctrl+1 … Ctrl+9** selects terminal tabs in their displayed order.
+
 ## 0.14.7
 
 **Files and folders can be copied into the file tree.** Drop them on a visible tree row to copy them into that folder (or a file row's folder), or on empty tree space to copy them into the project root. With the tree focused, **Ctrl+V** pastes files and folders copied in the file manager into the selected folder, or the root. An existing name is asked about before it is replaced.

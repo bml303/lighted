@@ -410,6 +410,7 @@ impl Application {
     }
 
     pub(crate) fn on_click(&mut self, mx: f32, my: f32, clicks: u16) {
+        self.tab_drag = None;
         // A missing language server's notice: copy its install command.
         // (Before the click dismisses the notice.)
         if let Some(command) = self.window_state.as_ref().and_then(|s| {
@@ -529,6 +530,10 @@ impl Application {
                     self.close_tab_at(idx);
                 } else {
                     self.activate_tab(idx);
+                    self.tab_drag = Some(crate::app::TabDrag::Editor {
+                        view: idx,
+                        start: (mx, my),
+                    });
                     // A double click on a preliminary tab keeps it.
                     if clicks >= 2 {
                         self.keep_active_tab();
@@ -883,6 +888,7 @@ impl Application {
             Command::CloseTab => self.close_tab(),
             Command::NextTab => self.cycle_tab(1),
             Command::PrevTab => self.cycle_tab(-1),
+            Command::SelectTab(number) => self.select_tab(number),
             Command::TogglePreview => self.toggle_preview(),
             Command::SplitRight => self.split_right(),
             Command::FocusNextPane => self.focus_pane(1),
@@ -985,6 +991,7 @@ impl Application {
             Command::NewTerminal => self.new_terminal(),
             Command::NextTerminal => self.cycle_terminal(1),
             Command::PrevTerminal => self.cycle_terminal(-1),
+            Command::SelectTerminal(number) => self.select_terminal_tab(number),
         }
     }
 }
