@@ -864,9 +864,10 @@ impl WindowState {
     ) -> bool {
         use glyphon::cosmic_text::Motion;
         let view = &mut self.views[self.active];
+        let from = doc::motion_cursor(&mut view.text_buffer, &mut self.font_system, editor.cursor);
         let Some((mut new_cursor, x)) =
             view.text_buffer
-                .cursor_motion(&mut self.font_system, editor.cursor, None, motion)
+                .cursor_motion(&mut self.font_system, from, None, motion)
         else {
             return false;
         };

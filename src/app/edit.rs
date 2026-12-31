@@ -6,6 +6,7 @@ use glyphon::Cursor;
 use crate::app::Application;
 use crate::editor::Editor;
 use crate::highlight::{Highlighter, bracket_near};
+use crate::view::doc::motion_cursor;
 
 impl Application {
     /// Ctrl+A: select the whole document.
@@ -174,12 +175,9 @@ impl Application {
         // to the next, so each turn re-syncs it first.
         self.editors[doc].for_each_cursor(|editor| {
             state.sync_text_buffer(editor);
-            let found = state.views[state.active].text_buffer.cursor_motion(
-                &mut state.font_system,
-                editor.cursor,
-                None,
-                motion,
-            );
+            let buffer = &mut state.views[state.active].text_buffer;
+            let from = motion_cursor(buffer, &mut state.font_system, editor.cursor);
+            let found = buffer.cursor_motion(&mut state.font_system, from, None, motion);
             if let Some((new_cursor, _)) = found {
                 editor.delete_between(new_cursor, editor.cursor);
                 editor.anchor = editor.cursor;
@@ -197,12 +195,9 @@ impl Application {
         };
         let doc = state.active_doc();
         let editor = &mut self.editors[doc];
-        let found = state.views[state.active].text_buffer.cursor_motion(
-            &mut state.font_system,
-            editor.cursor,
-            None,
-            motion,
-        );
+        let buffer = &mut state.views[state.active].text_buffer;
+        let from = motion_cursor(buffer, &mut state.font_system, editor.cursor);
+        let found = buffer.cursor_motion(&mut state.font_system, from, None, motion);
         let Some((new_cursor, _)) = found else {
             return;
         };
