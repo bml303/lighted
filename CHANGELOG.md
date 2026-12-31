@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.11
+
+**The cursor no longer gets stuck in a wrapped line.** Where a long line wrapped at a space, **Down** (and **Shift+Down**, selecting) stopped at the start of its second row and went no further, and **Up** skipped the line's first row. Both now go through every row. The same fault could affect adding a cursor above or below (**Alt+Shift+Up / Down**) from such a place.
+
 ## 0.14.10
 
 **A clearer title bar and a consistent terminal.** The custom title bar uses a theme-derived background that stays easy to distinguish in dark and light themes. Active and inactive editor tabs remain distinct in light themes, and the terminal window keeps lighted's dark palette while its tabs follow the selected theme.

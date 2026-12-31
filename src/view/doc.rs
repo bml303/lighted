@@ -12,7 +12,7 @@
 //! the others keep theirs here and take it along through edits. The
 //! functions here are the only ones that add or remove views.
 
-use glyphon::cosmic_text::{BufferLine, LineEnding};
+use glyphon::cosmic_text::{Affinity, BufferLine, LineEnding};
 use glyphon::{Buffer, Cursor, Metrics, Shaping};
 
 use crate::editor::{Change, Editor, line_change, map_pos};
@@ -563,6 +563,34 @@ impl WindowState {
     }
 }
 
+/// `cursor` as cosmic-text's motions need it. The editor keeps only
+/// (line, index), but cosmic-text finds a cursor's row by its affinity
+/// too: `Before` is after the glyph that ends at the index, `After` is
+/// before the one that starts there. Where a wrapped line drops the space
+/// it breaks at, the next row's start is the end of no glyph, and a
+/// `Before` cursor there is taken to be at the line's start — so that Down
+/// led to the same place again, and Up skipped the first row.
+pub(crate) fn motion_cursor(
+    buffer: &mut Buffer,
+    font_system: &mut glyphon::FontSystem,
+    cursor: Cursor,
+) -> Cursor {
+    let Some(rows) = buffer.line_layout(font_system, cursor.line) else {
+        return cursor;
+    };
+    let (mut ends, mut starts) = (false, false);
+    for glyph in rows.iter().flat_map(|row| row.glyphs.iter()) {
+        ends |= glyph.end == cursor.index;
+        starts |= glyph.start == cursor.index;
+    }
+    let affinity = if starts && !ends {
+        Affinity::After
+    } else {
+        Affinity::Before
+    };
+    Cursor::new_with_affinity(cursor.line, cursor.index, affinity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,6 +947,47 @@ mod tests {
                 .map(|(r, _)| r.start)
                 .collect();
             assert_eq!(starts(lo, hi), scanned);
+        }
+    }
+
+    /// Down and Up go through every row of a wrapped line, also where the
+    /// break drops a space (so that a row starts where no glyph ends).
+    #[test]
+    fn up_and_down_pass_through_the_rows_of_a_wrapped_line() {
+        use glyphon::cosmic_text::Motion;
+        let mut font_system = FontSystem::new();
+        let text = format!("first\n{}\nlast", "word ".repeat(40));
+        for width in [150.0, 200.0, 333.0, 500.0] {
+            let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+            buffer.set_size(Some(width), Some(400.0));
+            buffer.set_text(&text, &glyphon::Attrs::new(), Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut font_system, false);
+            let rows: Vec<usize> = buffer
+                .line_layout(&mut font_system, 1)
+                .unwrap()
+                .iter()
+                .map(|row| row.glyphs[0].start)
+                .collect();
+            assert!(rows.len() > 2, "{width}");
+            // As the editor does it: only (line, index) are kept.
+            let mut step = |cursor: Cursor, motion| {
+                let from = motion_cursor(&mut buffer, &mut font_system, cursor);
+                let (to, _) = buffer
+                    .cursor_motion(&mut font_system, from, None, motion)
+                    .unwrap();
+                Cursor::new(to.line, to.index)
+            };
+            let mut cursor = Cursor::new(0, 0);
+            for &start in &rows {
+                cursor = step(cursor, Motion::Down);
+                assert_eq!(cursor, Cursor::new(1, start), "{width}");
+            }
+            assert_eq!(step(cursor, Motion::Down), Cursor::new(2, 0), "{width}");
+            for &start in rows.iter().rev().skip(1) {
+                cursor = step(cursor, Motion::Up);
+                assert_eq!(cursor, Cursor::new(1, start), "{width}");
+            }
+            assert_eq!(step(cursor, Motion::Up), Cursor::new(0, 0), "{width}");
         }
     }
 }
