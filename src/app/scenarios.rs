@@ -1636,20 +1636,36 @@ fn terminals_are_tabs_of_the_panel<D: Drive>() {
 
 /// Where `word` is in the terminal shown, in a line `echo` printed (not
 /// the command as it was typed): the middle of its third character.
-fn printed_at<D: Drive>(t: &mut D, word: &str) -> (f32, f32) {
+fn printed_at<D: Drive>(t: &mut D, word: &str) -> Option<(f32, f32)> {
     let word = word.to_string();
     t.state(move |state| {
         let rows = state.terminal.buffer.lines.iter().map(|row| row.text());
         let (row, col) = rows
             .enumerate()
-            .find_map(|(row, text)| (!text.contains("echo")).then_some((row, text.find(&word)?)))
-            .expect("the word is shown");
-        let (x, y) = state.terminal_origin().expect("the terminal is open");
-        (
+            .find_map(|(row, text)| (!text.contains("echo")).then_some((row, text.find(&word)?)))?;
+        let (x, y) = state.terminal_origin()?;
+        Some((
             x + (col as f32 + 2.5) * state.terminal_char_width,
             y + (row as f32 + 0.5) * state.terminal_line_height,
-        )
+        ))
     })
+}
+
+/// Move the mouse onto `word` as `echo` printed it, with the key that
+/// follows links held, until a link is underlined there: where it is.
+/// (Waited for: Windows' console goes on drawing the screen after the
+/// word has shown, and the screen shown is a frame behind the shell's.)
+fn link_under_the_mouse<D: Drive>(t: &mut D, word: &str) -> (f32, f32) {
+    let mut at = (0.0, 0.0);
+    t.wait_until("the link to be underlined", |t| {
+        let Some((x, y)) = printed_at(t, word) else {
+            return false;
+        };
+        at = (x, y);
+        t.mouse_move(x, y);
+        t.state(|state| state.terminal.link.is_some())
+    });
+    at
 }
 
 /// Hold the key that follows links (Cmd on a Mac, Ctrl elsewhere), or
@@ -1681,45 +1697,14 @@ fn links_in_the_terminal_are_opened_by_a_click_with_the_key<D: Drive>() {
     t.wait_until("the address to be shown", |t| printed(t, "docs."));
     let opened = |t: &mut D| t.with(|app| app.opened_urls.clone().unwrap_or_default());
 
-    // A click alone opens nothing, and nothing is underlined.
-    // (Elsewhere on it than the click to come, which is to be a first
-    // click, not the second of two.)
-    let (x, y) = printed_at(&mut t, "src/main.rs");
-    let char_width = t.state(|state| state.terminal_char_width);
-    t.click(x + 4.0 * char_width, y);
-    t.mouse_move(x, y);
-    assert_eq!(t.active_file().as_deref(), Some("notes.txt"));
-    assert!(t.state(|state| state.terminal.link.is_none() && state.terminal.focused));
-
     // With the key held, the file under the mouse is underlined, with its
-    // place; not so the word before it.
+    // place; not so the word before it, nor anything without the key.
     hold_the_link_key(&mut t, true);
-    let seen = t.with(move |app| {
-        let state = app.window_state.as_ref().expect("the window state");
-        let cell = state.terminal_cell_at(x, y);
-        let line: String = app.terminals[app.active_terminal]
-            .line_through(cell.0)
-            .iter()
-            .map(|(c, _)| *c)
-            .collect();
-        let rows: Vec<String> = state
-            .terminal
-            .buffer
-            .lines
-            .iter()
-            .map(|row| row.text().trim_end().to_string())
-            .collect();
-        format!(
-            "cell {cell:?}, its line {:?}, the shell in {:?}, the project {:?}, modifiers {:?}, the rows {rows:#?}",
-            line.trim_end(),
-            app.terminals[app.active_terminal].dir(),
-            state.sidebar_root,
-            state.modifiers,
-        )
-    });
+    let (x, y) = link_under_the_mouse(&mut t, "src/main.rs");
+    let char_width = t.state(|state| state.terminal_char_width);
     let cells = t
         .state(|state| state.terminal.link.clone())
-        .unwrap_or_else(|| panic!("no link: {seen}"));
+        .expect("a link");
     assert_eq!(cells.len(), 1);
     assert_eq!(cells[0].2 as usize, "src/main.rs:2:5".len());
     t.mouse_move(x - 5.0 * char_width, y);
@@ -1727,6 +1712,13 @@ fn links_in_the_terminal_are_opened_by_a_click_with_the_key<D: Drive>() {
     hold_the_link_key(&mut t, false);
     t.mouse_move(x, y);
     assert!(t.state(|state| state.terminal.link.is_none()));
+
+    // A click alone opens nothing. (Elsewhere on the link than the click
+    // to come, which is to be a first click, not the second of two.)
+    t.click(x + 4.0 * char_width, y);
+    t.mouse_move(x, y);
+    assert_eq!(t.active_file().as_deref(), Some("notes.txt"));
+    assert!(t.state(|state| state.terminal.link.is_none() && state.terminal.focused));
 
     // A click with the key opens the file in a tab, at the place, and
     // typing goes there.
@@ -1742,7 +1734,7 @@ fn links_in_the_terminal_are_opened_by_a_click_with_the_key<D: Drive>() {
 
     // An address goes to the browser, without the sentence's full stop;
     // the terminal keeps the keyboard.
-    let (x, y) = printed_at(&mut t, "https://");
+    let (x, y) = link_under_the_mouse(&mut t, "https://");
     t.click(x, y);
     assert_eq!(opened(&mut t), ["https://example.com/docs"]);
     assert!(t.state(|state| state.terminal.focused));
