@@ -207,6 +207,7 @@ impl Stage {
                 false,
             );
             app.dialog_answers = Some(Default::default());
+            app.opened_urls = Some(Vec::new());
             // (The servers the machine has would have their own say.)
             app.start_server = None;
             app.resumed(event_loop);

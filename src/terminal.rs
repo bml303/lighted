@@ -761,6 +761,12 @@ impl Terminal {
         }
     }
 
+    /// The line of output that goes through `row` of what shows (see
+    /// `line_through`).
+    pub(crate) fn line_through(&self, row: u16) -> Vec<(char, (u16, u16))> {
+        line_through(self.parser.screen(), row)
+    }
+
     /// Scroll back through earlier output by `rows` (negative: forward
     /// again). Programs that take over the screen have none.
     pub(crate) fn scroll_back(&mut self, rows: i32) {
@@ -774,6 +780,45 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.child.kill();
     }
+}
+
+/// A line longer than the screen is wide is shown on several rows: at most
+/// this many of them above and below a row are taken for its line.
+const LINE_ROWS: u16 = 20;
+
+/// The line of output that goes through `row` of what `screen` shows: its
+/// characters, each with the cell (row, column) it is in. A line too long
+/// for a row goes on in the next one, and is one line here, so that an
+/// address or a path broken at the screen's edge is whole. Cells nothing
+/// was written to are spaces.
+fn line_through(screen: &vt100::Screen, row: u16) -> Vec<(char, (u16, u16))> {
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let row = row.min(rows - 1);
+    let mut first = row;
+    while first > 0 && row - first < LINE_ROWS && screen.row_wrapped(first - 1) {
+        first -= 1;
+    }
+    let mut last = row;
+    while last + 1 < rows && last - row < LINE_ROWS && screen.row_wrapped(last) {
+        last += 1;
+    }
+    let mut line = Vec::new();
+    for row in first..=last {
+        for col in 0..cols {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            match cell.contents() {
+                "" => line.push((' ', (row, col))),
+                contents => line.extend(contents.chars().map(|c| (c, (row, col)))),
+            }
+        }
+    }
+    line
 }
 
 /// The last `count` lines of what `parser` shows: the screen, and before
@@ -1174,6 +1219,34 @@ mod tests {
         let mut parser = parser_of(5, 20);
         parser.process(b"one\r\n$ ");
         assert_eq!(recent_lines(&mut parser, 10), ["one", "$"]);
+    }
+
+    #[test]
+    fn a_line_broken_at_the_screens_edge_is_one_line() {
+        let (rows, cols) = size(5, 10);
+        let mut parser = vt100::Parser::new(rows, cols, 100);
+        parser.process(b"one\r\nsee https://example.com/a b\r\nlast");
+        let text = |row| -> String {
+            let line = line_through(parser.screen(), row);
+            line.iter().map(|(c, _)| *c).collect()
+        };
+        assert_eq!(text(0).trim_end(), "one");
+        // Rows 1 to 3 are one line, from whichever of them.
+        for row in 1..=3 {
+            assert_eq!(text(row).trim_end(), "see https://example.com/a b");
+        }
+        assert_eq!(text(4).trim_end(), "last");
+        assert_eq!(parser.screen().contents_between(3, 0, 3, 10), "com/a b");
+        // Each character with its cell.
+        let line = line_through(parser.screen(), 2);
+        assert_eq!(line[0], ('s', (1, 0)));
+        assert_eq!(line[10], ('/', (2, 0)));
+        assert_eq!(line[24], ('a', (3, 4)));
+        // A wide character takes two cells, and is one character.
+        let mut parser = vt100::Parser::new(rows, cols, 100);
+        parser.process("a日b".as_bytes());
+        let line = line_through(parser.screen(), 0);
+        assert_eq!(line[..3], [('a', (0, 0)), ('日', (0, 1)), ('b', (0, 3))]);
     }
 
     #[test]

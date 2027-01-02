@@ -109,6 +109,7 @@ attributes of that line — no extra render passes.
 - `assets/fonts/` — Fira Code (regular and bold; SIL Open Font License 1.1, see `LICENSE-FiraCode.txt` there), compiled into the binary: the font of documents, the terminal and the menus, whatever fonts the system has, or if it has none. Italics are slanted from the regular face. With it Nerd Fonts' Symbols Nerd Font Mono (MIT, its icons under the licences `LICENSE-SymbolsNerdFont.txt` lists): the icons prompts, `eza` and status lines draw with, found whatever the font, so the terminal shows them with no Nerd Font installed.
 - `src/cli.rs` — the command line: options, files, `file:line:column`.
 - `src/json_format.rs` — lighted's own formatting of JSON: re-indents it, copying strings, numbers and comments as they are.
+- `src/links.rs` — links in a line of a terminal's output: web addresses, and files with the place after their names (`src/main.rs:12:5`). Pure functions; `src/app/links.rs` asks the disk.
 - `src/linediff.rs` — a line diff (Myers'), for showing a proposed change against a document that may not be saved.
 - `src/mcp/` — the MCP interface: `socket.rs` (the socket each window answers on), `bridge.rs` (`lighted --mcp`, the server an agent starts, and how it picks the window), `context.rs` (`lighted --context`, the editor's state for a prompt hook), `tools.rs` (the tools as the agent is told about them), `position.rs` (columns in characters, bytes and UTF-16 units).
 - `src/terminal.rs` — the integrated terminal: a shell on a pseudo-terminal (`portable-pty`), its screen (`vt100` interprets the escape sequences), the answers to what programs ask the terminal (what kind it is, where the cursor is — fish waits for the first), and the xterm encoding of key presses.
@@ -137,6 +138,7 @@ attributes of that line — no extra render passes.
   - `problems.rs` — the list of the project's problems, and stepping through the active file's.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting shells, a tab for each (and the agents'), showing the panel, and sending keys to it.
+  - `links.rs` — links in the terminal: the one under the mouse underlined while Ctrl (Cmd) is held, and opened by a click (a file in a tab, a web address by `platform::open_url`).
   - `preview.rs` — opening a preview (Markdown, or an SVG's picture) and keeping it in step with its source.
   - `diff.rs` — diff tabs: a file's changes against the last commit, kept in step with the file.
   - `changes.rs` — a file's changes from inside it: next / previous, taking one back, blame.

@@ -89,6 +89,13 @@ pub(crate) struct TerminalView {
     pub(crate) reporting: Option<(u8, (u16, u16))>,
     /// The cell a move with no button held was last reported over.
     pub(crate) hover: Option<(u16, u16)>,
+    /// The link under the mouse while the key that follows it is held
+    /// (see `app::links`): the cells it takes, as (row, column, cells) for
+    /// each row it is on, to underline them.
+    pub(crate) link: Option<Vec<(u16, u16, u16)>>,
+    /// The mouse has left the window since it last moved in it (where it
+    /// last was is still known, and is not where it is).
+    pub(crate) mouse_away: bool,
 }
 
 /// What a click on the row of tabs is on.
@@ -155,6 +162,8 @@ impl TerminalView {
             press: (0, 0),
             reporting: None,
             hover: None,
+            link: None,
+            mouse_away: false,
         }
     }
 }
@@ -393,6 +402,15 @@ impl WindowState {
         (row.min(rows - 1), col.min(cols - 1))
     }
 
+    /// Is `x`, `y` over the screen of the terminal (below its row of
+    /// tabs)?
+    pub(crate) fn in_terminal_screen(&self, x: f32, y: f32) -> bool {
+        self.in_terminal(x, y)
+            && self
+                .terminal_rect()
+                .is_some_and(|(_, top, _, _)| y >= top + TAB_ROW_HEIGHT)
+    }
+
     pub(crate) fn in_terminal(&self, x: f32, y: f32) -> bool {
         self.terminal_rect()
             .is_some_and(|(tx, ty, tw, th)| x >= tx && x < tx + tw && y >= ty && y < ty + th)
@@ -568,6 +586,17 @@ impl WindowState {
             .iter()
             .filter_map(|(row, col, cells, color)| {
                 Some((self.terminal_cells(*row, *col, *cells)?, *color))
+            })
+            .collect()
+    }
+
+    /// The lines under the link the mouse is on (see `TerminalView::link`).
+    pub(crate) fn terminal_link_rects(&self) -> Vec<MenuRect> {
+        let spans = self.terminal.link.iter().flatten();
+        spans
+            .filter_map(|(row, col, cells)| {
+                let (x, y, w, h) = self.terminal_cells(*row, *col, *cells)?;
+                Some((x, y + h - 2.0, w, 1.0))
             })
             .collect()
     }

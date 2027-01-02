@@ -86,6 +86,7 @@ scenarios! {
     a_shell_runs_in_the_terminal_beside_the_document,
     terminals_are_tabs_of_the_panel,
     terminal_tabs_can_be_reordered_by_dragging,
+    links_in_the_terminal_are_opened_by_a_click_with_the_key,
     blocks_are_folded_and_open_where_they_are_needed,
     the_window_is_zoomed_and_clicks_still_hit,
     changes_are_gone_through_and_taken_back,
@@ -1631,6 +1632,123 @@ fn terminals_are_tabs_of_the_panel<D: Drive>() {
     assert!(printed(&mut t, "first"));
     t.type_text("echo again\n");
     t.wait_until("the first one to go on", |t| printed(t, "again"));
+}
+
+/// Where `word` is in the terminal shown, in a line `echo` printed (not
+/// the command as it was typed): the middle of its third character.
+fn printed_at<D: Drive>(t: &mut D, word: &str) -> (f32, f32) {
+    let word = word.to_string();
+    t.state(move |state| {
+        let rows = state.terminal.buffer.lines.iter().map(|row| row.text());
+        let (row, col) = rows
+            .enumerate()
+            .find_map(|(row, text)| (!text.contains("echo")).then_some((row, text.find(&word)?)))
+            .expect("the word is shown");
+        let (x, y) = state.terminal_origin().expect("the terminal is open");
+        (
+            x + (col as f32 + 2.5) * state.terminal_char_width,
+            y + (row as f32 + 0.5) * state.terminal_line_height,
+        )
+    })
+}
+
+/// Hold the key that follows links (Cmd on a Mac, Ctrl elsewhere), or
+/// let it go.
+fn hold_the_link_key<D: Drive>(t: &mut D, held: bool) {
+    let mods = match (held, cfg!(target_os = "macos")) {
+        (false, _) => ModifiersState::empty(),
+        (true, true) => ModifiersState::SUPER,
+        (true, false) => ModifiersState::CONTROL,
+    };
+    t.with(move |app| {
+        app.on_window_event(winit::event::WindowEvent::ModifiersChanged(mods.into()));
+    });
+    t.settle();
+}
+
+fn links_in_the_terminal_are_opened_by_a_click_with_the_key<D: Drive>() {
+    let mut t = D::open(&[
+        ("src/main.rs", "fn main() {\n    run();\n}\n"),
+        ("notes.txt", "one\n"),
+    ]);
+    t.open_file("notes.txt");
+    plain_shell(&mut t);
+    t.press_key_of(Command::ToggleTerminal);
+    no_history(&mut t);
+    t.type_text("echo at src/main.rs:2:5\n");
+    t.wait_until("the place to be shown", |t| printed(t, "src/main.rs:2:5"));
+    t.type_text("echo see https://example.com/docs.\n");
+    t.wait_until("the address to be shown", |t| printed(t, "docs."));
+    let opened = |t: &mut D| t.with(|app| app.opened_urls.clone().unwrap_or_default());
+
+    // A click alone opens nothing, and nothing is underlined.
+    // (Elsewhere on it than the click to come, which is to be a first
+    // click, not the second of two.)
+    let (x, y) = printed_at(&mut t, "src/main.rs");
+    let char_width = t.state(|state| state.terminal_char_width);
+    t.click(x + 4.0 * char_width, y);
+    t.mouse_move(x, y);
+    assert_eq!(t.active_file().as_deref(), Some("notes.txt"));
+    assert!(t.state(|state| state.terminal.link.is_none() && state.terminal.focused));
+
+    // With the key held, the file under the mouse is underlined, with its
+    // place; not so the word before it.
+    hold_the_link_key(&mut t, true);
+    let seen = t.with(move |app| {
+        let state = app.window_state.as_ref().expect("the window state");
+        let cell = state.terminal_cell_at(x, y);
+        let line: String = app.terminals[app.active_terminal]
+            .line_through(cell.0)
+            .iter()
+            .map(|(c, _)| *c)
+            .collect();
+        let rows: Vec<String> = state
+            .terminal
+            .buffer
+            .lines
+            .iter()
+            .map(|row| row.text().trim_end().to_string())
+            .collect();
+        format!(
+            "cell {cell:?}, its line {:?}, the shell in {:?}, the project {:?}, modifiers {:?}, the rows {rows:#?}",
+            line.trim_end(),
+            app.terminals[app.active_terminal].dir(),
+            state.sidebar_root,
+            state.modifiers,
+        )
+    });
+    let cells = t
+        .state(|state| state.terminal.link.clone())
+        .unwrap_or_else(|| panic!("no link: {seen}"));
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].2 as usize, "src/main.rs:2:5".len());
+    t.mouse_move(x - 5.0 * char_width, y);
+    assert!(t.state(|state| state.terminal.link.is_none()));
+    hold_the_link_key(&mut t, false);
+    t.mouse_move(x, y);
+    assert!(t.state(|state| state.terminal.link.is_none()));
+
+    // A click with the key opens the file in a tab, at the place, and
+    // typing goes there.
+    hold_the_link_key(&mut t, true);
+    t.click(x, y);
+    assert_eq!(t.active_file().as_deref(), Some("src/main.rs"));
+    assert_eq!(
+        t.active(|editor| (editor.cursor.line, editor.cursor.index)),
+        (1, 4)
+    );
+    assert!(!t.state(|state| state.terminal.focused));
+    assert!(opened(&mut t).is_empty());
+
+    // An address goes to the browser, without the sentence's full stop;
+    // the terminal keeps the keyboard.
+    let (x, y) = printed_at(&mut t, "https://");
+    t.click(x, y);
+    assert_eq!(opened(&mut t), ["https://example.com/docs"]);
+    assert!(t.state(|state| state.terminal.focused));
+    assert_eq!(t.active_file().as_deref(), Some("src/main.rs"));
+    hold_the_link_key(&mut t, false);
+    assert!(t.state(|state| state.terminal.link.is_none()));
 }
 
 fn terminal_tabs_can_be_reordered_by_dragging<D: Drive>() {

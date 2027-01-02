@@ -392,6 +392,8 @@ impl Application {
             state.set_terminal_screen(terminal.screen());
             state.set_terminal_tabs(&tabs, active);
         }
+        // (What is under the mouse may be other text now.)
+        self.update_terminal_link();
     }
 
     /// Take in the shells' output. A terminal whose shell has exited
@@ -573,6 +575,11 @@ impl Application {
     /// selection there (dragging extends it), two select the word, three
     /// the row.
     pub(crate) fn terminal_press(&mut self, cell: (u16, u16), clicks: u16) {
+        // A link, with the key that follows it held, is opened. (Before
+        // the program gets the click: it would not open it.)
+        if clicks == 1 && self.follow_terminal_link(cell) {
+            return;
+        }
         // (A program that takes the mouse gets the click.)
         if self.terminal_button(0, true, cell) {
             return;

@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.14.11"
+version = "0.14.12"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -127,6 +127,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    # A web address clicked in the terminal, handed to the browser.
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

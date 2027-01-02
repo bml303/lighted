@@ -20,6 +20,7 @@ pub(crate) mod input;
 mod into_tree;
 pub(crate) mod keymap;
 pub(crate) mod language;
+mod links;
 #[cfg(target_os = "macos")]
 mod mac_drop;
 #[cfg(target_os = "macos")]
@@ -252,6 +253,10 @@ pub(crate) struct Application {
     /// arguments (see `new_window`).
     #[cfg(any(test, feature = "self-test"))]
     new_windows: Vec<Vec<std::ffi::OsString>>,
+    /// In a scenario: the web addresses that would have been handed to
+    /// the browser (see `open_url`); any other app has `None` here.
+    #[cfg(any(test, feature = "self-test"))]
+    opened_urls: Option<Vec<String>>,
 
     /// File dialogs (Phase 5d): results arrive on `dialog_rx` from the
     /// dialog's thread; `dialog_open` keeps a second dialog from stacking.
@@ -486,6 +491,8 @@ impl Application {
             dialog_answers: None,
             #[cfg(any(test, feature = "self-test"))]
             new_windows: Vec::new(),
+            #[cfg(any(test, feature = "self-test"))]
+            opened_urls: None,
             dialog_tx,
             dialog_rx,
             folder_tx,
@@ -1007,6 +1014,8 @@ impl Application {
                 if let Some(state) = self.window_state.as_mut() {
                     state.modifiers = modifiers.state();
                 }
+                // (The key that follows links may be held now, or let go.)
+                self.update_terminal_link();
             }
 
             WindowEvent::CursorMoved { position, .. } => {
@@ -1019,6 +1028,7 @@ impl Application {
                     .is_some_and(|s| s.scrollbar_drag.is_some());
                 if let Some(state) = self.window_state.as_mut() {
                     state.last_mouse = Some((x, y));
+                    state.terminal.mouse_away = false;
                     // Menu hover highlight (and switching between open
                     // menus), and the window button under the mouse.
                     let window_button = state.update_window_button_hover(x, y);
@@ -1077,12 +1087,17 @@ impl Application {
                 }
                 self.update_tab_drag_preview(x, y);
                 self.terminal_mouse_moved(x, y);
+                self.update_terminal_link();
                 self.hover_mouse_moved(x, y);
             }
 
             // The mouse left the window: nothing is hovered any more.
             WindowEvent::CursorLeft { .. } => {
                 self.close_hover();
+                if let Some(state) = self.window_state.as_mut() {
+                    state.terminal.mouse_away = true;
+                }
+                self.update_terminal_link();
                 if let Some(state) = self.window_state.as_mut()
                     && (state.update_menu_hover(-1.0, -1.0)
                         | state.update_window_button_hover(-1.0, -1.0))
