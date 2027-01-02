@@ -715,6 +715,68 @@ pub(crate) fn command(program: &str) -> std::process::Command {
     std::process::Command::new(program)
 }
 
+/// Open the web address `url` with the program the user has for such: the
+/// browser. Not waited for. (`xdg-open`, the Mac's `open` and Windows'
+/// shell open whatever they are given, a program too: only what is known
+/// to be a web address is to come here.)
+#[cfg(not(windows))]
+pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
+    use std::process::Stdio;
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(program)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| std::io::Error::new(err.kind(), format!("{program}: {err}")))?;
+    // (It hands the address on and ends; waited for so that it is not
+    // left behind as a process that has ended.)
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Open the web address `url` with the program the user has for such: the
+/// browser. (See the other `open_url`.)
+#[cfg(windows)]
+pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |text: &str| -> Vec<u16> {
+        let text = std::ffi::OsStr::new(text).encode_wide();
+        text.chain(std::iter::once(0)).collect()
+    };
+    let (verb, file) = (wide("open"), wide(url));
+    // SAFETY: both strings end in a zero and live through the call; the
+    // other pointers may be null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // (More than 32 is success; less says why not.)
+    let code = result as usize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "Windows could not open it ({code})"
+        )))
+    }
+}
+
 /// The file `program` is, links followed: a path as it is, a name looked
 /// up on the PATH (as `command` does).
 pub(crate) fn locate(program: &str) -> Option<PathBuf> {

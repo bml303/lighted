@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.12
+
+**Links in the terminal.** With **Ctrl** held (**Cmd** on a Mac), a web address or a file under the mouse is underlined, and a click opens it.
+
+- **A file opens in a tab, at the place named**: `src/main.rs:12:5` as compilers write it, `main.ts(12,5)`, Python's `"x.py", line 12`, or the name alone. A path is looked for from the folder the shell is in, up to the project's folder; only a file that is there is a link. **Alt+-** goes back.
+- **A web address** (`http://`, `https://`) opens in your browser.
+- One broken at the terminal's edge into several rows is still one link. In a program that takes the mouse, a click with the key on a link opens it; anywhere else it goes to the program as before.
+
 ## 0.14.11
 
 **The cursor no longer gets stuck in a wrapped line.** Where a long line wrapped at a space, **Down** (and **Shift+Down**, selecting) stopped at the start of its second row and went no further, and **Up** skipped the line's first row. Both now go through every row. The same fault could affect adding a cursor above or below (**Alt+Shift+Up / Down**) from such a place.

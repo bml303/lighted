@@ -57,6 +57,7 @@ mod language;
 mod language_pack;
 mod line_input;
 mod linediff;
+mod links;
 mod lsp;
 mod markdown;
 mod mcp;
