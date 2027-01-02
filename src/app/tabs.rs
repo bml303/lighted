@@ -586,6 +586,9 @@ impl Application {
         if let Some(state) = self.window_state.as_mut() {
             state.sidebar_root = Some(path.clone());
         }
+        // The global settings are the base; this folder may override the
+        // safe subset in `.lighted/settings.toml`.
+        self.load_settings(false);
         if entering {
             self.session_folder = Some(absolute.clone());
             self.restore_folder_session(&absolute);

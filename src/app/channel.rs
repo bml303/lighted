@@ -147,6 +147,12 @@ impl Application {
         self.answer_listeners();
     }
 
+    /// Stop a bridge listener when its MCP request is cancelled.
+    pub(super) fn cancel_channel_listener(&mut self, call_id: &str) {
+        self.listeners
+            .retain(|listener| listener.reply.call_id() != call_id);
+    }
+
     /// Answer the listeners there are messages for, and those that have
     /// waited long enough; forget old messages. Returns when the next
     /// listener's time is up.

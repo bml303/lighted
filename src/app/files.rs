@@ -37,7 +37,7 @@ impl Application {
             self.reload_keymap(true);
         }
         // The same for the settings file, and the snippets.
-        if Self::is_settings_file(&source) {
+        if Self::is_settings_file(&source) || self.is_project_settings_file(&source) {
             self.load_settings(true);
         }
         if Self::is_snippets_file(&source) {
@@ -90,7 +90,10 @@ impl Application {
         if config.iter().any(|source| Self::is_keymap_file(source)) {
             self.reload_keymap(true);
         }
-        if config.iter().any(|source| Self::is_settings_file(source)) {
+        if config
+            .iter()
+            .any(|source| Self::is_settings_file(source) || self.is_project_settings_file(source))
+        {
             self.load_settings(true);
         }
         if config.iter().any(|source| Self::is_snippets_file(source)) {

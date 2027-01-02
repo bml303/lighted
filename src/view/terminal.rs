@@ -453,13 +453,13 @@ impl WindowState {
         // become one span of it. Only the rows that look different from
         // before are shaped again: a program redrawing a line or two (a
         // spinner, a progress bar) costs a line or two.
-        let mut lines: Vec<(String, AttrsList)> = Vec::with_capacity(rows.get() as usize);
+        let mut lines: Vec<(String, AttrsList)> = Vec::with_capacity(rows as usize);
         // Where each row's cells start in its text, with their columns.
-        let mut row_cells: Vec<Vec<(usize, u16)>> = Vec::with_capacity(rows.get() as usize);
+        let mut row_cells: Vec<Vec<(usize, u16)>> = Vec::with_capacity(rows as usize);
         let mut backgrounds = Vec::new();
-        for row in 0..rows.get() {
+        for row in 0..rows {
             let mut text = String::new();
-            let mut cells = Vec::with_capacity(cols.get() as usize);
+            let mut cells = Vec::with_capacity(cols as usize);
             let mut attrs_list = AttrsList::new(&base);
             let mut run: Option<(usize, (Rgb, bool, bool))> = None;
             let mut back_run: Option<(u16, u16, Rgb)> = None;
@@ -477,7 +477,7 @@ impl WindowState {
                     attrs_list.add_span(start..text.len(), &attrs);
                 }
             };
-            for col in 0..cols.get() {
+            for col in 0..cols {
                 let Some(cell) = screen.cell(row, col) else {
                     continue;
                 };

@@ -176,6 +176,25 @@ impl Application {
         }
     }
 
+    /// Withdraw an agent question whose call was cancelled. For a command
+    /// permission question, the run owner also marks the command as stopped.
+    pub(super) fn cancel_question(&mut self, id: u64) {
+        if let Some(question) = self.questions.iter_mut().find(|question| question.id == id) {
+            question.outcome = Some(None);
+        }
+        if let Some(state) = self.window_state.as_mut()
+            && state.palette.as_ref().is_some_and(|palette| {
+                matches!(
+                    &palette.mode,
+                    crate::view::palette::PaletteMode::Question { id: open, .. } if *open == id
+                )
+            })
+        {
+            state.close_palette();
+        }
+        self.answer_waiters();
+    }
+
     /// Called whenever the event loop is about to sleep: questions waiting
     /// too long are dropped, and old answers forgotten.
     pub(crate) fn sync_questions(&mut self) {

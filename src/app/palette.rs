@@ -212,6 +212,8 @@ impl Application {
     fn palette_choose(&mut self, choice: PaletteChoice) {
         match choice {
             PaletteChoice::Command(command) => self.run_command(command),
+            PaletteChoice::Task(task) => self.confirm_task(task),
+            PaletteChoice::RunTask(task) => self.run_task(task),
             PaletteChoice::File(path) if path.is_file() => self.open_file(path),
             PaletteChoice::Location {
                 path,

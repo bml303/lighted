@@ -672,6 +672,11 @@ impl LspClient {
         )
     }
 
+    /// Tell the language server that a request's result is no longer needed.
+    pub fn cancel_request(&mut self, id: i64) {
+        self.notify("$/cancelRequest", json!({ "id": id })).ok();
+    }
+
     /// The document was written to its file.
     pub fn did_save(&mut self, uri: &str) {
         self.notify(
@@ -2287,6 +2292,36 @@ mod tests {
             panic!("no message");
         };
         assert_eq!(msg["id"], 1);
+    }
+
+    #[test]
+    fn a_cancelled_request_is_sent_to_the_language_server() {
+        let (writer, written) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let mut client = LspClient {
+            child: None,
+            writer,
+            rx,
+            _tx: tx,
+            next_id: 1,
+            incremental_sync: false,
+            completion_triggers: Vec::new(),
+            signature_triggers: Vec::new(),
+            inlay_hints: false,
+            range_formatting: false,
+            backlog: Vec::new(),
+        };
+        client.cancel_request(42);
+
+        let bytes = written.recv().unwrap();
+        let mut input = Cursor::new(bytes);
+        let mut reader = BufReader::new(&mut input);
+        let Incoming::Message(message) = read_message(&mut reader) else {
+            panic!("the cancel notification should be a valid framed message");
+        };
+        assert_eq!(message["method"], "$/cancelRequest");
+        assert_eq!(message["params"]["id"], 42);
+        assert!(message.get("id").is_none());
     }
 
     #[test]

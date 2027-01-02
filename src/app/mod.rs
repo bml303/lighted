@@ -46,6 +46,7 @@ mod settings;
 mod snippets;
 mod symbols;
 mod tabs;
+mod tasks;
 mod terminal;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -210,6 +211,9 @@ pub(crate) struct Application {
     /// and the language-server requests made for them that wait for their
     /// answers (see `app::mcp`).
     mcp: Option<crate::mcp::socket::Listener>,
+    /// MCP socket requests cancelled before the event loop reached them,
+    /// with a short expiry to cover request/cancellation thread races.
+    mcp_cancelled: HashMap<String, std::time::Instant>,
     /// The Mac's menu bar (see `app::mac_menu`), and what was chosen in
     /// it.
     #[cfg(target_os = "macos")]
@@ -470,6 +474,7 @@ impl Application {
             lsp_wakeup: Some(wakeup),
             start_server: Some(crate::web_servers::start),
             mcp,
+            mcp_cancelled: HashMap::new(),
             #[cfg(target_os = "macos")]
             mac_menu: None,
             #[cfg(target_os = "macos")]

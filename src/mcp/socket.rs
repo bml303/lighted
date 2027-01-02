@@ -12,9 +12,13 @@
 //! The exchange is one line of JSON each way per connection:
 //!
 //! ```text
-//! -> {"tool": "editor_state", "arguments": {}, "cwd": "/home/me/project"}
+//! -> {"tool": "editor_state", "arguments": {}, "cwd": "/home/me/project", "request_id": "pid-counter"}
 //! <- {"result": …}   or   {"error": "…"}
 //! ```
+//!
+//! The bridge uses `cancel_request` with `request_id` when its MCP caller
+//! cancels a call. The event loop drops the matching language-server request
+//! or waiter; commands already running in the terminal continue.
 //!
 //! A thread accepts connections and gives each one a thread of its own,
 //! which hands the request to the event loop (through a channel, waking
@@ -28,6 +32,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -44,6 +49,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the editor may take to answer: a language server asked where
 /// a symbol is used may need a while.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// How long a caller waits for a tool's answer: a little longer than the
 /// editor waits itself, so that its own "did not answer in time" is what
@@ -65,17 +71,30 @@ pub(crate) fn socket_dir() -> Option<PathBuf> {
 }
 
 /// The answer to a request, once the editor has it.
-pub(crate) struct Reply(Sender<Result<Value, String>>);
+pub(crate) struct Reply {
+    call_id: String,
+    tool: String,
+    answer: Sender<Result<Value, String>>,
+}
 
 impl Reply {
+    pub(crate) fn call_id(&self) -> &str {
+        &self.call_id
+    }
+
+    pub(crate) fn tool(&self) -> &str {
+        &self.tool
+    }
+
     pub(crate) fn send(self, answer: Result<Value, String>) {
         // (The bridge may have stopped waiting.)
-        let _ = self.0.send(answer);
+        let _ = self.answer.send(answer);
     }
 }
 
 /// A request for the editor: a tool to run, with its arguments.
 pub(crate) struct Request {
+    pub(crate) call_id: String,
     pub(crate) tool: String,
     pub(crate) arguments: Value,
     /// The asking program's current directory: relative paths are taken
@@ -193,13 +212,22 @@ fn ask(request: Value, requests: &Sender<Request>, wake: &dyn Fn()) -> Result<Va
         Some(arguments) => arguments.clone(),
     };
     let cwd = request["cwd"].as_str().map(PathBuf::from);
+    let call_id = request["request_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let (reply, answer) = channel();
     requests
         .send(Request {
+            call_id: call_id.clone(),
             tool,
             arguments,
             cwd,
-            reply: Reply(reply),
+            reply: Reply {
+                call_id,
+                tool: request["tool"].as_str().unwrap_or_default().to_string(),
+                answer: reply,
+            },
         })
         .map_err(|_| "the editor is shutting down")?;
     wake();
@@ -238,6 +266,8 @@ pub(crate) fn sockets() -> Vec<PathBuf> {
 pub(crate) enum CallError {
     /// Nothing listens on the socket: its instance has ended.
     Gone,
+    /// The MCP client cancelled the request.
+    Cancelled,
     /// The instance answered with an error, or the exchange failed.
     Failed(String),
 }
@@ -251,6 +281,21 @@ pub(crate) fn call(
     cwd: &Path,
     wait: Duration,
 ) -> Result<Value, CallError> {
+    call_with_cancel(socket, tool, arguments, cwd, wait, None)
+}
+
+/// `call`, with an optional cancellation flag checked while waiting.
+pub(crate) fn call_with_cancel(
+    socket: &Path,
+    tool: &str,
+    arguments: &Value,
+    cwd: &Path,
+    wait: Duration,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Value, CallError> {
+    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(CallError::Cancelled);
+    }
     let mut stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
         Err(err)
@@ -264,13 +309,55 @@ pub(crate) fn call(
         Err(err) => return Err(CallError::Failed(format!("cannot connect: {err}"))),
     };
     let failed = |err: std::io::Error| CallError::Failed(format!("lost the editor: {err}"));
-    stream.set_read_timeout(Some(wait)).map_err(failed)?;
-    let request = json!({ "tool": tool, "arguments": arguments, "cwd": cwd });
+    let read_slice = Duration::from_millis(100);
+    stream
+        .set_read_timeout(Some(if cancelled.is_some() {
+            wait.min(read_slice)
+        } else {
+            wait
+        }))
+        .map_err(failed)?;
+    let call_id = format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    let request =
+        json!({ "tool": tool, "arguments": arguments, "cwd": cwd, "request_id": &call_id });
     writeln!(stream, "{request}").map_err(failed)?;
     let mut line = String::new();
-    BufReader::new(&stream)
-        .read_line(&mut line)
-        .map_err(failed)?;
+    let deadline = std::time::Instant::now() + wait;
+    let mut reader = BufReader::new(&stream);
+    loop {
+        if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            cancel_call(socket, cwd, &call_id);
+            return Err(CallError::Cancelled);
+        }
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err(CallError::Failed("the editor closed the connection".into())),
+            Ok(_) => break,
+            Err(err) => {
+                if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                    cancel_call(socket, cwd, &call_id);
+                    return Err(CallError::Cancelled);
+                }
+                if cancelled.is_some()
+                    && matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    )
+                    && std::time::Instant::now() < deadline
+                {
+                    continue;
+                }
+                return Err(failed(err));
+            }
+        }
+    }
+    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        cancel_call(socket, cwd, &call_id);
+        return Err(CallError::Cancelled);
+    }
     let answer: Value = serde_json::from_str(&line)
         .map_err(|err| CallError::Failed(format!("the editor's answer is not JSON: {err}")))?;
     match answer.get("error") {
@@ -279,6 +366,16 @@ pub(crate) fn call(
         )),
         None => Ok(answer["result"].clone()),
     }
+}
+
+fn cancel_call(socket: &Path, cwd: &Path, call_id: &str) {
+    let _ = call(
+        socket,
+        "cancel_request",
+        &json!({ "request_id": call_id }),
+        cwd,
+        Duration::from_secs(2),
+    );
 }
 
 #[cfg(test)]
@@ -332,5 +429,19 @@ mod tests {
             Err(CallError::Gone)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_call_does_not_connect_to_an_editor() {
+        let cancelled = AtomicBool::new(true);
+        let result = call_with_cancel(
+            Path::new("/no-such-lighted-socket"),
+            "editor_state",
+            &json!({}),
+            Path::new("/"),
+            Duration::from_secs(1),
+            Some(&cancelled),
+        );
+        assert!(matches!(result, Err(CallError::Cancelled)));
     }
 }

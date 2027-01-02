@@ -1,10 +1,9 @@
 //! Settings: `lighted/settings.toml` in the user's config directory, next
-//! to the keymap. The user edits it (Open Settings File; saving applies
-//! it), and the app writes to it what is changed from within — the zoom,
-//! word wrap — so that it is remembered. Each setting in the file has a
-//! comment saying what it does; writing to the file changes only values,
-//! so the user's own comments and order stay. (Before 0.7.6 the file was
-//! `settings.json`: it is moved over once, see `migrate_json_settings`.)
+//! to the keymap, with optional project overrides in
+//! `<opened folder>/.lighted/settings.toml`. The user edits these files;
+//! saving applies them. The app writes the zoom and word wrap to the
+//! global file. (Before 0.7.6 the file was `settings.json`: it is moved
+//! over once, see `migrate_json_settings`.)
 
 use std::path::PathBuf;
 
@@ -261,6 +260,17 @@ const ABOUT: &[About] = &[
 /// The one setting that is a table: each language in it is a setting.
 const SERVERS: &str = "servers";
 
+/// Project files may only override editor behavior that cannot run a
+/// program. Leave terminal shells and language server commands global.
+const PROJECT_KEYS: &[&str] = &[
+    "indent_width",
+    "format_on_save",
+    "inlay_hints",
+    "sticky_scroll",
+    "indent_guides",
+    "minimap",
+];
+
 /// What the file starts with.
 const HEADER: &str = "\
 # lighted's settings. Saving this file applies them.
@@ -305,6 +315,12 @@ fn settings_path() -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     Some(config_dir()?.join("settings.toml"))
+}
+
+/// Settings for the folder the user opened, which is lighted's project
+/// boundary. `LIGHTED_SETTINGS` only redirects the global file.
+fn project_settings_path(root: &std::path::Path) -> PathBuf {
+    root.join(".lighted").join("settings.toml")
 }
 
 /// Something wrong with the settings file: what, where (bytes of the
@@ -360,8 +376,19 @@ fn meant(key: &str) -> Option<&'static str> {
 /// default), and what is wrong with it. An empty file is fine: all
 /// defaults.
 pub(crate) fn check(text: &str) -> Checked {
+    check_with(text, Settings::default(), false)
+}
+
+/// Check project settings over the global settings. Missing values
+/// inherit from `base`; keys that are not in `PROJECT_KEYS` are reported
+/// and ignored.
+fn check_project(text: &str, base: &Settings) -> Checked {
+    check_with(text, base.clone(), true)
+}
+
+fn check_with(text: &str, base: Settings, project: bool) -> Checked {
     let mut checked = Checked {
-        settings: Settings::default(),
+        settings: base,
         problems: Vec::new(),
         values: HashMap::new(),
         unreadable: false,
@@ -388,6 +415,14 @@ pub(crate) fn check(text: &str) -> Checked {
     let settings = &mut checked.settings;
     for (key, item) in document.iter() {
         let key_at = document.key(key).and_then(|k| k.span()).unwrap_or(0..0);
+        if project && !PROJECT_KEYS.contains(&key) {
+            checked.problems.push(Problem {
+                at: key_at,
+                message: format!("{key} cannot be set in project settings"),
+                error: false,
+            });
+            continue;
+        }
         if key == SERVERS
             && let Some(table) = item.as_table_like()
         {
@@ -624,6 +659,34 @@ fn template(settings: &Settings) -> String {
     text
 }
 
+/// A small project file with examples, all commented out so opening it
+/// does not override the user's global choices.
+fn project_template() -> String {
+    let mut text = String::from(
+        "# Settings for this opened folder.\n# Uncomment a setting to override your global settings.\n",
+    );
+    for key in PROJECT_KEYS {
+        if let Some(about) = ABOUT.iter().find(|about| about.key == *key) {
+            text.push('\n');
+            text.push_str(&about.what.replace('\n', " "));
+            text.push_str("\n# ");
+            match about.example {
+                Some(example) => {
+                    text.push_str(about.key);
+                    text.push_str(" = ");
+                    text.push_str(example);
+                }
+                None => {
+                    let value = Settings::default().value(about.key).unwrap();
+                    text.push_str(&format!("{} = {value}", about.key));
+                }
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
 /// Does `text` have setting `key` commented out (`# key = …`, or for the
 /// table `# servers.java = …` or `# [servers]`)?
 fn commented_out(text: &str, key: &str) -> bool {
@@ -782,6 +845,29 @@ impl Application {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
         let (settings, mut problems) = settings_after(&text, &self.settings);
+        let (settings, project_problems) = self
+            .window_state
+            .as_ref()
+            .and_then(|state| state.sidebar_root.as_deref())
+            .map(|root| {
+                let path = project_settings_path(root);
+                let project_text = std::fs::read_to_string(path).unwrap_or_default();
+                let checked = check_project(&project_text, &settings);
+                let problems = checked
+                    .problems
+                    .into_iter()
+                    .map(|p| {
+                        format!(
+                            "{} (line {})",
+                            p.message,
+                            position(&project_text, p.at.start).0 + 1
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (checked.settings, problems)
+            })
+            .unwrap_or((settings, Vec::new()));
+        problems.extend(project_problems);
         problems.extend(self.apply_settings(settings));
         if !problems.is_empty() {
             let problem = format!("Settings: {}", problems.join("; "));
@@ -961,15 +1047,45 @@ impl Application {
         self.notify("Saving the file applies the settings".to_string());
     }
 
+    /// Open or create the settings file belonging to the opened folder.
+    pub(crate) fn open_project_settings_file(&mut self) {
+        let Some(root) = self
+            .window_state
+            .as_ref()
+            .and_then(|state| state.sidebar_root.clone())
+        else {
+            self.notify("Open a folder before opening project settings".to_string());
+            return;
+        };
+        let path = project_settings_path(&root);
+        let open = self.editors.iter().any(|editor| {
+            editor
+                .source
+                .as_deref()
+                .is_some_and(|source| self.is_project_settings_file(source))
+        });
+        if !open && !path.exists() {
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| crate::backup::write_file(&path, project_template().as_bytes()));
+            if let Err(err) = written {
+                self.notify(format!("Could not write {}: {err}", path.display()));
+                return;
+            }
+        }
+        self.open_file(path);
+        self.notify(
+            "Saving the file applies project settings; omitted settings inherit global values"
+                .to_string(),
+        );
+    }
+
     /// Check the settings file wherever it is open, as it is now (unsaved
     /// edits too), and show what is wrong with it as a language server's
     /// diagnostics: marked in the text, in the Problems list. Done after
     /// each batch of events, for a document that changed since.
     pub(crate) fn check_settings_documents(&mut self) {
-        let Some(path) = settings_path() else {
-            return;
-        };
-        let name = path.file_name();
         let mut seen = Vec::new();
         for doc in 0..self.editors.len() {
             let editor = &self.editors[doc];
@@ -977,8 +1093,9 @@ impl Application {
             let Some(source) = editor.source.clone() else {
                 continue;
             };
-            if std::path::Path::new(&source).file_name() != name || !Self::is_settings_file(&source)
-            {
+            let global = Self::is_settings_file(&source);
+            let project = self.is_project_settings_file(&source);
+            if !global && !project {
                 continue;
             }
             let (id, revision) = (editor.id, editor.revision());
@@ -991,10 +1108,16 @@ impl Application {
                 continue;
             }
             let text = editor.text();
-            let mut checked = check(&text);
-            checked
-                .problems
-                .extend(self.missing_themes_and_fonts(&checked));
+            let mut checked = if project {
+                check_project(&text, &self.settings)
+            } else {
+                check(&text)
+            };
+            if !project {
+                checked
+                    .problems
+                    .extend(self.missing_themes_and_fonts(&checked));
+            }
             checked.problems.sort_by_key(|problem| problem.at.start);
             let diagnostics = diagnostics(&text, &checked.problems);
             let uri = lsp::path_to_uri(std::path::Path::new(&source));
@@ -1067,6 +1190,21 @@ impl Application {
         let Some(path) = settings_path() else {
             return false;
         };
+        let canonical = |p: &std::path::Path| crate::platform::canonicalize(p).ok();
+        canonical(std::path::Path::new(source)).is_some_and(|s| Some(s) == canonical(&path))
+    }
+
+    /// Whether `source` is the settings file in the currently opened
+    /// folder.
+    pub(crate) fn is_project_settings_file(&self, source: &str) -> bool {
+        let Some(root) = self
+            .window_state
+            .as_ref()
+            .and_then(|state| state.sidebar_root.as_deref())
+        else {
+            return false;
+        };
+        let path = project_settings_path(root);
         let canonical = |p: &std::path::Path| crate::platform::canonicalize(p).ok();
         canonical(std::path::Path::new(source)).is_some_and(|s| Some(s) == canonical(&path))
     }
@@ -1166,6 +1304,47 @@ mod tests {
         let broken = parse("zoom = 100\nnope\n").1;
         assert!(broken[0].starts_with("not valid TOML"), "{broken:?}");
         assert!(broken[0].ends_with("(line 2)"), "{broken:?}");
+    }
+
+    #[test]
+    fn project_settings_inherit_global_values_and_cannot_select_programs() {
+        let global = Settings {
+            indent_width: 8,
+            format_on_save: true,
+            terminal_shell: Some("/bin/fish".to_string()),
+            servers: BTreeMap::from([("rust", vec!["rust-analyzer".to_string()])]),
+            ..Settings::default()
+        };
+        let text = "indent_width = 2\ninlay_hints = false\nterminal_shell = \"sh\"\n[servers]\nrust = [\"other-server\"]\n";
+        let checked = check_project(text, &global);
+
+        assert_eq!(checked.settings.indent_width, 2);
+        assert!(checked.settings.format_on_save);
+        assert!(!checked.settings.inlay_hints);
+        assert_eq!(
+            checked.settings.terminal_shell.as_deref(),
+            Some("/bin/fish")
+        );
+        assert_eq!(checked.settings.servers, global.servers);
+        assert_eq!(
+            checked
+                .problems
+                .iter()
+                .map(|problem| format!(
+                    "{} (line {})",
+                    problem.message,
+                    position(text, problem.at.start).0 + 1
+                ))
+                .collect::<Vec<_>>(),
+            [
+                "terminal_shell cannot be set in project settings (line 3)",
+                "servers cannot be set in project settings (line 4)",
+            ]
+        );
+
+        let broken = check_project("indent_width = 2\nnope\n", &global);
+        assert_eq!(broken.settings, global);
+        assert!(broken.unreadable);
     }
 
     #[test]

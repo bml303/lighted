@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.15.0
+
+**Tasks, project settings and links in the terminal.** A folder opened in lighted is a project, with its own tasks and settings.
+
+- **Run Task…** lists commands from `.lighted/tasks.json`. Review the command and working directory, then confirm to run it in a new terminal tab. Task files do not run when a folder opens, and their working directories must stay inside it.
+- **Open Project Settings** opens `.lighted/settings.toml`. Project values override global settings; omitted values inherit them. The project file can set indentation, format on save, inlay hints, sticky scroll, indent guides and the minimap. It cannot choose a terminal shell or language server command.
+- **Terminal links** include OSC 8 links marked by programs, alongside links lighted finds in terminal text. HTTP(S) and local file targets can be opened; other URI schemes are ignored.
+- **MCP bridge improvements**: tool calls can be cancelled, oversized stdin messages are bounded, and modern clients receive structured tool results while retaining the text result. The guide explains the deliberate boundary around editor-specific tools.
+
 ## 0.14.13
 
 **Nothing new to see**: the test of links in the terminal no longer fails by chance on Windows. It looked for the link once, and Windows' console may be drawing the screen anew at that moment; it now waits until the link is underlined.

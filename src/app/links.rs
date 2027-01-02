@@ -34,6 +34,44 @@ impl Application {
     /// The link at `cell` of the terminal showing, and the cells it takes.
     fn terminal_link_at(&self, cell: (u16, u16)) -> Option<(Link, Spans)> {
         let terminal = self.terminals.get(self.active_terminal)?;
+        let screen = terminal.screen();
+        if let Some(cell_data) = screen.cell(cell.0, cell.1)
+            && cell_data.hyperlink_id() != 0
+            && let Some(uri) = screen.hyperlink_uri(cell_data.hyperlink_id())
+            && let Some(link) = osc8_link(uri)
+        {
+            let line = terminal.line_through(cell.0);
+            let at = line
+                .iter()
+                .rposition(|(_, position)| position.0 == cell.0 && position.1 <= cell.1)?;
+            let id = cell_data.hyperlink_id();
+            let mut from = at;
+            let mut to = at + 1;
+            while from > 0
+                && screen
+                    .cell(line[from - 1].1.0, line[from - 1].1.1)
+                    .is_some_and(|before| before.hyperlink_id() == id)
+            {
+                from -= 1;
+            }
+            while to < line.len()
+                && screen
+                    .cell(line[to].1.0, line[to].1.1)
+                    .is_some_and(|after| after.hyperlink_id() == id)
+            {
+                to += 1;
+            }
+            let mut spans: Spans = Vec::new();
+            for (_, (row, col)) in &line[from..to] {
+                match spans.last_mut() {
+                    Some((last, start, cells)) if last == row => {
+                        *cells = (*col + 1).saturating_sub(*start);
+                    }
+                    _ => spans.push((*row, *col, 1)),
+                }
+            }
+            return Some((link, spans));
+        }
         let line = terminal.line_through(cell.0);
         // (The last character at or before the cell: a wide one takes two.)
         let at = line
@@ -131,6 +169,47 @@ impl Application {
     }
 }
 
+/// OSC 8 may name any URI scheme. Only web links and local file links are
+/// actionable in lighted; other schemes must not reach an OS URL handler.
+fn osc8_link(uri: &str) -> Option<Link> {
+    const URI_LIMIT: usize = 8192;
+    if uri.len() > URI_LIMIT || uri.chars().any(char::is_control) {
+        return None;
+    }
+    let (scheme, rest) = uri.split_once(':')?;
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        return Some(Link::Url(uri.to_string()));
+    }
+    if !scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let rest = rest.strip_prefix("//")?;
+    let (host, path) = rest.split_once('/')?;
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    if path.contains('?') || path.contains('#') {
+        return None;
+    }
+    let encoded = format!("/{path}");
+    let decoded = urlencoding::decode(&encoded).ok()?.into_owned();
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
+    #[cfg(windows)]
+    let decoded = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+        decoded[1..].to_string()
+    } else {
+        decoded
+    };
+    let path = PathBuf::from(decoded);
+    path.is_file().then_some(Link::File {
+        path,
+        line: None,
+        column: None,
+    })
+}
+
 /// The folders a path written in a terminal is looked for in, in order:
 /// the one the shell is in (`dir`), then, if that is in the project's
 /// folder, the folders above it up to the project's; else the project's.
@@ -170,6 +249,51 @@ fn file_named(name: &str, folders: &[PathBuf], home: Option<&Path>) -> Option<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc8_only_accepts_web_and_local_file_targets() {
+        assert_eq!(
+            osc8_link("https://example.com/docs"),
+            Some(Link::Url("https://example.com/docs".to_string()))
+        );
+        assert!(osc8_link("javascript:alert(1)").is_none());
+        assert!(osc8_link("file://remote.example/etc/passwd").is_none());
+        assert!(osc8_link("https://example.com/\nmalicious").is_none());
+
+        let scratch = std::env::temp_dir().join(format!("lighted-osc8-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let file = scratch.join("a file.txt");
+        std::fs::write(&file, "text").unwrap();
+        let encoded = file
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20");
+        #[cfg(windows)]
+        let uri = format!("file:///{}", encoded.trim_start_matches('/'));
+        #[cfg(not(windows))]
+        let uri = format!("file://{encoded}");
+        let link = osc8_link(&uri);
+        assert_eq!(
+            link,
+            Some(Link::File {
+                path: file,
+                line: None,
+                column: None,
+            })
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
+    fn terminal_cells_keep_an_osc8_target() {
+        let mut parser = vt100::Parser::new(2, 40, 20);
+        parser.process(b"\x1b]8;id=test;https://example.com/a\x1b\\click here\x1b]8;;\x1b\\plain");
+        let screen = parser.screen();
+        let id = screen.cell(0, 2).unwrap().hyperlink_id();
+        assert_ne!(id, 0);
+        assert_eq!(screen.hyperlink_uri(id), Some("https://example.com/a"));
+        assert_eq!(screen.cell(0, 12).unwrap().hyperlink_id(), 0);
+    }
 
     #[test]
     fn a_path_is_looked_for_where_the_shell_is_and_up_to_the_project() {

@@ -132,6 +132,13 @@ impl Application {
             .clone()
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        self.make_terminal_in(agent, &cwd)
+    }
+
+    fn make_terminal_in(&mut self, agent: bool, cwd: &std::path::Path) -> Result<Terminal, String> {
+        let Some(state) = self.window_state.as_ref() else {
+            return Err("the window is not open".to_string());
+        };
         let (rows, cols) = state.terminal_grid();
         let wake = self.lsp_wakeup.clone();
         let wake = move || {
@@ -140,9 +147,27 @@ impl Application {
             }
         };
         let shell = self.settings.terminal_shell.as_deref();
-        let mut terminal = Terminal::spawn(shell, &cwd, rows, cols, wake)?;
+        let mut terminal = Terminal::spawn(shell, cwd, rows, cols, wake)?;
         terminal.agent = agent;
         Ok(terminal)
+    }
+
+    /// Start a fresh terminal in a task's project folder, show it, and
+    /// give it the keyboard. Tasks get their own prompt so they cannot be
+    /// mixed into input or a running program in an existing terminal.
+    pub(super) fn new_task_terminal(&mut self, cwd: &std::path::Path) -> Result<(), String> {
+        let terminal = self.make_terminal_in(false, cwd)?;
+        self.terminals.push(terminal);
+        self.active_terminal = self.terminals.len() - 1;
+        if let Some(state) = self.window_state.as_mut() {
+            if !state.terminal.open {
+                state.set_terminal_open(true);
+            }
+            state.terminal.focused = true;
+            state.sidebar_focused = false;
+        }
+        self.refresh_terminal();
+        Ok(())
     }
 
     /// A folder was opened: the terminals follow it. A shell waiting at its

@@ -1,6 +1,6 @@
 [package]
 name = "lighted"
-version = "0.14.13"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -19,8 +19,6 @@ self-test = []
 # Pictures too: one pasted into the terminal becomes a file, its path pasted.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control", "image-data"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
-# The released 0.12.0 is built for wgpu 30; this is the commit that moved
-# it to wgpu 31. Back to a version number with the next release.
 # PDF pages to pixels, in pure Rust.
 hayro = "0.10"
 # Pictures: only the formats shown, no encoders beyond PNG's.
@@ -48,6 +46,7 @@ tar = { version = "0.4", default-features = false }
 taplo = { version = "0.14", default-features = false }
 toml_edit = "0.25"
 trash = "5.4.0"
+urlencoding = "2.1.3"
 # With wasmtime, which runs the grammars of language packs.
 tree-sitter = { version = "0.27.2", features = ["wasm"] }
 tree-sitter-bash = "0.25.1"
@@ -67,7 +66,7 @@ tree-sitter-yaml = "0.7.2"
 # The script of a character: in the signature of cosmic-text's font
 # fallback, which lighted sets (`view::style::font_system`).
 unicode-script = "0.5.9"
-vt100 = "0.18.1"
+vt100 = { package = "vt100-psmux", version = "0.16.13" }
 wgpu = "31.0.1"
 winit = "0.30.13"
 

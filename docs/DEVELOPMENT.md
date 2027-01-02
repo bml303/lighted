@@ -138,7 +138,8 @@ attributes of that line — no extra render passes.
   - `problems.rs` — the list of the project's problems, and stepping through the active file's.
   - `symbols.rs` — find references, rename, quick fixes, and the signature of the call being typed.
   - `terminal.rs` — starting shells, a tab for each (and the agents'), showing the panel, and sending keys to it.
-  - `links.rs` — links in the terminal: the one under the mouse underlined while Ctrl (Cmd) is held, and opened by a click (a file in a tab, a web address by `platform::open_url`).
+  - `links.rs` — printed and OSC 8 links in the terminal: the one under the mouse underlined while Ctrl (Cmd) is held, and opened by a click. OSC 8 targets are limited to HTTP(S) and existing local files.
+  - `tasks.rs` — tasks from the opened folder's `.lighted/tasks.json`, bounded and reviewed before starting in a dedicated terminal.
   - `preview.rs` — opening a preview (Markdown, or an SVG's picture) and keeping it in step with its source.
   - `diff.rs` — diff tabs: a file's changes against the last commit, kept in step with the file.
   - `changes.rs` — a file's changes from inside it: next / previous, taking one back, blame.

@@ -21,6 +21,13 @@ use crate::theme::Rgb;
 
 /// Lines of output kept above the screen, to scroll back to.
 const SCROLLBACK: usize = 5000;
+/// An OSC 8 string is buffered before reaching the screen parser so a
+/// program cannot make it retain unbounded hyperlink targets.
+const OSC8_LIMIT: usize = 8192;
+/// Total accepted OSC 8 bytes per terminal. The parser interns targets for
+/// the screen's lifetime, so this also bounds that table.
+const OSC8_TOTAL_LIMIT: usize = 4 * 1024 * 1024;
+const OSC8_CLOSE: &[u8] = b"\x1b]8;;\x1b\\";
 
 pub(crate) struct Terminal {
     parser: vt100::Parser,
@@ -39,6 +46,8 @@ pub(crate) struct Terminal {
     /// The start of an escape sequence the output so far ended in the
     /// middle of (see `questions`).
     unfinished: Vec<u8>,
+    /// Bounds OSC 8 payloads and the parser's lifetime hyperlink table.
+    osc8: Osc8Guard,
     /// The language of the shell (see `wrapped`).
     shell: Dialect,
     /// The user has typed at the prompt since they last pressed Enter or
@@ -52,6 +61,175 @@ pub(crate) struct Terminal {
     /// An agent's command ran here while another terminal was showing:
     /// its tab is marked until it is shown.
     pub(crate) marked: bool,
+}
+
+#[derive(Default)]
+struct Osc8Guard {
+    state: Osc8State,
+    accepted: usize,
+}
+
+#[derive(Default)]
+enum Osc8State {
+    #[default]
+    Ground,
+    Escape,
+    OscPrefix(Vec<u8>),
+    OscMaybe8(Vec<u8>),
+    OtherOsc {
+        escaped: bool,
+    },
+    Hyperlink {
+        bytes: Vec<u8>,
+        escaped: bool,
+    },
+    DiscardHyperlink {
+        escaped: bool,
+    },
+}
+
+impl Osc8Guard {
+    /// Filter OSC 8 before it reaches vt100. Non-OSC 8 output is preserved;
+    /// unsafe, oversized and over-budget hyperlinks become plain text.
+    fn filter(&mut self, input: &[u8]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(input.len());
+        for &byte in input {
+            let state = std::mem::take(&mut self.state);
+            self.state = match state {
+                Osc8State::Ground if byte == 0x1b => Osc8State::Escape,
+                Osc8State::Ground => {
+                    output.push(byte);
+                    Osc8State::Ground
+                }
+                Osc8State::Escape if byte == b']' => Osc8State::OscPrefix(b"\x1b]".to_vec()),
+                Osc8State::Escape if byte == 0x1b => {
+                    output.push(0x1b);
+                    Osc8State::Escape
+                }
+                Osc8State::Escape => {
+                    output.extend_from_slice(&[0x1b, byte]);
+                    Osc8State::Ground
+                }
+                Osc8State::OscPrefix(mut bytes) if byte == b'8' => {
+                    bytes.push(byte);
+                    Osc8State::OscMaybe8(bytes)
+                }
+                Osc8State::OscPrefix(mut bytes) => {
+                    bytes.push(byte);
+                    output.extend_from_slice(&bytes);
+                    after_osc_byte(byte)
+                }
+                Osc8State::OscMaybe8(mut bytes) if byte == b';' => {
+                    bytes.push(byte);
+                    Osc8State::Hyperlink {
+                        bytes,
+                        escaped: false,
+                    }
+                }
+                Osc8State::OscMaybe8(mut bytes) => {
+                    bytes.push(byte);
+                    output.extend_from_slice(&bytes);
+                    after_osc_byte(byte)
+                }
+                Osc8State::OtherOsc { escaped } => {
+                    output.push(byte);
+                    if byte == 0x07 || byte == 0x9c || (escaped && byte == b'\\') {
+                        Osc8State::Ground
+                    } else {
+                        Osc8State::OtherOsc {
+                            escaped: byte == 0x1b,
+                        }
+                    }
+                }
+                Osc8State::Hyperlink { mut bytes, escaped } => {
+                    bytes.push(byte);
+                    let ended = byte == 0x07 || byte == 0x9c || (escaped && byte == b'\\');
+                    if bytes.len() > OSC8_LIMIT {
+                        if ended {
+                            output.extend_from_slice(OSC8_CLOSE);
+                            Osc8State::Ground
+                        } else {
+                            Osc8State::DiscardHyperlink {
+                                escaped: byte == 0x1b,
+                            }
+                        }
+                    } else if ended {
+                        self.finish_hyperlink(&bytes, &mut output);
+                        Osc8State::Ground
+                    } else {
+                        Osc8State::Hyperlink {
+                            bytes,
+                            escaped: byte == 0x1b,
+                        }
+                    }
+                }
+                Osc8State::DiscardHyperlink { escaped } => {
+                    if byte == 0x07 || byte == 0x9c || (escaped && byte == b'\\') {
+                        output.extend_from_slice(OSC8_CLOSE);
+                        Osc8State::Ground
+                    } else {
+                        Osc8State::DiscardHyperlink {
+                            escaped: byte == 0x1b,
+                        }
+                    }
+                }
+            };
+        }
+        output
+    }
+
+    fn finish_hyperlink(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
+        let terminator = if bytes.ends_with(b"\x1b\\") { 2 } else { 1 };
+        let Some(body) = bytes.get(4..bytes.len().saturating_sub(terminator)) else {
+            output.extend_from_slice(OSC8_CLOSE);
+            return;
+        };
+        let Some(separator) = body.iter().position(|byte| *byte == b';') else {
+            output.extend_from_slice(OSC8_CLOSE);
+            return;
+        };
+        let uri = &body[separator + 1..];
+        if uri.is_empty() {
+            output.extend_from_slice(bytes);
+        } else if allowed_osc8_uri(uri) && self.accepted + bytes.len() <= OSC8_TOTAL_LIMIT {
+            self.accepted += bytes.len();
+            output.extend_from_slice(bytes);
+        } else {
+            output.extend_from_slice(OSC8_CLOSE);
+        }
+    }
+}
+
+fn after_osc_byte(byte: u8) -> Osc8State {
+    if byte == 0x07 || byte == 0x9c {
+        Osc8State::Ground
+    } else {
+        Osc8State::OtherOsc {
+            escaped: byte == 0x1b,
+        }
+    }
+}
+
+fn allowed_osc8_uri(uri: &[u8]) -> bool {
+    if uri.is_empty() || uri.iter().any(|byte| byte.is_ascii_control()) {
+        return false;
+    }
+    let starts = |prefix: &[u8]| {
+        uri.get(..prefix.len())
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case(prefix))
+    };
+    if starts(b"http://") || starts(b"https://") {
+        return true;
+    }
+    if !starts(b"file://") {
+        return false;
+    }
+    let rest = &uri[7..];
+    let Some(slash) = rest.iter().position(|byte| *byte == b'/') else {
+        return false;
+    };
+    let host = &rest[..slash];
+    host.is_empty() || host.eq_ignore_ascii_case(b"localhost")
 }
 
 /// The output of a command run for an agent: what the shell wrote after
@@ -226,7 +404,7 @@ impl Capture {
         Capture {
             pending: Vec::new(),
             started: false,
-            parser: vt100::Parser::new(rows, cols, 20_000),
+            parser: vt100::Parser::new(rows.get(), cols.get(), 20_000),
             status: None,
             late_output,
             ended: None,
@@ -503,7 +681,7 @@ impl Terminal {
 
         let (r, c) = size(rows, cols);
         Ok(Terminal {
-            parser: vt100::Parser::new(r, c, SCROLLBACK),
+            parser: vt100::Parser::new(r.get(), c.get(), SCROLLBACK),
             writer,
             master: pair.master,
             child,
@@ -512,6 +690,7 @@ impl Terminal {
             exited: false,
             behind: false,
             unfinished: Vec::new(),
+            osc8: Osc8Guard::default(),
             shell: dialect,
             typed: false,
             capture: None,
@@ -529,6 +708,7 @@ impl Terminal {
         for message in taken {
             match message {
                 Some(bytes) => {
+                    let bytes = self.osc8.filter(&bytes);
                     self.parser.process(&bytes);
                     if let Some(capture) = self.capture.as_mut() {
                         capture.take(&bytes);
@@ -565,12 +745,12 @@ impl Terminal {
     /// The screen's size as (rows, columns).
     pub(crate) fn size(&self) -> (u16, u16) {
         let (rows, cols) = self.parser.screen().size();
-        (rows.get(), cols.get())
+        (rows, cols)
     }
 
     pub(crate) fn resize(&mut self, rows: u16, cols: u16) {
         let (r, c) = size(rows, cols);
-        self.parser.screen_mut().set_size(r, c);
+        self.parser.screen_mut().set_size(r.get(), c.get());
         let _ = self.master.resize(pty_size(rows, cols));
     }
 
@@ -793,7 +973,6 @@ const LINE_ROWS: u16 = 20;
 /// was written to are spaces.
 fn line_through(screen: &vt100::Screen, row: u16) -> Vec<(char, (u16, u16))> {
     let (rows, cols) = screen.size();
-    let (rows, cols) = (rows.get(), cols.get());
     let row = row.min(rows - 1);
     let mut first = row;
     while first > 0 && row - first < LINE_ROWS && screen.row_wrapped(first - 1) {
@@ -828,9 +1007,8 @@ fn line_through(screen: &vt100::Screen, row: u16) -> Vec<(char, (u16, u16))> {
 fn recent_lines(parser: &mut vt100::Parser, count: usize) -> Vec<String> {
     let screen = parser.screen_mut();
     let was = screen.scrollback();
-    let (rows, cols) = screen.size();
-    let rows = usize::from(rows.get());
-    let width = cols.get();
+    let (rows, width) = screen.size();
+    let rows = usize::from(rows);
     // The lines kept, a screenful at a time from the oldest needed (the
     // screen scrolled back by `back` rows shows those lines first).
     screen.set_scrollback(usize::MAX);
@@ -1191,11 +1369,40 @@ mod tests {
     const SHIFT: (bool, bool, bool) = (false, false, true);
 
     #[test]
+    fn osc8_guard_preserves_safe_links_across_chunks_and_drops_other_schemes() {
+        let mut guard = Osc8Guard::default();
+        assert_eq!(
+            guard.filter(b"before\x1b]8;;https://example.com"),
+            b"before"
+        );
+        assert_eq!(
+            guard.filter(b"/docs\x1b\\after"),
+            b"\x1b]8;;https://example.com/docs\x1b\\after"
+        );
+
+        assert_eq!(
+            guard.filter(b"\x1b]8;;javascript:alert(1)\x1b\\plain"),
+            [OSC8_CLOSE, b"plain"].concat()
+        );
+        assert_eq!(guard.filter(b"\x1b[31mred\x1b[0m"), b"\x1b[31mred\x1b[0m");
+    }
+
+    #[test]
+    fn osc8_guard_bounds_long_sequences_and_total_retention() {
+        let mut guard = Osc8Guard::default();
+        let mut oversized = b"\x1b]8;;https://example.com/".to_vec();
+        oversized.extend(std::iter::repeat_n(b'a', OSC8_LIMIT));
+        oversized.extend_from_slice(b"\x1b\\visible");
+        assert_eq!(guard.filter(&oversized), [OSC8_CLOSE, b"visible"].concat());
+        assert_eq!(guard.filter(b"text"), b"text");
+    }
+
+    #[test]
     fn recent_lines_reach_back_into_the_scrollback() {
         // A screen of 3 rows; 10 lines of output, then a prompt.
         let parser_of = |rows, cols| {
             let (rows, cols) = size(rows, cols);
-            vt100::Parser::new(rows, cols, 100)
+            vt100::Parser::new(rows.get(), cols.get(), 100)
         };
         let mut parser = parser_of(3, 20);
         for n in 1..=10 {
@@ -1224,7 +1431,7 @@ mod tests {
     #[test]
     fn a_line_broken_at_the_screens_edge_is_one_line() {
         let (rows, cols) = size(5, 10);
-        let mut parser = vt100::Parser::new(rows, cols, 100);
+        let mut parser = vt100::Parser::new(rows.get(), cols.get(), 100);
         parser.process(b"one\r\nsee https://example.com/a b\r\nlast");
         let text = |row| -> String {
             let line = line_through(parser.screen(), row);
@@ -1243,7 +1450,7 @@ mod tests {
         assert_eq!(line[10], ('/', (2, 0)));
         assert_eq!(line[24], ('a', (3, 4)));
         // A wide character takes two cells, and is one character.
-        let mut parser = vt100::Parser::new(rows, cols, 100);
+        let mut parser = vt100::Parser::new(rows.get(), cols.get(), 100);
         parser.process("a日b".as_bytes());
         let line = line_through(parser.screen(), 0);
         assert_eq!(line[..3], [('a', (0, 0)), ('日', (0, 1)), ('b', (0, 3))]);

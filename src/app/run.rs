@@ -123,6 +123,13 @@ impl Application {
 
     /// The user answered whether to run command `id`.
     pub(super) fn run_permission(&mut self, id: u64, answer: &str) {
+        if !self
+            .runs
+            .iter()
+            .any(|run| run.id == id && matches!(run.state, State::Asking))
+        {
+            return;
+        }
         match answer {
             RUN => self.start_run(id),
             ALWAYS => {
@@ -131,6 +138,22 @@ impl Application {
             }
             DONT => self.run_refused(id, "the user refused".to_string()),
             reason => self.run_refused(id, format!("the user refused: {reason}")),
+        }
+    }
+
+    /// Cancellation of `run_in_terminal` prevents a command still awaiting
+    /// permission from starting. A command already running is left alone.
+    pub(super) fn cancel_unstarted_run(&mut self, id: u64) {
+        let waiting = self
+            .runs
+            .iter()
+            .any(|run| run.id == id && matches!(run.state, State::Asking));
+        if waiting {
+            self.run_refused(
+                id,
+                "the agent cancelled before it was allowed to run".into(),
+            );
+            self.cancel_question(id);
         }
     }
 

@@ -23,6 +23,7 @@ const FILE_MATCH_LIMIT: usize = 200;
 const SEARCH_HIT_LIMIT: usize = 500;
 /// How many commands are listed at once; the rest scroll.
 const PALETTE_ROWS: usize = 12;
+const TASK_REVIEW_LINES: usize = 16;
 /// Space between the box's edge and its rows.
 const PALETTE_PAD: f32 = 4.0;
 
@@ -72,6 +73,14 @@ impl PaletteMode {
 pub(crate) enum PaletteMode {
     /// Every command (rows from `WindowState::palette_labels`).
     Commands,
+    /// Tasks loaded from the current project's `.lighted/tasks.json`.
+    Tasks { tasks: Vec<Task> },
+    /// The command and working directory the user is about to run.
+    TaskConfirm {
+        task: Task,
+        lines: Vec<String>,
+        runnable: bool,
+    },
     /// The files of the project at `root`, as paths relative to it.
     /// `loading`: they are being listed, on a thread.
     Files {
@@ -173,6 +182,14 @@ pub(crate) enum PaletteMode {
     },
 }
 
+/// A validated, reviewable project task.
+#[derive(Clone, Debug)]
+pub(crate) struct Task {
+    pub(crate) label: String,
+    pub(crate) command: String,
+    pub(crate) cwd: std::path::PathBuf,
+}
+
 /// A symbol to go to.
 pub(crate) struct SymbolRow {
     pub(crate) name: String,
@@ -212,6 +229,8 @@ pub(crate) enum FileOp {
 
 pub(crate) enum PaletteChoice {
     Command(Command),
+    Task(Task),
+    RunTask(Task),
     File(std::path::PathBuf),
     /// A match in a file: 0-based line, and the byte range within it.
     Location {
@@ -405,6 +424,18 @@ impl WindowState {
                 scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score)); // stable
                 scored.into_iter().map(|(_, i)| i).collect()
             }
+            PaletteMode::Tasks { tasks } => {
+                let mut scored: Vec<(i32, usize)> = tasks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, task)| {
+                        fuzzy_score(palette.input.text(), &task.label).map(|score| (score, i))
+                    })
+                    .collect();
+                scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+                scored.into_iter().map(|(_, i)| i).collect()
+            }
+            PaletteMode::TaskConfirm { .. } => Vec::new(),
             PaletteMode::Files { files, .. } => {
                 rank_files(palette.input.text(), files, FILE_MATCH_LIMIT)
             }
@@ -566,6 +597,10 @@ impl WindowState {
             let message = palette.input.text().trim();
             return (!message.is_empty()).then(|| PaletteChoice::Commit(message.to_string()));
         }
+        if let PaletteMode::TaskConfirm { task, runnable, .. } = &palette.mode {
+            return (palette.input.is_empty() && *runnable)
+                .then(|| PaletteChoice::RunTask(task.clone()));
+        }
         // An answer that matches none of those offered is the answer.
         if let PaletteMode::Question { id, .. } = &palette.mode
             && palette.matches.is_empty()
@@ -589,6 +624,7 @@ impl WindowState {
         let index = *palette.matches.get(palette.selected)?;
         Some(match &palette.mode {
             PaletteMode::Commands => PaletteChoice::Command(self.palette_labels.get(index)?.0),
+            PaletteMode::Tasks { tasks } => PaletteChoice::Task(tasks.get(index)?.clone()),
             PaletteMode::Files { root, files, .. } => {
                 PaletteChoice::File(root.join(files.get(index)?))
             }
@@ -619,6 +655,7 @@ impl WindowState {
             | PaletteMode::FileName { .. }
             | PaletteMode::DeleteFile { .. }
             | PaletteMode::CopyFiles { .. } => return None,
+            PaletteMode::TaskConfirm { .. } => return None,
             PaletteMode::Branches { names, .. } => PaletteChoice::Branch {
                 name: names.get(index)?.clone(),
                 create: false,
@@ -682,6 +719,24 @@ impl WindowState {
                 text.push('\n');
             }
         }
+        if let PaletteMode::TaskConfirm {
+            lines, runnable, ..
+        } = &mut palette.mode
+        {
+            let mut wrapped = lines
+                .iter()
+                .flat_map(|line| wrap(line, columns.max(10)))
+                .collect::<Vec<_>>();
+            *runnable = wrapped.len() <= TASK_REVIEW_LINES;
+            if !*runnable {
+                wrapped.truncate(TASK_REVIEW_LINES - 1);
+                wrapped.push("Task details do not fit; it will not run".to_string());
+            }
+            for line in wrapped {
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
         // The input, wrapped: a commit message or an answer can be long.
         // What the input method is composing goes at the cursor. The caret
         // is drawn after it (not typed into the text, where it would take
@@ -731,6 +786,12 @@ impl WindowState {
         if palette.matches.is_empty() {
             text.push_str(match &palette.mode {
                 PaletteMode::Commands => "\n  no matching commands",
+                PaletteMode::Tasks { .. } if empty_query => "\n  no tasks in this project",
+                PaletteMode::Tasks { .. } => "\n  no matching tasks",
+                PaletteMode::TaskConfirm { runnable: true, .. } => {
+                    "\n  Enter runs this task · Esc cancels"
+                }
+                PaletteMode::TaskConfirm { .. } => "\n  Task was not run",
                 PaletteMode::Files { loading: true, .. } => "\n  listing the project's files…",
                 PaletteMode::Search { loading: true, .. } => "\n  reading the project's files…",
                 PaletteMode::Files { .. } if empty_query => "\n  no files in this project",
@@ -772,6 +833,11 @@ impl WindowState {
                 PaletteMode::Commands => {
                     text.push_str(self.palette_labels.get(*index).map_or("", |l| l.1.as_str()));
                 }
+                PaletteMode::Tasks { tasks } => {
+                    if let Some(task) = tasks.get(*index) {
+                        text.extend(task.label.chars().take(columns));
+                    }
+                }
                 PaletteMode::Files { files, .. } => {
                     text.push_str(&fit_path(&files[*index], columns));
                 }
@@ -803,6 +869,7 @@ impl WindowState {
                 | PaletteMode::FileName { .. }
                 | PaletteMode::DeleteFile { .. }
                 | PaletteMode::CopyFiles { .. } => {}
+                PaletteMode::TaskConfirm { .. } => {}
                 PaletteMode::Branches { names, current } => {
                     text.extend(names[*index].chars().take(columns));
                     if names[*index] == *current {
@@ -864,8 +931,15 @@ impl WindowState {
             .saturating_sub(palette.top)
             .min(PALETTE_ROWS);
         // A question's lines come first.
+        let char_width = self.char_width * MENU_FONT / self.font_size;
+        let columns = (((w - 2.0 * MENU_PADDING_X) / char_width) as usize).saturating_sub(3);
         let header = match &palette.mode {
             PaletteMode::Question { lines, .. } => lines.len(),
+            PaletteMode::TaskConfirm { lines, .. } => lines
+                .iter()
+                .map(|line| wrap(line, columns.max(10)).len())
+                .sum::<usize>()
+                .min(TASK_REVIEW_LINES),
             _ => 0,
         };
         // The input's rows, then the list (or the "no matches" line).

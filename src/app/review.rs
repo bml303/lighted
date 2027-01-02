@@ -765,6 +765,17 @@ impl Application {
         self.answer_waiters();
     }
 
+    /// Remove a wait started by one socket call, returning the tool and
+    /// editor-side id it waited for so its owner can clean up if needed.
+    pub(super) fn cancel_waiter(&mut self, call_id: &str) -> Option<(String, u64)> {
+        let index = self
+            .waiters
+            .iter()
+            .position(|waiter| waiter.reply.call_id() == call_id)?;
+        let waiter = self.waiters.remove(index);
+        Some((waiter.reply.tool().to_string(), waiter.id))
+    }
+
     /// What became of proposal `id`, if it is decided.
     fn proposal_outcome(&self, id: u64) -> Option<Value> {
         let proposal = self.proposals.iter().find(|p| p.id == id)?;

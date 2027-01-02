@@ -35,6 +35,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.15.0" date="2027-01-02">
+      <description>
+        <p>Project tasks and settings, OSC 8 terminal links, and a more robust MCP bridge.</p>
+      </description>
+    </release>
     <release version="0.14.13" date="2027-01-02"/>
     <release version="0.14.12" date="2027-01-02"/>
     <release version="0.14.11" date="2026-12-31"/>

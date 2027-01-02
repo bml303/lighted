@@ -69,6 +69,7 @@ enum Question {
 
 /// A language-server request made for a tool, waiting for its answer.
 pub(crate) struct Pending {
+    call_id: String,
     server: String,
     id: i64,
     question: Question,
@@ -142,6 +143,8 @@ fn line_argument(arguments: &Value, name: &str) -> Result<usize, String> {
 impl Application {
     /// Answer the requests that have come in.
     pub(crate) fn drain_mcp(&mut self) {
+        self.mcp_cancelled
+            .retain(|_, at| at.elapsed() < PENDING_LIFETIME);
         self.mcp_pending
             .retain(|pending| pending.asked.elapsed() < PENDING_LIFETIME);
         // (A command that never answered catches nothing any more.)
@@ -154,11 +157,21 @@ impl Application {
         }
         while let Some(request) = self.mcp.as_ref().and_then(|listener| listener.next()) {
             let Request {
+                call_id,
                 tool,
                 arguments,
                 cwd,
                 reply,
             } = request;
+            if tool == "cancel_request" {
+                let id = arguments["request_id"].as_str().unwrap_or_default();
+                self.cancel_mcp_call(id);
+                reply.send(Ok(json!({})));
+                continue;
+            }
+            if self.mcp_cancelled.remove(&call_id).is_some() {
+                continue;
+            }
             let cwd = cwd.as_deref();
             // The language-server tools ask, and are answered once the
             // server is (see `mcp_response`); the others answer at once.
@@ -199,6 +212,7 @@ impl Application {
                         id,
                         question,
                     }) => self.mcp_pending.push(Pending {
+                        call_id,
                         server,
                         id,
                         question,
@@ -283,6 +297,7 @@ impl Application {
             };
             match asked {
                 Ok((server, id, question)) => self.mcp_pending.push(Pending {
+                    call_id,
                     server,
                     id,
                     question,
@@ -292,6 +307,40 @@ impl Application {
                 Err(why) => reply.send(Err(why)),
             }
         }
+    }
+
+    /// Stop the editor-side work belonging to one bridge call. Language
+    /// server requests are cancelled on the wire; wait-only tools release
+    /// their waiter. A command that has already started keeps running.
+    fn cancel_mcp_call(&mut self, call_id: &str) {
+        if call_id.is_empty() {
+            return;
+        }
+        let mut kept = Vec::with_capacity(self.mcp_pending.len());
+        for pending in self.mcp_pending.drain(..) {
+            if pending.call_id == call_id {
+                if let Some(client) = self.lsp_clients.get_mut(&pending.server) {
+                    client.cancel_request(pending.id);
+                }
+                if matches!(pending.question, Question::Command { .. }) {
+                    self.mcp_caught = None;
+                }
+            } else {
+                kept.push(pending);
+            }
+        }
+        self.mcp_pending = kept;
+
+        if let Some((tool, id)) = self.cancel_waiter(call_id) {
+            match tool.as_str() {
+                "ask_user" => self.cancel_question(id),
+                "run_in_terminal" => self.cancel_unstarted_run(id),
+                _ => {}
+            }
+        }
+        self.cancel_channel_listener(call_id);
+        self.mcp_cancelled
+            .insert(call_id.to_string(), Instant::now());
     }
 
     /// For the bridge to choose an instance by: the folder in the file
