@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Every release has a version of its own (until 0.8.1, every pull request had one). Releases with a tag `vX.Y.Z` have downloads on the [releases page](https://github.com/bml303/lighted/releases).
 
+## 0.14.13
+
+**Nothing new to see**: the test of links in the terminal no longer fails by chance on Windows. It looked for the link once, and Windows' console may be drawing the screen anew at that moment; it now waits until the link is underlined.
+
 ## 0.14.12
 
 **Links in the terminal.** With **Ctrl** held (**Cmd** on a Mac), a web address or a file under the mouse is underlined, and a click opens it.
