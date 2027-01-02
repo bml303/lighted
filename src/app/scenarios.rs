@@ -1694,9 +1694,32 @@ fn links_in_the_terminal_are_opened_by_a_click_with_the_key<D: Drive>() {
     // With the key held, the file under the mouse is underlined, with its
     // place; not so the word before it.
     hold_the_link_key(&mut t, true);
+    let seen = t.with(move |app| {
+        let state = app.window_state.as_ref().expect("the window state");
+        let cell = state.terminal_cell_at(x, y);
+        let line: String = app.terminals[app.active_terminal]
+            .line_through(cell.0)
+            .iter()
+            .map(|(c, _)| *c)
+            .collect();
+        let rows: Vec<String> = state
+            .terminal
+            .buffer
+            .lines
+            .iter()
+            .map(|row| row.text().trim_end().to_string())
+            .collect();
+        format!(
+            "cell {cell:?}, its line {:?}, the shell in {:?}, the project {:?}, modifiers {:?}, the rows {rows:#?}",
+            line.trim_end(),
+            app.terminals[app.active_terminal].dir(),
+            state.sidebar_root,
+            state.modifiers,
+        )
+    });
     let cells = t
         .state(|state| state.terminal.link.clone())
-        .expect("a link");
+        .unwrap_or_else(|| panic!("no link: {seen}"));
     assert_eq!(cells.len(), 1);
     assert_eq!(cells[0].2 as usize, "src/main.rs:2:5".len());
     t.mouse_move(x - 5.0 * char_width, y);
